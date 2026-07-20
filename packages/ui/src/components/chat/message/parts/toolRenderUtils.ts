@@ -11,3 +11,9 @@ export const isStandaloneTool = (toolName: ToolName): boolean => {
 };
 
 export const isStaticTool = (toolName: ToolName): boolean => isNavigationTool(toolName);
+
+export { getReadToolDisplayType } from '@/lib/opencode/exploration';
+
+export const formatDirectoryDisplayPath = (path: string): string => {
+    return path && !path.includes('/') ? `${path}/` : path;
+};

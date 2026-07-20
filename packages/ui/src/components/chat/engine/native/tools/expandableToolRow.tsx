@@ -8,7 +8,7 @@ import { readBackgroundShellID, readRunningShellID } from '@/lib/opencode/backgr
 import { toolContentShellChars } from '@/lib/opencode/toolContentShells';
 import { guestToolHeaderReadsOutput, renderGuestToolHeader, type GuestToolRule } from '@/lib/guests/tool-presentation';
 import {
-    executeNamespace, isEditTool, isExecuteTool, isPatchTool, isShellTool, isSubagentTool,
+    executeNamespace, isEditTool, isExecuteTool, isPatchTool, isReadTool, isShellTool, isSubagentTool,
     isWriteTool, normalizeToolName, soleDirectCall, soleNamedCall, subagentAgent,
 } from '@/lib/opencode/tools';
 import { cn } from '@/lib/utils';
@@ -24,6 +24,8 @@ import {
 import { TOOL_PART_ERROR_CLASS, TOOL_ROW_DESCRIPTION_CLASS, TOOL_ROW_TITLE_CLASS } from '../../../message/parts/toolRow/toolRowStyles';
 import type { ToolPartProps, ToolRowContentProps, ToolStateWithMetadata } from '../../../message/parts/toolRow/types';
 import { createToolRowOpenActions } from '../../../message/parts/toolRow/useToolRowOpenActions';
+import { formatDirectoryDisplayPath, getReadToolDisplayType } from '../../../message/parts/toolRenderUtils';
+import { openStaticToolImage } from '../../../message/parts/staticToolDetails';
 import { el, iconElement, syncAttribute, syncChildren, syncClass, syncText } from '../dom';
 import type { IslandHandle } from '../islandHub';
 import type { NativeContext, NativeView } from '../types';
@@ -139,6 +141,9 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
     const quick = el('button', ICON_ACTION_CLASS, { type: 'button' });
     quick.append(iconElement('external-link', 'h-3 w-3'));
     syncColor(quick, ICON_COLOR);
+    const image = el('button', ICON_ACTION_CLASS, { type: 'button' });
+    image.append(iconElement('fullscreen', 'h-3 w-3'));
+    syncColor(image, ICON_COLOR);
     const subtask = el('button', ICON_ACTION_CLASS, { type: 'button' });
     subtask.append(iconElement('external-link', 'h-3 w-3'));
     syncColor(subtask, ICON_COLOR);
@@ -248,6 +253,10 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
     };
     iconOuter.onclick = (event) => { event.stopPropagation(); onToggle(); };
     quick.onclick = (event) => action?.handleQuickOpen(event);
+    image.onclick = (event) => {
+        event.stopPropagation();
+        if (action?.expandedImagePath) openStaticToolImage(nextContext.directory ?? '', action.expandedImagePath);
+    };
     subtask.onpointerdown = (event) => event.stopPropagation();
     subtask.onclick = (event) => {
         event.stopPropagation();
@@ -275,20 +284,22 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         const namespace = isExecuteTool(part.tool) ? executeNamespace(metadata) : undefined;
         const rowTool = namespace ?? (tool || part.tool);
         const normalized = tool === part.tool ? part : { ...part, tool };
-        const descriptionPath = getToolDescriptionPath(normalized, state, directory);
-        const plainDescription = getToolDescription(normalized, state, directory, t, namespace);
         const output = state.output;
+        const readDirectory = isReadTool(tool) && getReadToolDisplayType(metadata, output) === 'directory';
+        const rawPath = getToolDescriptionPath(normalized, state, directory);
+        const descriptionPath = readDirectory && rawPath ? formatDirectoryDisplayPath(rawPath) : rawPath;
+        const plainDescription = readDirectory && descriptionPath ? descriptionPath : getToolDescription(normalized, state, directory, t, namespace);
         const guest = presentation ? renderGuestToolHeader(presentation, { input: toolInput, output, metadata }) : null;
         const detail = guest?.subtitle ?? describeOpenChamberRow(normalized, toolInput, output, t)
             ?? describeOpencodeRow(part, plainDescription, t) ?? plainDescription;
-        const displayName = guest?.title ?? toolDisplayName(rowTool, t);
+        const displayName = guest?.title ?? (readDirectory ? t('chat.toolPart.readDirectory') : toolDisplayName(rowTool, t));
         const inputDescription = descriptionString.safeParse(toolInput?.description).data;
-        const justification = !guest?.subtitle && !isShellTool(tool) && !isPatchTool(tool)
+        const justification = !guest?.subtitle && !readDirectory && !isShellTool(tool) && !isPatchTool(tool)
             && !(descriptionPath && (isEditTool(tool) || isWriteTool(tool)))
             && inputDescription?.trim() ? inputDescription : undefined;
         const failureDetail = isError && !expanded ? current.failureReason : undefined;
         action = createToolRowOpenActions({
-            part, normalizedPartTool: tool, input: toolInput, metadata, currentDirectory: directory, isTaskTool, onToggle,
+            part, normalizedPartTool: tool, input: toolInput, metadata, currentDirectory: directory, isTaskTool, isMobile: nextContext.device.isMobile, onToggle,
         }, nextContext.toolRows?.runtime ?? null, nextContext.toolRows?.mobileActions ?? null);
         stop = header?.stop?.onStop;
 
@@ -330,7 +341,12 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
             syncAttribute(quick, 'data-row-tooltip', quickLabel);
             if (canQuickOpen && quick.parentElement !== titles) titles.append(quick);
             else if (!canQuickOpen) quick.remove();
-            syncClass(titles, cn('flex items-center min-w-0 flex-1', canQuickOpen || subagentSessionId ? 'gap-1' : 'gap-2'));
+            const imageLabel = action.expandedImagePath ? t('chat.toolPart.openImageExpanded') : undefined;
+            syncAttribute(image, 'aria-label', imageLabel);
+            syncAttribute(image, 'data-row-tooltip', imageLabel);
+            if (imageLabel && image.parentElement !== titles) title.after(image);
+            else if (!imageLabel) image.remove();
+            syncClass(titles, cn('flex items-center min-w-0 flex-1', canQuickOpen || imageLabel || subagentSessionId ? 'gap-1' : 'gap-2'));
             agentLabel = subtaskAgentLabel(subagentAgent(toolInput));
             const subtaskLabel = subtaskSession ? t('chat.toolPart.openSubtask', { type: agentLabel }) : undefined;
             syncAttribute(subtask, 'aria-label', subtaskLabel);
@@ -349,7 +365,7 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
                 descriptions.push(description.node);
             } else if (detail) {
                 if (descriptionPath && detail === descriptionPath) {
-                    const showIcon = nextContext.settings?.showToolFileIcons ?? true;
+                    const showIcon = !readDirectory && (nextContext.settings?.showToolFileIcons ?? true);
                     if (showIcon) pathIcon.update(descriptionPath, nextContext.toolRows?.themeVariant ?? 'dark');
                     syncAttribute(pathContainer, 'title', descriptionPath);
                     syncChildren(pathContainer, [...(showIcon ? [pathIcon.node] : []), pathLabel(descriptionPath, animate)]);

@@ -2658,6 +2658,7 @@ export const dict: LocaleDictionary = {
   'chat.toolPart.lspErrors': 'Erreurs LSP',
   'chat.toolPart.moreErrors': '+ {count} erreurs de plus',
   'chat.toolPart.moreRows': '+{count} lignes de plus',
+  'chat.toolPart.readDirectory': 'Lire le répertoire',
   'chat.toolPart.error': 'Erreur:',
   'chat.toolPart.awaitingResponse': 'En attente de réponse...',
   'chat.toolPart.noOutputProduced': 'Aucune sortie produite',
