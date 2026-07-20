@@ -2749,6 +2749,7 @@ export const dict = {
   'chat.toolPart.lspErrors': 'LSP hataları',
   'chat.toolPart.moreErrors': '+{count} hata daha',
   'chat.toolPart.moreRows': '+{count} satır daha',
+  'chat.toolPart.readDirectory': 'Dizini oku',
   'chat.toolPart.error': 'Hata:',
   'chat.toolPart.awaitingResponse': 'Yanıt bekleniyor...',
   'chat.toolPart.noOutputProduced': 'Çıktı üretilmedi',

@@ -2878,6 +2878,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.toolPart.lspErrors": "Errores LSP",
   "chat.toolPart.moreErrors": "+{count} errores más",
   "chat.toolPart.moreRows": "+{count} filas más",
+  "chat.toolPart.readDirectory": "Leer directorio",
   "chat.toolPart.error": "Error:",
   "chat.toolPart.awaitingResponse": "Esperando respuesta...",
   "chat.toolPart.noOutputProduced": "No se produjo ninguna salida",

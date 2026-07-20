@@ -2921,6 +2921,7 @@ export const dict = {
   'chat.toolPart.lspErrors': 'LSP errors',
   'chat.toolPart.moreErrors': '+{count} more errors',
   'chat.toolPart.moreRows': '+{count} more rows',
+  'chat.toolPart.readDirectory': 'Read Directory',
   'chat.toolPart.error': 'Error:',
   'chat.toolPart.awaitingResponse': 'Awaiting response...',
   'chat.toolPart.noOutputProduced': 'No output produced',

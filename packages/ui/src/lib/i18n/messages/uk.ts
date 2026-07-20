@@ -2878,6 +2878,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.toolPart.lspErrors": "LSP помилки",
   "chat.toolPart.moreErrors": "+ ще помилок: {count}",
   "chat.toolPart.moreRows": "+ ще рядків: {count}",
+  "chat.toolPart.readDirectory": "Прочитати каталог",
   "chat.toolPart.error": "Помилка:",
   "chat.toolPart.awaitingResponse": "Очікування відповіді...",
   "chat.toolPart.noOutputProduced": "Вивід відсутній",

@@ -2887,6 +2887,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolPart.lspErrors': 'LSP 错误',
   'chat.toolPart.moreErrors': '+{count} 个更多错误',
   'chat.toolPart.moreRows': '+{count} 行更多',
+  'chat.toolPart.readDirectory': '读取目录',
   'chat.toolPart.error': '错误：',
   'chat.toolPart.awaitingResponse': '等待响应...',
   'chat.toolPart.noOutputProduced': '未产生输出',

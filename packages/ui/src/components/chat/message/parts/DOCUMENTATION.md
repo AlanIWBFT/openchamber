@@ -18,11 +18,12 @@ Use this doc when you ask an agent to change tool/header/description behavior.
   - Contains `StaticToolRow`, the compact one-line row of a navigation tool.
     The file keeps the name of the grouped Activity block it used to hold.
   - Contains static tool short description logic (`getToolShortDescription`).
-  - If you want to change how `read/grep/perplexity/webfetch/...` look in compact mode, edit here.
+  - If you want to change compact `skill` rows, edit here.
 
 - `ToolPart.tsx`
-  - The entry of expandable tool rows (shell/edit/write/question/subagent + fallback). It only composes: it picks the row for the call (`BackgroundShellToolPartContent`, `SubagentToolPartContent`, `ShellToolPartContent` or `ToolPartContent`) and wraps it in `ToolPartErrorBoundary`.
+  - The entry of expandable tool rows (including read, shell, edit, write, question and subagent). It picks the row for the call (`BackgroundShellToolPartContent`, `SubagentToolPartContent`, `ShellToolPartContent` or `ToolPartContent`) and wraps it in `ToolPartErrorBoundary`.
   - The pieces live in `toolRow/`: `ToolPartContent.tsx` is the row (header title/description/diff stats/timer, with `useToolRowTiming` and `useToolRowOpenActions`), `ToolExpandedContent.tsx` is the expanded body, `toolDescriptions.ts` builds the row's text, and the output views (`ToolScrollableTextOutput`, `JsonToolOutput`, `CommandOutput`, `DiffPreview`, ...) are one file each.
+  - An image read keeps the upstream fullscreen action beside quick-open on web and desktop: it opens the file with `expanded: true`. Mobile already opens a full-screen Files pane and VS Code opens its editor, so neither shows that extra action.
   - If you want to change expandable tool layout, edit in `toolRow/`.
   - A question call's expanded body reads the answers the tool recorded in its result metadata (`answers`, one entry per asked question) before the reply text, and the text parse stays the fallback for a call that carries none. The tool writes each answer between quotes without escaping a quote the reader typed, so the reply alone cannot say where an answer ends. Older calls without that metadata keep the previous best-effort text parse unchanged: an answer holding a quote, or a quote followed by a comma, can still split or merge there. An answer the reader left blank shows as `chat.htmlRender.unanswered`, which the component must pass into `questionAnswersForCall`, so the pure module keeps no i18n hook and no English default; the fallback parse never relabels what the tool stored.
   - A subagent call is an ordinary tool row, rendered through `SubagentToolPartContent`: shine and a live duration while it runs, the final duration (red on failure) once settled, and an open action that shows the child session. Expanded, it shows the prompt and the result. The row never reads the child session's messages; the child's own chat is where its work is shown.
@@ -661,6 +662,9 @@ Subagents count distinct child session IDs; commands count calls, not shell
 subcommands. Unknown tools and administrative tools stay in the disclosure
 without a guessed summary category.
 
+Message preview-URL discovery checks a Script's own output before its exec child
+outputs and uses the latest exec preview; it stops at the first matching URL.
+
 File statistics come exclusively from successful edit/write/patch tool
 results, not user-message summary diffs or the current workspace Git diff.
 Unique normalized paths determine file count; renames preserve identities.
@@ -857,12 +861,6 @@ native, unusable-patch and long-diagnostic cases.
   same-runtime credential renewal. Reconnection also checks the URL resolver
   identity because hidden providers can miss endpoint events.
 
-- `read` and `skill` are **static navigation tools** and render via `StaticToolRow`.
-  A `read` of an image adds a fullscreen icon after the title, placed and
-  styled like the open icon of the edit rows; it opens the image with the files zone expanded beside the chat
-  (`openContextFile` with `expanded`). Only web and desktop show it: VS Code
-  and mobile open files full size already, through the path itself.
-- Every other tool, including search/fetch, OpenCode built-ins, custom tools, plugins, and MCP tools, is **expandable** and renders through `ToolPart`.
 - OpenChamber's own tools (`openchamber`, `openchamber_*`, and an `execute` script that made exactly one of their calls) use the expandable path. Their result is a versioned envelope (`{ ok, action, data }`, `openChamberToolEnvelope.ts`):
   - The row keeps the tool's name as its title. Once the envelope says the action succeeded, the description is the action's verb from the i18n map (`OPENCHAMBER_ACTION_VERB_KEYS`, "Remembered · Uses bun"); a running, failed, or unreadable call keeps the action's own name (`memory.save`). A history page leaves results out (`toolContentShells.ts`), so the row reads the action and outcome the server kept in the shell marker; without them every reloaded row fell back to `memory.save` until opened.
   - The expanded row draws the action's own view (`OpenChamberToolOutput.tsx`) when `hasOpenChamberView` finds a successful action it knows with the data that view reads; anything else keeps the neutral JSON views, so a changed answer never leaves the row empty. A failed call shows its error message as text. "Show the raw answer" switches to the JSON views.
@@ -1042,19 +1040,19 @@ icon service. A globe represents sites without an icon.
 
 ## "I want to change description for Perplexity" (example recipe)
 
-If task is: "change text shown near Read or Skill in compact mode":
+If task is: "change text shown near Skill in compact mode":
 
 1. Edit `ProgressiveGroup.tsx` -> `getToolShortDescription(activity)`.
-2. Update the branch that handles `read` or `skill` in `StaticToolRow`.
+2. Update the branch that handles `skill` in `StaticToolRow`.
 3. Keep all other tool header/output behavior in `ToolPart.tsx` and `toolRow/`.
 4. Keep icon changes (if any) in `toolPresentation.tsx`.
 
-Why: only navigation tools use the compact static path; all other tools need observable input and output.
+Why: `skill` has a purpose-built compact navigation interaction; all other tools need observable input and output.
 
 ## "I want tool to become expandable" (example)
 
 1. Update `toolRenderUtils.ts`:
-   - add/remove a tool name from `STATIC_TOOL_NAMES` only when it has a reliable direct in-app navigation action
+   - add/remove a navigation tool name only when it has a reliable purpose-built compact interaction
 2. Ensure `ToolPart.tsx` (`toolRow/`) supports desired header + expanded output format for that tool.
 3. Validate the row in a running turn, in an opened group and in a settled turn with its fold opened.
 

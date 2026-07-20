@@ -2920,6 +2920,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolPart.lspErrors': 'LSPエラー',
   'chat.toolPart.moreErrors': '+{count}件のエラー',
   'chat.toolPart.moreRows': '+{count}行',
+  'chat.toolPart.readDirectory': 'ディレクトリを読み取る',
   'chat.toolPart.error': 'エラー:',
   'chat.toolPart.awaitingResponse': '応答を待機中...',
   'chat.toolPart.noOutputProduced': '出力は生成されませんでした',

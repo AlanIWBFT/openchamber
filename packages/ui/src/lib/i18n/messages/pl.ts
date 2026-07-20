@@ -1769,6 +1769,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolOutputDialog.mermaid.retry': 'Ponów',
   'chat.toolOutputDialog.noOutputProduced': 'Brak wygenerowanego wyniku',
   'chat.toolPart.awaitingResponse': 'Oczekiwanie na odpowiedź...',
+  'chat.toolPart.readDirectory': 'Odczytaj katalog',
   'chat.toolPart.error': 'Błąd:',
   'chat.statusRow.background.action': 'Przenieś do tła — agent przestaje czekać i działa dalej',
   'chat.statusRow.background.failed': 'Nie udało się przenieść pracy do tła',

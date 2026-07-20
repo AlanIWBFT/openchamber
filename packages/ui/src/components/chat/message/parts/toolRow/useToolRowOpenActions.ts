@@ -1,5 +1,6 @@
 import React from 'react';
 import { z } from 'zod';
+import { isImageFile } from '@/lib/toolHelpers';
 import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import type { Metadata, ToolInput, ToolPart as ToolPartType } from '@/lib/opencode/model';
@@ -20,6 +21,7 @@ type ToolRowOpenActionInput = {
     metadata: Metadata | undefined;
     currentDirectory: string;
     isTaskTool: boolean;
+    isMobile: boolean;
     onToggle: (toolId: string) => void;
 };
 const optionalPath = z.string().optional();
@@ -43,6 +45,9 @@ export const createToolRowOpenActions = (
     quickOpenTarget = readQuickOpenTarget(args.isTaskTool, args.normalizedPartTool || args.part.tool, args.input, args.metadata, args.currentDirectory),
 ) => {
     const { part, normalizedPartTool, input, metadata, currentDirectory, isTaskTool, onToggle } = args;
+    const imagePath = normalizedPartTool === 'read' ? toolInputPath(input) : undefined;
+    const expandedImagePath = imagePath && isImageFile(imagePath) && !runtime?.editor && !mobileActions && !args.isMobile
+        ? toAbsoluteFilePath(currentDirectory, imagePath) : null;
     const openApplyPatchFile = (file: Metadata, element: HTMLElement, event: { stopPropagation(): void }) => {
         if (!runtime?.editor) {
             return;
@@ -142,7 +147,7 @@ export const createToolRowOpenActions = (
         openQuickTarget();
     };
 
-    return { openApplyPatchFile, handleMainRowClick, handleMainKeyDown, quickOpenTarget, handleQuickOpen };
+    return { openApplyPatchFile, handleMainRowClick, handleMainKeyDown, quickOpenTarget, handleQuickOpen, expandedImagePath };
 };
 
 export const useToolRowOpenActions = (args: ToolRowOpenActionInput) => {
