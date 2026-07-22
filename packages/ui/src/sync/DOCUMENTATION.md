@@ -1574,13 +1574,13 @@ failed read leaves them there, so the run stays off until a read or a save
 reply brings this host's values. Clearing the values on a switch instead would
 make the settings auto-save write them to a host.
 
-The archived-only mode rechecks each session in the global list right before
-its delete, then deletes through the server's conditional route
-(`requestArchivedSessionDelete`), which deletes only a session still archived
-before the cutoff, in order with restores. A session the server keeps counts as
-neither deleted nor failed. The local recheck alone left a restore that landed
-while the delete request was on its way to be undone. A server without the
-route (404) gets the plain delete, as before.
+After the local recheck, scheduled and manual retention runs use conditional
+host routes. `active-retention` rechecks activity before archiving or deleting;
+`delete-if-archived` rechecks the archive timestamp in order with restores.
+Pending legacy archive or restore entries defer either action. A kept session
+counts as neither completed nor failed, and retains its metadata links.
+An unreadable legacy file or missing route fails the request without a fallback.
+Only an explicit `missing` outcome confirms a session is already gone.
 
 A session's age counts only time the app was in use. Each run credits this
 device with one interval (a day) of use; when the next run comes later, the

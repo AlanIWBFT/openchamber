@@ -196,11 +196,8 @@ property presence so the existing truthy-message fallback and JSON value survive
   The latest committed mutation stays per session so a later full walk cannot
   reopen a stale, older individual read. Deleted sessions release that entry
   after every older lifecycle reader finishes.
-- The legacy archive store is folded over OpenCode's records before walks,
-  individual reads, and live lifecycle events record them. A live event keeps
-  the prior effective state visible until that asynchronous overlay succeeds;
-  an overlay read failure publishes nothing. Explicit legacy `null` entries
-  restore a session, while missing entries preserve OpenCode's state.
+- Walks, individual reads and lifecycle events use OpenCode's archive state.
+  Pending legacy writes do not change search results until OpenCode accepts them.
 - The indexer reads raw `session.archived` events from the hub envelope's
   `payload` to take OpenCode's own archive time from `created`: the server
   translator (`event-stream/translate-v2.js`) keeps only the session id and

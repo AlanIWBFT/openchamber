@@ -30,7 +30,7 @@ import { OpenChamberControlError, asControlError, controlErrorFields, type Contr
 import { readObjective, writeObjective } from '../session-goal/objectives.js';
 import { worktreeSetupOf } from '../projects/worktree-setup.js';
 import { createArchiveStore } from './archive-store.js';
-import { createOpenCodeSessionArchive, createSessionArchive, registerArchivedSessionDeleteRoute } from './session-archive.js';
+import { createOpenCodeSessionArchive, createSessionArchive, registerSessionRetentionRoutes } from './session-archive.js';
 import { applyForkInheritance, listForkMessages } from './fork-inheritance.js';
 import { assertOpenCodeDirectoryTrusted, createOpenCodeClient as defaultCreateOpenCodeClient, type DirectoryTrustCheck } from './opencode-client.js';
 import { createSessionMetadataStore, createOpenCodeSessionMetadata, isSessionNotFound, type SessionMetadata, type MetadataDecider } from './session-metadata-store.js';
@@ -580,7 +580,6 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     waitForOpenCodeReady,
     emitSessionCreatedEvent,
     broadcastGlobalUiEvent,
-    onSessionArchived = null,
     createSessionGoal: createSessionGoalOverride,
     sessionKnowledgeRuntime = null,
     worktreeBootstrapStore,
@@ -588,6 +587,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     createChangeRequestWorktree = null,
     dataDir = null,
     archiveStore: injectedArchiveStore = null,
+    onSessionArchived,
     openCodeArchive: injectedOpenCodeArchive = null,
     sessionMetadataStore: injectedSessionMetadataStore = null,
     persistSessionMetadata = null,
@@ -632,17 +632,10 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     directory,
   });
 
-  const broadcastArchived = (sessionID: string, archivedAt: number | null) => {
-    broadcastGlobalUiEvent?.({
-      type: 'openchamber:session-archived',
-      properties: { sessionID, archivedAt },
-    });
-    onSessionArchived?.(sessionID, archivedAt);
-  };
   const sessionArchive = createSessionArchive({
     store: archiveStore,
+    onSessionArchived: onSessionArchived ?? null,
     openCode: injectedOpenCodeArchive || createOpenCodeSessionArchive({ clientFor }),
-    announce: broadcastArchived,
   });
 
   const resolveStartDirectory = createStartDirectoryResolver({ resolveWorktreeTopLevel, validateWorktreeDirectory, getSessionDirectoryCanonicalizer });
@@ -1005,7 +998,8 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (!parsed.ok) {
       throw new OpenChamberControlError(parsed.error, 400);
     }
-    return sessionArchive.archive(parsed.ids, parsed.archivedAt);
+    await waitForOpenCodeReady?.(10_000, 250);
+    return sessionArchive.archive(parsed.ids);
   };
 
   const unarchive = async (payload: SessionPayload = {}) => {
@@ -1013,6 +1007,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (!parsed.ok) {
       throw new OpenChamberControlError(parsed.error, 400);
     }
+    await waitForOpenCodeReady?.(10_000, 250);
     return sessionArchive.unarchive(parsed.ids);
   };
 
@@ -1512,7 +1507,7 @@ export const registerOpenChamberSessionRoutes = (app: Application, dependencies:
   });
 
   registerConditionalMetadataRoute(app, service.compareAndSetMetadata, sendServiceError);
-  registerArchivedSessionDeleteRoute(app, service.sessionArchive.deleteIfArchivedBefore, sendServiceError);
+  registerSessionRetentionRoutes(app, service.sessionArchive, sendServiceError);
   app.post('/api/openchamber/sessions/unarchive', express.json({ limit: '1mb' }), async (req, res) => {
     try {
       return res.json(await service.unarchive(isPayload(req.body) ? req.body : {}));

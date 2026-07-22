@@ -1110,17 +1110,11 @@ describe('OpenChamber control service', () => {
     expect(client.session.active).toHaveBeenCalledTimes(2);
   });
 
-  it('filters archived sessions, with the archive file over OpenCode, and adds global statuses', async () => {
-    const entries = { ses_archived: 100, ses_restored: null };
-    const { service, client } = createService({
-      // Async like the real store (`openchamber-sessions/archive-store.js`).
-      archiveStore: { entry: async (id) => entries[id] },
-    });
+  it('filters sessions archived by the backend and adds global statuses', async () => {
+    const { service, client } = createService();
     client.session.list.mockResolvedValue({ data: [
       { id: 'ses_active', location: { directory: '/repo' }, time: {} },
-      { id: 'ses_archived', location: { directory: '/repo' }, time: {} },
-      { id: 'ses_upstream', location: { directory: '/repo' }, time: { archived: 50 } },
-      { id: 'ses_restored', location: { directory: '/repo' }, time: { archived: 70 } },
+      { id: 'ses_archived', location: { directory: '/repo' }, time: { archived: 100 } },
       { id: 'ses_other', location: { directory: '/other' }, time: {} },
     ] });
     client.session.active.mockResolvedValue({ ses_active: { type: 'running' } });
@@ -1128,7 +1122,6 @@ describe('OpenChamber control service', () => {
     await expect(service.execute('session.list', { limit: 10, withStatus: true })).resolves.toEqual({
       sessions: [
         { id: 'ses_active', directory: '/repo', ...NOT_IN_WORK, status: { type: 'busy' } },
-        { id: 'ses_restored', directory: '/repo', ...NOT_IN_WORK, status: { type: 'idle' } },
         { id: 'ses_other', directory: '/other', ...NOT_IN_WORK, status: { type: 'idle' } },
       ],
       limit: 10,
@@ -1433,7 +1426,6 @@ describe('OpenChamber control service', () => {
     it('lists what the sidebar block shows, across every project and page', async () => {
       const { service, client } = createService({
         chatRoots: ['/chats'],
-        archiveStore: { entry: async (id) => (id === 'archived' ? 100 : undefined) },
       });
       client.session.list
         .mockResolvedValueOnce({ data: [
@@ -1444,7 +1436,7 @@ describe('OpenChamber control service', () => {
         ], cursor: { next: 'page-2' } })
         .mockResolvedValueOnce({ data: [
           session('child', { parentID: 'working', metadata: open() }),
-          session('archived', { metadata: open() }),
+          session('archived', { metadata: open(), time: { updated: 10, idle: 50, archived: 100 } }),
           session('chat', { location: { directory: '/chats/one' }, metadata: open() }),
           session('elsewhere', { location: { directory: '/other' }, metadata: open() }),
           session('plain'),
@@ -1629,9 +1621,9 @@ describe('OpenChamber control service', () => {
       const { service, client } = createService({
         updateSessionMetadata,
         now: () => 700,
-        archiveStore: { entry: async (id) => (id === 'archived' ? 100 : undefined) },
       });
-      client.session.get.mockImplementation(async ({ sessionID }) => session(sessionID, sessionID === 'child' ? { parentID: 'p' } : {}));
+      client.session.get.mockImplementation(async ({ sessionID }) => session(sessionID,
+        sessionID === 'child' ? { parentID: 'p' } : sessionID === 'archived' ? { time: { archived: 100 } } : {}));
 
       await expect(service.execute('session.track', { sessionId: 'child' })).rejects.toMatchObject({ statusCode: 400 });
       await expect(service.execute('session.track', { sessionId: 'archived' })).rejects.toMatchObject({ statusCode: 409 });

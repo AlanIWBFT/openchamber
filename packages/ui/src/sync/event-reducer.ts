@@ -63,6 +63,13 @@ function withStreamedStart(previous: Part, next: Part): Part {
   return { ...next, time: { ...next.time, start: previous.time.start } }
 }
 
+function preserveLongerDeltaFields(previous: Part, next: Part, fields: readonly string[]): Part {
+  if (next.type !== "text" && next.type !== "reasoning") return next
+  if (previous.type !== next.type || !fields.includes("text")) return next
+  if (previous.text.length <= next.text.length || !previous.text.startsWith(next.text)) return next
+  return { ...next, text: previous.text }
+}
+
 function getPartEndTime(part: Part): number | undefined {
   if (part.type === "tool") {
     return part.state.status === "completed" || part.state.status === "error" ? part.state.time.end : undefined
@@ -413,13 +420,13 @@ export function applyDirectoryEvent(
       const result = Binary.search(sessions, sessionID, (s) => s.id)
       const info = result.found ? sessions[result.index] : undefined
       if (result.found) sessions.splice(result.index, 1)
-      cleanupSessionCaches(draft, sessionID)
       if (draft.sessionStatusInvalidated?.[sessionID]) {
         draft.sessionStatusInvalidated = { ...draft.sessionStatusInvalidated }
         delete draft.sessionStatusInvalidated[sessionID]
       }
       if (!info?.parentID) draft.sessionTotal = Math.max(0, draft.sessionTotal - 1)
       markSessionEvent(sessionID, true)
+      cleanupSessionCaches(draft, sessionID)
       return true
     }
 
@@ -552,57 +559,50 @@ export function applyDirectoryEvent(
     case "message.removed": {
       const { sessionID, messageID } = event.properties
       const messages = draft.message[sessionID]
+      let changed = draft.part[messageID] !== undefined
       if (messages) {
         const next = [...messages]
         const messageIndex = findMessageIndex(next, messageID)
         if (messageIndex >= 0) {
           next.splice(messageIndex, 1)
           draft.message[sessionID] = next
+          changed = true
         }
       }
       delete draft.part[messageID]
-      return true
+      return changed
     }
 
     case "message.part.updated": {
       const { sessionID, part } = event.properties
       const messageID = part.messageID
-      const missingOwningMessage = !hasMessage(draft, sessionID, messageID)
+      const result = (changed: boolean): DirectoryEventResult => hasMessage(draft, sessionID, messageID) ? changed : {
+        changed,
+        materialization: { type: "incomplete-session-snapshot", reason: "missing-owning-message", sessionID, messageID, partID: part.id },
+      }
       const parts = draft.part[messageID]
       if (!parts) {
         syncDebug.reducer.partUpdatedNoExistingParts(messageID, part.id, part.type)
         draft.part[messageID] = [part]
-        return missingOwningMessage
-          ? {
-            changed: true,
-            materialization: { type: "incomplete-session-snapshot", reason: "missing-owning-message", sessionID, messageID, partID: part.id },
-          }
-          : true
+        return result(true)
       }
       const next = [...parts]
-      const partIndex = next.findIndex((candidate) => candidate.id === part.id)
-      if (partIndex >= 0) {
-        const previous = next[partIndex]
-        if (shouldPreserveExistingPart(previous, part)) {
-          return false
-        }
+      const index = next.findIndex((candidate) => candidate.id === part.id)
+      if (index >= 0) {
+        const previous = next[index]
+        if (shouldPreserveExistingPart(previous, part)) return result(false)
         const dedupeFields = getUpdatedDeltaFields(previous, part)
-        const settled = withStreamedStart(previous, part)
+        const settled = withStreamedStart(previous, preserveLongerDeltaFields(previous, part, dedupeFields))
         // SAFETY: the dedupe marker is a private annotation the delta reducer
         // strips again; the part itself is unchanged.
-        next[partIndex] = dedupeFields.length > 0
+        next[index] = dedupeFields.length > 0
           ? ({ ...settled, __dedupeNextDeltaFields: dedupeFields } as Part & DedupeMetadata)
           : settled
       } else {
         next.push(part)
       }
       draft.part[messageID] = next
-      return missingOwningMessage
-        ? {
-          changed: true,
-          materialization: { type: "incomplete-session-snapshot", reason: "missing-owning-message", sessionID, messageID, partID: part.id },
-        }
-        : true
+      return result(true)
     }
 
     case "message.parts.replaced": {

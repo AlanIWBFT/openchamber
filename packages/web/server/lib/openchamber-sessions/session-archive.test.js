@@ -34,6 +34,7 @@ const fakeOpenCode = ({ failures = {}, archived = {} } = {}) => {
   return {
     state,
     log,
+    readTime: async (id) => id in state ? { updated: 100, archived: state[id] } : undefined,
     setArchived: vi.fn(async (id, value) => {
       if (failures[id]) throw tagged(failures[id]);
       log.push(['set', id, value]);
@@ -60,8 +61,8 @@ describe('session archive', () => {
     ids[2] = 'ses_c';
     const openCode = fakeOpenCode();
     const archive = createSessionArchive({ store: makeStore(), openCode });
-    await expect(archive.archive(ids, 1700)).resolves.toEqual({
-      archived: [{ id: 'ses_a', archivedAt: 1700 }, { id: 'ses_c', archivedAt: 1700 }],
+    await expect(archive.archive(ids)).resolves.toEqual({
+      archived: [{ id: 'ses_a', archivedAt: 1 }, { id: 'ses_c', archivedAt: 1 }],
       failedIds: [],
     });
     expect(openCode.setArchived.mock.calls).toEqual([['ses_a', true], [undefined, true], ['ses_c', true]]);
@@ -127,7 +128,7 @@ describe('session archive', () => {
     const archive = createSessionArchive({ store: makeStore(), openCode });
 
     const restore = archive.unarchive(ids);
-    await vi.waitFor(() => expect(pushes).toHaveLength(6));
+    await vi.waitFor(() => expect(pushes).toHaveLength(4));
     const late = archive.deleteIfArchivedBefore('ses_7', 500, '/repo');
     while (pushes.length > 0) {
       pushes.shift()();
@@ -139,6 +140,20 @@ describe('session archive', () => {
     expect(openCode.remove).not.toHaveBeenCalled();
   });
 
+  it('defers cleanup for a pending archive or restore without treating either as the backend state', async () => {
+    const openCode = fakeOpenCode({ archived: { ses_archive: null, ses_restore: 100, ses_old: 100 } });
+    const store = makeStore({ ses_archive: 100, ses_restore: null });
+    const archive = createSessionArchive({ store, openCode });
+    for (const id of ['ses_archive', 'ses_restore']) {
+      await expect(archive.deleteIfArchivedBefore(id, 500, undefined)).resolves.toBe('kept');
+      for (const action of ['archive', 'delete']) {
+        await expect(archive.retainActive(id, { action, updatedBefore: 500 })).resolves.toEqual({ outcome: 'kept' });
+      }
+    }
+    await expect(archive.deleteIfArchivedBefore('ses_old', 500, undefined)).resolves.toBe('deleted');
+    expect(await store.getAll()).toEqual({ ses_archive: 100, ses_restore: null });
+  });
+
   it('deletes nothing while the legacy overlay, which may hold a restore, cannot be read', async () => {
     const openCode = fakeOpenCode({ archived: { ses_old: 100 } });
     const store = makeStore();
@@ -146,44 +161,104 @@ describe('session archive', () => {
     const archive = createSessionArchive({ store, openCode });
 
     await expect(archive.deleteIfArchivedBefore('ses_old', 500, undefined)).rejects.toThrow('legacy session archive');
+    for (const action of ['archive', 'delete']) {
+      await expect(archive.retainActive('ses_old', { action, updatedBefore: 500 })).rejects.toThrow('legacy session archive');
+    }
+    expect(openCode.setArchived).not.toHaveBeenCalled();
     expect(openCode.remove).not.toHaveBeenCalled();
   });
 
-  it('archives on OpenCode and stays quiet when the file had nothing to say', async () => {
-    const store = makeStore();
-    const announce = vi.fn();
-    const openCode = fakeOpenCode();
-    const archive = createSessionArchive({ store, openCode, announce });
-
-    await expect(archive.archive(['ses_a'], 1700)).resolves.toEqual({ archived: [{ id: 'ses_a', archivedAt: 1700 }], failedIds: [] });
-    expect(openCode.state.ses_a).toBe(1);
-    expect(announce).not.toHaveBeenCalled();
+  it('rechecks activity inside the archive queue before applying either retention action', async () => {
+    const openCode = fakeOpenCode({ archived: { ses_old: null, ses_moved: null, ses_delete: null } });
+    const onSessionArchived = vi.fn();
+    const archive = createSessionArchive({ store: makeStore(), openCode, onSessionArchived });
+    const remove = { action: 'delete', updatedBefore: 500, directory: '/repo' };
+    const pending = archive.archive(['ses_moved']);
+    await expect(archive.retainActive('ses_moved', remove)).resolves.toEqual({ outcome: 'kept' });
+    await pending;
+    await expect(archive.retainActive('ses_old', { action: 'archive', updatedBefore: 500 })).resolves.toEqual({ outcome: 'archived', archivedAt: 1 });
+    await expect(archive.retainActive('ses_delete', remove)).resolves.toEqual({ outcome: 'deleted' });
+    expect(onSessionArchived).toHaveBeenCalledWith('ses_old', 1);
+    expect(openCode.stopShells).toHaveBeenCalledWith('ses_old');
+    expect(openCode.remove.mock.calls).toEqual([['ses_delete', '/repo']]);
   });
 
-  it('announces a restore that only drops a file entry, since OpenCode has nothing to announce', async () => {
+  it('limits a batch to four writes and keeps result order across an individual failure', async () => {
+    const openCode = fakeOpenCode();
+    const releases = [];
+    let active = 0;
+    let peak = 0;
+    openCode.setArchived.mockImplementation(async (id) => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => releases.push(resolve));
+      active -= 1;
+      if (id === 'ses_2') throw tagged('SessionNotFoundError');
+      openCode.state[id] = 100 + Number(id.slice(4));
+    });
+    const archive = createSessionArchive({ store: makeStore(), openCode });
+    const ids = Array.from({ length: 9 }, (_, index) => `ses_${index}`);
+    const writing = archive.archive(ids);
+    await vi.waitFor(() => expect(releases).toHaveLength(4));
+    expect(openCode.setArchived).toHaveBeenCalledTimes(4);
+    for (let index = 0; index < ids.length; index += 1) {
+      await vi.waitFor(() => expect(releases.length).toBeGreaterThan(index));
+      releases[index]();
+    }
+    await expect(writing).resolves.toEqual({
+      archived: ids.filter((id) => id !== 'ses_2').map((id) => ({ id, archivedAt: 100 + Number(id.slice(4)) })),
+      failedIds: ['ses_2'],
+    });
+    expect(peak).toBe(4);
+  });
+
+  it('reports the confirmed backend timestamp to archive observers', async () => {
+    const store = makeStore();
+    const onSessionArchived = vi.fn();
+    const openCode = fakeOpenCode();
+    const archive = createSessionArchive({ store, openCode, onSessionArchived });
+
+    await expect(archive.archive(['ses_a'])).resolves.toEqual({ archived: [{ id: 'ses_a', archivedAt: 1 }], failedIds: [] });
+    expect(openCode.state.ses_a).toBe(1);
+    expect(onSessionArchived).toHaveBeenCalledWith('ses_a', 1);
+  });
+
+  it('retires a legacy entry and notifies observers after a confirmed restore', async () => {
     const store = makeStore({ ses_a: 500 });
-    const announce = vi.fn();
-    const archive = createSessionArchive({ store, openCode: fakeOpenCode(), announce });
+    const onSessionArchived = vi.fn();
+    const archive = createSessionArchive({ store, openCode: fakeOpenCode(), onSessionArchived });
 
     await archive.unarchive(['ses_a']);
     await expect(store.getAll()).resolves.toEqual({});
-    expect(announce.mock.calls).toEqual([['ses_a', null]]);
+    expect(onSessionArchived).toHaveBeenCalledWith('ses_a', null);
   });
 
   it('keeps the file entry when OpenCode refuses, and reports the session failed', async () => {
     const store = makeStore({ ses_a: 500 });
-    const announce = vi.fn();
+    const onSessionArchived = vi.fn();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const archive = createSessionArchive({ store, openCode: fakeOpenCode({ failures: { ses_a: 'UnknownError' } }), announce });
+    const archive = createSessionArchive({ store, openCode: fakeOpenCode({ failures: { ses_a: 'UnknownError' } }), onSessionArchived });
 
     await expect(archive.unarchive(['ses_a'])).resolves.toEqual({ restored: [], failedIds: ['ses_a'] });
     await expect(store.getAll()).resolves.toEqual({ ses_a: 500 });
-    expect(announce).not.toHaveBeenCalled();
+    expect(onSessionArchived).not.toHaveBeenCalled();
   });
 
-  it('migrates the legacy file in one pass and keeps what failed for the next start', async () => {
+  it('keeps the legacy entry when a successful write cannot be confirmed on OpenCode', async () => {
+    const store = makeStore({ ses_changed: 500 });
+    const openCode = fakeOpenCode();
+    openCode.readArchivedAt.mockResolvedValueOnce(600);
+    const onSessionArchived = vi.fn();
+    const archive = createSessionArchive({ store, openCode, onSessionArchived });
+    await expect(archive.unarchive(['ses_changed'])).resolves.toEqual({ restored: [], failedIds: ['ses_changed'] });
+    await expect(store.getAll()).resolves.toEqual({ ses_changed: 500 });
+    expect(onSessionArchived).not.toHaveBeenCalled();
+  });
+
+  it('migrates legacy flags without loading locations and retains failed entries', async () => {
     const store = makeStore({ ses_live: 100, ses_restored: null, ses_missing: 400, ses_flaky: 500 });
-    const openCode = fakeOpenCode({ failures: { ses_missing: 'SessionNotFoundError', ses_flaky: 'UnknownError' } });
+    const openCode = fakeOpenCode({
+      failures: { ses_missing: 'SessionNotFoundError', ses_flaky: 'UnknownError' },
+    });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const archive = createSessionArchive({ store, openCode });
 
@@ -218,32 +293,31 @@ describe('session archive', () => {
     expect(openCode.state.ses_a).toBeNull();
   });
 
-  it('answers from the file first, then OpenCode, and calls an unknown answer active', async () => {
+  it('reads only backend archive facts and rejects unknown state', async () => {
     const store = makeStore({ ses_file: 500, ses_restored: null });
     const openCode = fakeOpenCode({ archived: { ses_upstream: 900, ses_restored: 800 }, failures: { ses_down: 'Unavailable' } });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const archive = createSessionArchive({ store, openCode });
 
-    await expect(archive.archivedAt('ses_file')).resolves.toBe(500);
-    await expect(archive.archivedAt('ses_restored')).resolves.toBeNull();
+    await expect(archive.archivedAt('ses_file')).rejects.toThrow('not found');
+    await expect(archive.archivedAt('ses_restored')).resolves.toBe(800);
     await expect(archive.archivedAt('ses_upstream')).resolves.toBe(900);
-    await expect(archive.isArchived('ses_unknown')).resolves.toBe(false);
-    await expect(archive.isArchived('ses_down')).resolves.toBe(false);
-    expect(openCode.readArchivedAt).not.toHaveBeenCalledWith('ses_file');
+    await expect(archive.isArchived('ses_unknown')).rejects.toThrow('not found');
+    await expect(archive.isArchived('ses_down')).rejects.toThrow('Unavailable');
+    expect(openCode.readArchivedAt).toHaveBeenCalledWith('ses_file');
   });
 
-  it('tells archived, active and unknown apart for a caller that would wake the session', async () => {
+  it('reads backend archive state without trusting legacy entries', async () => {
     const store = makeStore({ ses_file: 500, ses_restored: null });
-    const openCode = fakeOpenCode({ archived: { ses_upstream: 900, ses_active: null }, failures: { ses_down: 'Unavailable' } });
+    const openCode = fakeOpenCode({ archived: { ses_upstream: 900, ses_active: null, ses_file: null, ses_restored: 800 }, failures: { ses_down: 'Unavailable' } });
     const archive = createSessionArchive({ store, openCode });
     const { signal } = new AbortController();
 
-    await expect(archive.archiveState('ses_file')).resolves.toBe('archived');
-    await expect(archive.archiveState('ses_restored')).resolves.toBe('active');
+    await expect(archive.archiveState('ses_file')).resolves.toBe('active');
+    await expect(archive.archiveState('ses_restored')).resolves.toBe('archived');
     await expect(archive.archiveState('ses_upstream', { signal })).resolves.toBe('archived');
     await expect(archive.archiveState('ses_active')).resolves.toBe('active');
-    // OpenCode does not know it: nothing to wake, the delivery hears 404.
-    await expect(archive.archiveState('ses_unknown')).resolves.toBe('active');
+    await expect(archive.archiveState('ses_unknown')).resolves.toBe('unknown');
     await expect(archive.archiveState('ses_down')).resolves.toBe('unknown');
     expect(openCode.readArchivedAt).toHaveBeenCalledWith('ses_upstream', { signal });
   });

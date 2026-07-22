@@ -120,9 +120,10 @@ describe('openchamber session state store', () => {
         calls.push([sessionID, archive]);
         if (refused.includes(sessionID)) throw Object.assign(new Error('missing'), { name: 'SessionNotFoundError' });
         await Promise.resolve();
-        state[sessionID] = archive ? 1000 : null;
+        state[sessionID] = archive ? 1700 : null;
       },
       readArchivedAt: async (sessionID) => (sessionID in state ? state[sessionID] : undefined),
+      readTime: async (id) => id in state ? { created: 10, updated: 100, archived: state[id] ?? undefined } : undefined,
       remove: async (sessionID, directory) => {
         if (!(sessionID in state)) return 'missing';
         removed.push([sessionID, directory]);
@@ -149,10 +150,22 @@ describe('openchamber session state store', () => {
       .map((id) => store.deleteIfArchivedBefore(id, 500, '/repo', openCode)));
     await restore;
 
-    assert.deepEqual(outcomes, ['deleted', 'kept', 'kept', 'kept', 'deleted', 'missing']);
-    assert.deepEqual(removed.sort(), [['ses_legacy', '/repo'], ['ses_old', '/repo']]);
-    assert.deepEqual(Object.keys(state).sort(), ['ses_active', 'ses_r1', 'ses_r2', 'ses_r3', 'ses_r4', 'ses_r5', 'ses_r6', 'ses_recent', 'ses_restored']);
-    assert.deepEqual(await store.readArchived(), {});
+    assert.deepEqual(outcomes, ['deleted', 'kept', 'kept', 'kept', 'kept', 'missing']);
+    assert.deepEqual(removed, [['ses_old', '/repo']]);
+    assert.deepEqual(Object.keys(state).sort(), ['ses_active', 'ses_legacy', 'ses_r1', 'ses_r2', 'ses_r3', 'ses_r4', 'ses_r5', 'ses_r6', 'ses_recent', 'ses_restored']);
+    assert.deepEqual(JSON.parse(memory.files.get(dataFile('sessions-archive.json'))!), { ses_legacy: 100 });
+  });
+
+  it('defers both active retention actions until the legacy entry is reconciled', async () => {
+    const memory = createMemoryFs({ [dataFile('sessions-archive.json')]: JSON.stringify({ ses_pending: null }) });
+    const store = createSessionStateStore({ dataDir: '/data', fsPromises: memory.fsPromises, now: () => 1000 });
+    const { openCode, removed, stopped } = fakeArchive({ archived: { ses_pending: null, ses_old: null } });
+    for (const action of ['delete', 'archive'] as const) {
+      assert.deepEqual(await store.retainActive('ses_pending', { action, updatedBefore: 500 }, openCode), { outcome: 'kept' });
+    }
+    assert.deepEqual(await store.retainActive('ses_old', { action: 'archive', updatedBefore: 500 }, openCode), { outcome: 'archived', archivedAt: 1700 });
+    assert.deepEqual(removed, []);
+    assert.deepEqual(stopped, ['ses_old']);
   });
 
   it('keeps a session whose archive file cannot be read', async () => {
@@ -164,6 +177,7 @@ describe('openchamber session state store', () => {
     console.warn = () => undefined;
     try {
       await assert.rejects(store.deleteIfArchivedBefore('ses_old', 500, undefined, openCode), /could not be read/);
+      await assert.rejects(store.retainActive('ses_old', { action: 'archive', updatedBefore: 500 }, openCode), /could not be read/);
     } finally {
       console.warn = warn;
     }
@@ -175,8 +189,8 @@ describe('openchamber session state store', () => {
     const store = createSessionStateStore({ dataDir: '/data', fsPromises: memory.fsPromises, now: () => 1000 });
     const { openCode, calls, stopped } = fakeArchive({ refused: ['ses_missing'] });
 
-    assert.deepEqual(await store.archive(['ses_a', 'ses_missing', 'ses_a'], null, openCode), {
-      archived: [{ id: 'ses_a', archivedAt: 1000 }],
+    assert.deepEqual(await store.archive(['ses_a', 'ses_missing', 'ses_a'], openCode), {
+      archived: [{ id: 'ses_a', archivedAt: 1700 }],
       failedIds: ['ses_missing'],
     });
     assert.deepEqual(await store.unarchive(['ses_a'], openCode), { restored: [{ id: 'ses_a', archivedAt: null }], failedIds: [] });
@@ -191,23 +205,23 @@ describe('openchamber session state store', () => {
     const { openCode } = fakeArchive();
 
     await store.unarchive(['ses_a'], openCode);
-    assert.deepEqual(await store.readArchived(), { ses_c: 2000 });
+    assert.equal(memory.files.get(dataFile('sessions-archive.json')), JSON.stringify({ ses_c: 2000 }));
     const writes = memory.writes.length;
-    await store.archive(['ses_b'], null, openCode);
+    await store.archive(['ses_b'], openCode);
     assert.equal(memory.writes.length, writes);
   });
 
-  it('keeps OpenCode changes when the archive file cannot be read', async () => {
+  it('reports failure when it cannot retire legacy state after the backend write', async () => {
     const memory = createMemoryFs();
     memory.fsPromises.readFile = async () => { throw new Error('EACCES'); };
     const store = createSessionStateStore({ dataDir: '/data', fsPromises: memory.fsPromises, now: () => 1000 });
-    const { openCode } = fakeArchive({ refused: ['ses_down'] });
+    const { openCode } = fakeArchive();
     const warn = console.warn;
     console.warn = () => undefined;
     try {
-      assert.deepEqual(await store.archive(['ses_a', 'ses_down'], null, openCode), {
-        archived: [{ id: 'ses_a', archivedAt: 1000 }],
-        failedIds: ['ses_down'],
+      assert.deepEqual(await store.archive(['ses_a', 'ses_gone'], openCode), {
+        archived: [],
+        failedIds: ['ses_a', 'ses_gone'],
       });
     } finally {
       console.warn = warn;
@@ -219,7 +233,7 @@ describe('openchamber session state store', () => {
     const memory = createMemoryFs({ [dataFile('sessions-archive.json')]: '{not json' });
     const store = createSessionStateStore({ dataDir: '/data', fsPromises: memory.fsPromises, now: () => 5 });
 
-    assert.deepEqual(await store.readArchived(), {});
+    await store.unarchive(['ses_a'], fakeArchive().openCode);
     assert.equal(memory.files.get(dataFile('sessions-archive.json.corrupt-5')), '{not json');
   });
 
@@ -265,10 +279,9 @@ describe('mergeMetadataPatch', () => {
 });
 
 describe('overlaySessionResponseBody', () => {
-  const archived = { ses_a: 1234 };
   const stored = { ses_a: { openchamber: { pinned: true } } };
 
-  it('folds archive time and stored metadata onto list and detail envelopes', () => {
+  it('preserves backend archive facts while overlaying legacy metadata', () => {
     const list: JsonValue = {
       data: [
         { id: 'ses_a', time: { created: 1 }, metadata: { seed: 1 } },
@@ -277,17 +290,15 @@ describe('overlaySessionResponseBody', () => {
       ],
       cursor: {},
     };
-    assert.deepEqual(overlaySessionResponseBody(list, { ...archived, ses_b: null }, stored), {
+    assert.deepEqual(overlaySessionResponseBody(list, stored), {
       data: [
-        { id: 'ses_a', time: { created: 1, archived: 1234 }, metadata: { seed: 1, openchamber: { pinned: true } } },
-        // An explicit unarchive drops the stamp OpenCode still carries.
-        { id: 'ses_b', time: { created: 2 } },
-        // A session the file does not mention keeps what OpenCode says (migrated v1 archive).
+        { id: 'ses_a', time: { created: 1 }, metadata: { seed: 1, openchamber: { pinned: true } } },
+        { id: 'ses_b', time: { created: 2, archived: 99 } },
         { id: 'ses_c', time: { created: 3, archived: 77 } },
       ],
       cursor: {},
     });
-    assert.deepEqual(overlaySessionResponseBody({ data: { id: 'ses_a', time: {} } }, archived, null), {
+    assert.deepEqual(overlaySessionResponseBody({ data: { id: 'ses_a', time: { archived: 1234 } } }, null), {
       data: { id: 'ses_a', time: { archived: 1234 } },
     });
   });
@@ -299,7 +310,7 @@ describe('overlaySessionResponseBody', () => {
         { id: 'ses_new', time: { created: 1, idle: 900, viewed: 50 } },
       ],
     };
-    assert.deepEqual(overlaySessionResponseBody(list, null, null, 500), {
+    assert.deepEqual(overlaySessionResponseBody(list, null, 500), {
       data: [
         { id: 'ses_old', time: { created: 1, idle: 100, viewed: 100 } },
         { id: 'ses_new', time: { created: 1, idle: 900, viewed: 50 } },
@@ -310,7 +321,7 @@ describe('overlaySessionResponseBody', () => {
   it('leaves the body alone when nothing is known', () => {
     const body = { data: [{ id: 'ses_a', time: { archived: 7 } }] };
     assert.equal(overlaySessionResponseBody(body, null, null), body);
-    assert.equal(overlaySessionResponseBody('not json', archived, stored), 'not json');
+    assert.equal(overlaySessionResponseBody('not json', stored), 'not json');
   });
 
   it('matches only the list and single-record session paths', () => {

@@ -7,7 +7,7 @@ const BASE = 'http://opencode.test';
 
 const shellJob = (id, sessionID, command = `serve ${id}`) => ({ kind: 'shell', id, shellID: id, sessionID, status: 'running', command, time: { started: 1 } });
 
-const fakeOpenCode = ({ jobs, sessions = {}, failCancel = [], failNote = [], jobListStatus = 200 }) => {
+const fakeOpenCode = ({ jobs, sessions = {}, failCancel = [], failNote = [], jobListStatus = 200, shells }) => {
   const calls = [];
   const stopped = new Set();
   const json = (data, status = 200) => new Response(JSON.stringify(status === 200 ? { data } : { _tag: 'Failure' }), { status, headers: { 'content-type': 'application/json' } });
@@ -19,8 +19,9 @@ const fakeOpenCode = ({ jobs, sessions = {}, failCancel = [], failNote = [], job
     const body = rawBody ? JSON.parse(rawBody) : null;
     const directory = (request ? request.headers : new Headers(init.headers)).get('x-opencode-directory');
     calls.push({ method, path: url.pathname, quiet: url.searchParams.get('quiet'), body, directory: directory ? decodeURIComponent(directory) : null });
+    if (url.pathname === '/api/shell' && shells) return json(shells);
     if (/^\/api\/shell\/[^/]+$/.test(url.pathname) && method === 'DELETE') return new Response(null, { status: 204 });
-    if (url.pathname === '/api/experimental/job' && method === 'GET') return json(jobs.filter((job) => !stopped.has(job.id)), jobListStatus);
+    if (url.pathname === '/api/experimental/job' && method === 'GET') return json(jobs.filter((job) => !stopped.has(job.id)), Array.isArray(jobListStatus) ? jobListStatus.shift() : jobListStatus);
     const cancel = /^\/api\/experimental\/job\/([^/]+)\/cancel$/.exec(url.pathname);
     if (cancel && failCancel.includes(cancel[1])) return json(null, 500);
     if (cancel) {
@@ -125,6 +126,32 @@ describe('archived session shells', () => {
     await expect(createStop().stop('ses_root')).resolves.toBeUndefined();
 
     expect(openCode.order()).toEqual([]);
+  });
+
+  it('retries a failed job list before falling back to the project', async () => {
+    const api = fakeOpenCode({ jobs: [shellJob('sh_child', 'ses_child')], sessions: tree, jobListStatus: [503, 200] });
+    await createStop().stop('ses_root');
+    expect(api.cancelled()).toEqual(['sh_child']);
+    expect(api.calls.some((call) => call.path === '/api/shell')).toBe(false);
+  });
+
+  it('after two list failures only stops confirmed background shells in the archived tree', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const api = fakeOpenCode({
+      jobs: [], sessions: tree, jobListStatus: 503, failCancel: ['sh_child'],
+      shells: [
+        { id: 'sh_child', status: 'running', command: 'serve', metadata: { sessionID: 'ses_child', background: true } },
+        { id: 'sh_fg', status: 'running', command: 'test', metadata: { sessionID: 'ses_root' } },
+        { id: 'sh_other', status: 'running', command: 'serve', metadata: { sessionID: 'ses_other', background: true } },
+        { id: 'sh_done', status: 'exited', command: 'test', metadata: { sessionID: 'ses_root', background: true } },
+      ],
+    });
+    await createStop().stop('ses_root');
+    expect(api.calls.filter((call) => call.path === '/api/experimental/job')).toHaveLength(2);
+    expect(api.calls.find((call) => call.path === '/api/shell')?.directory).toBe('/repo/root');
+    expect(api.order()).toEqual(['/api/session/ses_child/synthetic', '/api/experimental/job/sh_child/cancel', '/api/shell/sh_child']);
+    expect(api.calls.find((call) => call.path.endsWith('/cancel'))?.quiet).toBe('true');
+    expect(api.calls.find((call) => call.method === 'DELETE')?.directory).toBe('/repo/root');
   });
 
   it('leaves a command running when its session cannot be traced to the archived one', async () => {

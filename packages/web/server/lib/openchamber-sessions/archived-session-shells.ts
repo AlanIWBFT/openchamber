@@ -1,16 +1,17 @@
 import type { OpenCodeClient } from '@opencode/client';
 import { sessionWalkParentId } from '../session-lineage.js';
+import { isString } from '../shared/guards.js';
 
 const SHELL_CANCELLATION_METADATA_KEY = 'openchamberShellCancellation';
 const MAX_LINEAGE_DEPTH = 8;
 
 type ShellStopClient = {
   session: Pick<OpenCodeClient['session'], 'get' | 'synthetic'>;
-  shell: Pick<OpenCodeClient['shell'], 'remove'>;
+  shell: Pick<OpenCodeClient['shell'], 'list' | 'remove'>;
   experimental: { job: Pick<OpenCodeClient['experimental']['job'], 'list' | 'cancel'> };
 };
 
-type ShellJob = { id: string; sessionID: string; command: string };
+type ShellJob = { id: string; sessionID: string; command: string; directory?: string };
 
 const describeShell = (shell: ShellJob) => `\`${shell.command}\` (shell ID: ${shell.id})`;
 
@@ -48,9 +49,23 @@ export const createArchivedSessionShellStop = (client: (directory?: string) => S
     return current === ancestor ? true : current ? null : false;
   };
 
+  const runningShells = async (sessionID: string): Promise<ShellJob[]> => {
+    const list = () => client().experimental.job.list({ status: 'running', kind: 'shell' });
+    const running = await list().catch(list).catch((error) => {
+      console.warn('[archived-session-shells] job list failed twice; checking the archived project only:', describeError(error));
+    });
+    if (running) return running.flatMap((job) => (job.kind === 'shell' && job.status === 'running' ? [{ id: job.id, sessionID: job.sessionID, command: job.command }] : []));
+
+    const directory = (await client().session.get({ sessionID })).location?.directory;
+    if (!directory) return [];
+    const shells = await client(directory).shell.list();
+    return shells.data.flatMap(({ id, status, command, metadata }) =>
+      status === 'running' && metadata.background === true && isString(metadata.sessionID) && metadata.sessionID
+        ? [{ id, sessionID: metadata.sessionID, command, directory }] : []);
+  };
+
   const ownedShells = async (sessionID: string) => {
-    const running = await client().experimental.job.list({ status: 'running', kind: 'shell' });
-    const shells = running.flatMap((job) => (job.kind === 'shell' && job.status === 'running' ? [{ id: job.id, sessionID: job.sessionID, command: job.command }] : []));
+    const shells = await runningShells(sessionID);
     const parents = new Map<string, string | null | undefined>();
     const owners = new Map<string, boolean | null>();
     for (const owner of new Set(shells.map((shell) => shell.sessionID))) owners.set(owner, await descendsFrom(owner, sessionID, parents));
@@ -61,7 +76,7 @@ export const createArchivedSessionShellStop = (client: (directory?: string) => S
 
   const stopOwnerShells = async (owner: string, shells: [ShellJob, ...ShellJob[]]) => {
     const note = archivedShellNote(shells);
-    const directory = (await client().session.get({ sessionID: owner })).location?.directory;
+    const directory = shells[0].directory ?? (await client().session.get({ sessionID: owner })).location?.directory;
     await client().session.synthetic({ sessionID: owner, text: note.text, description: note.description, metadata: note.metadata, resume: false });
     const results = await Promise.allSettled(shells.map((shell) => client().experimental.job.cancel({ id: shell.id, quiet: true })
       .catch(() => client(directory).shell.remove({ id: shell.id }))));

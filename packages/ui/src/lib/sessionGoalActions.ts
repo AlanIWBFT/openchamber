@@ -1,7 +1,8 @@
-import { abortCurrentOperation, applyModelPickToRetry, patchSessionMetadata, type MetadataWriteCondition } from '@/sync/session-actions';
+import { applyModelPickToRetry } from '@/sync/session-actions';
 import { captureRuntimeInstance, getRuntimeKey } from '@/lib/runtime-switch';
 import { opencodeClient } from '@/lib/opencode/client';
 import type { Metadata } from '@/lib/opencode/model';
+import { patchSessionMetadata, stopSessionExecution, type MetadataWriteCondition } from '@/sync/session-actions';
 import { distillGoalObjective } from '@/lib/smallModel';
 import { formatMessage, useI18nStore } from '@/lib/i18n';
 import { toast } from '@/components/ui';
@@ -163,9 +164,6 @@ export async function setSessionGoalStatus(
   status: Extract<SessionGoalStatus, 'active' | 'paused' | 'complete'>,
 ): Promise<void> {
   const isCurrentRuntime = captureRuntimeInstance();
-  if (status === 'paused') {
-    void abortCurrentOperation(sessionId);
-  }
   if (status === 'active') {
     await applyModelPickToRetry(sessionId, directory);
     assertRuntime(isCurrentRuntime);
@@ -181,16 +179,20 @@ export async function setSessionGoalStatus(
       updatedAt: Date.now(),
     };
   }, isCurrentRuntime);
+  assertRuntime(isCurrentRuntime);
+  // Persist the pause first so a metadata failure cannot leave an active goal
+  // that restarts after its current execution has been stopped.
+  if (status === 'paused') {
+    await stopSessionExecution(sessionId, directory);
+  }
 }
 
 export async function clearSessionGoal(sessionId: string, directory: string | undefined): Promise<void> {
-  let wasActive = false;
-  await writeGoal(sessionId, directory, (currentGoal) => {
-    wasActive = currentGoal?.status === 'active';
-    return null;
-  });
+  const isCurrentRuntime = captureRuntimeInstance();
+  await writeGoal(sessionId, directory, (currentGoal) => currentGoal
+    ? { ...currentGoal, status: 'paused', statusReason: '', updatedAt: Date.now() }
+    : null);
+  await stopSessionExecution(sessionId, directory);
+  await writeGoal(sessionId, directory, () => null);
   deleteGoalObjectiveFile(sessionId);
-  if (wasActive) {
-    void abortCurrentOperation(sessionId);
-  }
 }

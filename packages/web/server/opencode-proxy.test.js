@@ -207,7 +207,6 @@ describe('OpenCode proxy SSE forwarding', () => {
       }),
       getOpenCodeAuthHeaders: () => ({}),
       buildOpenCodeUrl: (requestPath) => `http://127.0.0.1:${upstreamPort}${requestPath}`,
-      ensureOpenCodeApiPrefix: () => {},
     });
     proxyServer = await listen(app);
 
@@ -291,7 +290,7 @@ describe('OpenCode proxy SSE forwarding', () => {
       getRuntime: () => ({ openCodePort: upstreamPort, isOpenCodeReady: true, openCodeNotReadySince: 0, isRestartingOpenCode: false }),
       getOpenCodeAuthHeaders: () => ({}),
       buildOpenCodeUrl: (requestPath) => `http://127.0.0.1:${upstreamPort}${requestPath}`,
-      getArchivedSessions: async () => ({}),
+      getStoredSessionState: async () => ({ metadata: {}, modes: new Map() }),
     });
     proxyServer = await listen(app);
     const base = `http://127.0.0.1:${proxyServer.address().port}`;
@@ -549,7 +548,6 @@ describe('OpenCode proxy SSE forwarding', () => {
       }),
       getOpenCodeAuthHeaders: () => ({}),
       buildOpenCodeUrl: (requestPath) => `${baseUrl}${requestPath}`,
-      ensureOpenCodeApiPrefix: () => {},
     });
     proxyServer = await listen(app);
     const read = (headers) => new Promise((resolve, reject) => {
@@ -1074,7 +1072,7 @@ describe('OpenCode proxy SSE forwarding', () => {
     expect(single).toEqual(message);
   });
 
-  it('folds OpenChamber-owned archive state and metadata onto sessions it serves', async () => {
+  it('preserves backend archive state while overlaying pending legacy metadata', async () => {
     const upstream = express();
     upstream.get('/api/session', (_req, res) => {
       res.json({
@@ -1111,7 +1109,6 @@ describe('OpenCode proxy SSE forwarding', () => {
       }),
       getOpenCodeAuthHeaders: () => ({}),
       buildOpenCodeUrl: (requestPath) => `${externalBaseUrl}${requestPath}`,
-      getArchivedSessions: async () => ({ ses_1: 4242 }),
       getStoredSessionState: async () => ({
         metadata: {
           ses_1: { fromOpenCode: true, openchamber: { goal: { status: 'active' } }, shared: 'ours' },
@@ -1128,23 +1125,23 @@ describe('OpenCode proxy SSE forwarding', () => {
     // deleted keys. Empty metadata is authoritative too.
     expect(list.data[0]).toMatchObject({
       id: 'ses_1',
-      time: { created: 1, updated: 2, archived: 4242 },
+      time: { created: 1, updated: 2 },
       metadata: { fromOpenCode: true, shared: 'ours', openchamber: { goal: { status: 'active' } } },
     });
     expect(list.data[0].metadata).not.toHaveProperty('removed');
     expect(list.data[1].metadata).toEqual({});
     expect(list.data[2].metadata).toEqual({ untouched: true });
-    // The archive file does not mention ses_2, so the stamp OpenCode carries
-    // (a session migrated from v1) stays as it is.
+    expect(list.data[0].time).not.toHaveProperty('archived');
+    // Archive stamps always remain the backend's facts.
     expect(list.data[1].time).toEqual({ created: 1, updated: 3, archived: 999 });
 
     const detail = await (await fetch(`http://127.0.0.1:${proxyPort}/api/session/ses_1`)).json();
     expect(detail).toMatchObject({
       id: 'ses_1',
-      time: { archived: 4242 },
       metadata: { fromOpenCode: true, shared: 'ours', openchamber: { goal: { status: 'active' } } },
     });
     expect(detail.metadata).not.toHaveProperty('removed');
+    expect(detail).not.toHaveProperty('time.archived');
     const cleared = await (await fetch(`http://127.0.0.1:${proxyPort}/api/session/ses_2`)).json();
     expect(cleared.metadata).toEqual({});
   });
@@ -1380,7 +1377,6 @@ describe('OpenCode proxy SSE forwarding', () => {
       { id: 'root', location: { directory: '/repo' } },
       { id: 'worker', location: { directory: '/repo' }, metadata: { openchamber: { kind: 'operator-child', parentID: 'root' } } },
       { id: 'archived-worker', location: { directory: '/repo' }, time: { created: 1, updated: 2, archived: 3 }, metadata: { openchamber: { kind: 'operator-child', parentID: 'root' } } },
-      { id: 'overlay-worker', location: { directory: '/repo' }, time: { created: 1, updated: 2 }, metadata: { openchamber: { kind: 'operator-child', parentID: 'root' } } },
       { id: 'null-archived-worker', location: { directory: '/repo' }, time: { created: 1, updated: 2, archived: null }, metadata: { openchamber: { kind: 'operator-child', parentID: 'root' } } },
       { id: 'restored-worker', location: { directory: '/repo' }, time: { created: 1, updated: 2, archived: 0 }, metadata: { openchamber: { kind: 'operator-child', parentID: 'root' } } },
       { id: 'null-time-worker', location: { directory: '/repo' }, time: null, metadata: { openchamber: { kind: 'operator-child', parentID: 'root' } } },
@@ -1394,7 +1390,6 @@ describe('OpenCode proxy SSE forwarding', () => {
       getRuntime: () => ({ openCodePort: upstreamPort, isOpenCodeReady: true, openCodeNotReadySince: 0, isRestartingOpenCode: false }),
       getOpenCodeAuthHeaders: () => ({}),
       buildOpenCodeUrl: (requestPath) => `http://127.0.0.1:${upstreamPort}${requestPath}`,
-      getArchivedSessions: async () => ({ 'overlay-worker': 7 }),
       mergeSpaceSessionList: async (payload) => ({ ...payload, data: [...payload.data, { id: 'space-sub', parentID: 's1', location: { directory: '/spaces/a1b2c3d4e5f6/repo' } }] }),
     });
     proxyServer = await listen(app);
@@ -1402,10 +1397,8 @@ describe('OpenCode proxy SSE forwarding', () => {
 
     const roots = await (await fetch(`${base}/api/session?limit=50`, { headers: { 'x-openchamber-roots-only': '1' } })).json();
     // An archived linked child stays: no later list demands it, so dropping it
-    // here would make it unreachable from the Archive. The overlay-only stamp
-    // counts too: the owned archive state applies before the filter reads it.
-    expect(roots.data.map((item) => item.id)).toEqual(['root', 'archived-worker', 'overlay-worker', 'space-sub']);
-    expect(roots.data.find((item) => item.id === 'overlay-worker').time.archived).toBe(7);
+    // here would make it unreachable from the Archive.
+    expect(roots.data.map((item) => item.id)).toEqual(['root', 'archived-worker', 'space-sub']);
     // A null archived stamp on one record filters per record, never whole-page.
     expect(roots.data.map((item) => item.id)).not.toContain('null-archived-worker');
     // A null time on one record filters per record too, never whole-page.
@@ -1414,7 +1407,7 @@ describe('OpenCode proxy SSE forwarding', () => {
     expect(roots.data.map((item) => item.id)).not.toContain('restored-worker');
     expect(roots.cursor).toEqual({});
     const all = await (await fetch(`${base}/api/session?limit=50`)).json();
-    expect(all.data.map((item) => item.id)).toEqual(['root', 'worker', 'archived-worker', 'overlay-worker', 'null-archived-worker', 'restored-worker', 'null-time-worker', 'sub', 'space-sub']);
+    expect(all.data.map((item) => item.id)).toEqual(['root', 'worker', 'archived-worker', 'null-archived-worker', 'restored-worker', 'null-time-worker', 'sub', 'space-sub']);
   });
 
   it('writes the events of isolated spaces into the global event stream between the upstream\'s blocks', async () => {

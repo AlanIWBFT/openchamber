@@ -3,6 +3,8 @@ import { sessionBridgeRoute } from './sessionBridgeRoute';
 
 describe('sessionBridgeRoute', () => {
   test('sends a conditional delete to the host with the session from the path', async () => {
+    expect(await sessionBridgeRoute('/api/openchamber/sessions/ses%2Fa/active-retention', 'POST', async () => ({ action: 'archive', updatedBefore: 500, sessionId: 'ses_other' })))
+      .toEqual({ type: 'api:sessions/active-retention', payload: { action: 'archive', updatedBefore: 500, sessionId: 'ses/a' } });
     expect(await sessionBridgeRoute('/api/openchamber/sessions/ses%2Fa/delete-if-archived', 'POST', async () => ({ archivedBefore: 500, directory: '/repo', sessionId: 'ses_other' })))
       .toEqual({ type: 'api:sessions/delete-if-archived', payload: { archivedBefore: 500, directory: '/repo', sessionId: 'ses/a' } });
     expect(await sessionBridgeRoute('/api/openchamber/sessions/ses_a/delete-if-archived', 'GET', async () => ({}))).toBeNull();

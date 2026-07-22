@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import type { Session } from '@/lib/opencode/model';
 import * as sessionRoutes from './session-archive-batch';
+import * as runtime from '@/lib/runtime-fetch';
 import { opencodeClient } from '@/lib/opencode/client';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { markHostSettingsApplied } from '@/lib/settings/appliedHostSettings';
@@ -59,8 +60,7 @@ beforeEach(() => {
     return item;
   });
   spyOn(console, 'error').mockImplementation(() => {});
-  // A server without the conditional delete route: archived-only cleanup falls back to a plain delete.
-  spyOn(sessionRoutes, 'requestArchivedSessionDelete').mockResolvedValue('unsupported');
+  spyOn(sessionRoutes, 'requestArchivedSessionDelete').mockResolvedValue('deleted');
 });
 afterEach(() => { mock.restore(); });
 
@@ -155,7 +155,7 @@ describe('retention execution', () => {
   test('refuses a failed global load even when fallback sessions remain', async () => {
     seed([session('old')]);
     useGlobalSessionsStore.setState({ status: 'error' });
-    const remove = spyOn(opencodeClient, 'deleteSession');
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete');
     await expect(runSessionRetentionCleanup({ force: true })).rejects.toThrow('complete session list');
     expect(remove.mock.calls).toHaveLength(0);
     expect(useGlobalSessionsStore.getState().entityById.has('old')).toBe(true);
@@ -172,7 +172,7 @@ describe('retention execution', () => {
 
   test('requests fresh authority instead of relying on a previously loaded candidate', async () => {
     seed([session('old')]);
-    const remove = spyOn(opencodeClient, 'deleteSession');
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete');
     spyOn(useGlobalSessionsStore.getState(), 'loadSessions').mockImplementation(async () => {
       seed([session('old', { time: { created: now - 60 * day, updated: now } })]);
       const state = useGlobalSessionsStore.getState();
@@ -182,18 +182,37 @@ describe('retention execution', () => {
     expect(remove.mock.calls).toHaveLength(0);
   });
 
-  test('treats an authoritative 404 as completed and removes stale cached state', async () => {
+  test('treats an authoritative missing outcome as completed and removes stale cached state', async () => {
     seed([session('gone')]);
-    spyOn(opencodeClient, 'deleteSession').mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }));
+    spyOn(runtime, 'runtimeFetch').mockResolvedValue(Response.json({ outcome: 'missing' }));
     const result = await runSessionRetentionCleanup({ force: true });
     expect(result.completedIds).toEqual(['gone']);
     expect(result.failedIds).toEqual([]);
     expect(useGlobalSessionsStore.getState().entityById.has('gone')).toBe(false);
   });
 
+  for (const action of ['archive', 'delete'] as const) {
+    test(`active ${action} preserves pending records and fails closed on a missing route`, async () => {
+      seed([session('pending'), session('unknown')]);
+      useUIStore.setState({ sessionRetentionAction: action });
+      const direct = spyOn(opencodeClient, 'deleteSession');
+      const archive = spyOn(sessionRoutes, 'requestSessionArchiveBatch');
+      const post = spyOn(runtime, 'runtimeFetch').mockResolvedValueOnce(Response.json({ outcome: 'kept' }))
+        .mockResolvedValueOnce(new Response(null, { status: 404 }));
+      const result = await runSessionRetentionCleanup({ force: true });
+      expect(result.completedIds).toEqual([]);
+      expect(result.failedIds).toEqual(['unknown']);
+      expect(post.mock.calls[0][0]).toBe('/api/openchamber/sessions/pending/active-retention');
+      expect(JSON.parse(String(post.mock.calls[0][1]?.body))).toMatchObject({ action, directory: '/retention-project' });
+      expect(direct).not.toHaveBeenCalled();
+      expect(archive).not.toHaveBeenCalled();
+      for (const id of ['pending', 'unknown']) expect(useGlobalSessionsStore.getState().entityById.has(id)).toBe(true);
+    });
+  }
+
   test('does not accept a false delete confirmation, and preserves unrelated successes', async () => {
     seed([session('bad'), session('good')]);
-    spyOn(opencodeClient, 'deleteSession').mockImplementation(async (id) => id !== 'bad');
+    spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async (id) => id !== 'bad');
     const result = await runSessionRetentionCleanup({ force: true });
     expect(result.completedIds).toEqual(['good']);
     expect(result.failedIds).toEqual(['bad']);
@@ -203,7 +222,7 @@ describe('retention execution', () => {
 
   test('keeps a failed child and its ancestors without preventing unrelated deletion', async () => {
     seed([session('root'), session('child', { parentID: 'root' }), session('leaf', { parentID: 'child' }), session('other')]);
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async (id) => id !== 'leaf');
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async (id) => id !== 'leaf');
     const result = await runSessionRetentionCleanup({ force: true });
     expect(result.completedIds).toEqual(['other']);
     expect(result.failedIds).toEqual(['leaf', 'child', 'root']);
@@ -212,7 +231,7 @@ describe('retention execution', () => {
 
   test('rechecks selection, recent activity and new descendants during the batch', async () => {
     seed([session('first'), session('selected'), session('updated'), session('parent')]);
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async () => {
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async () => {
       useSessionUIStore.setState({ currentSessionId: 'selected' });
       useGlobalSessionsStore.getState().upsertSessions([
         session('updated', { time: { created: 1, updated: now } }),
@@ -231,7 +250,7 @@ describe('retention execution', () => {
     expect((await runSessionRetentionCleanup({ force: true })).skippedReason).toBe('no-candidates');
 
     useUIStore.setState({ sessionRetentionIncludeInWork: true });
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async () => {
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async () => {
       useUIStore.setState({ sessionRetentionIncludeInWork: false });
       return true;
     });
@@ -243,7 +262,7 @@ describe('retention execution', () => {
 
   test('stops at a runtime switch without reconciling the destination or its cooldown', async () => {
     seed([session('first'), session('second')]);
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async () => {
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async () => {
       switchRuntimeEndpoint({ apiBaseUrl: 'https://retention-other.test', runtimeKey: 'retention-other' });
       seed([session('first'), session('second')]);
       useUIStore.setState({ autoDeleteLastRunAt: 123 });
@@ -261,8 +280,7 @@ describe('retention execution', () => {
     const old = session('old');
     seed([old]);
     useUIStore.setState({ sessionRetentionAction: 'archive' });
-    spyOn(sessionRoutes, 'requestSessionArchiveBatch')
-      .mockResolvedValue({ outcome: 'archived', archived: [{ id: 'old', archivedAt: now }], failedIds: [] });
+    spyOn(runtime, 'runtimeFetch').mockResolvedValue(Response.json({ outcome: 'archived', archivedAt: now }));
     expect((await runSessionRetentionCleanup({ force: true })).completedIds).toEqual(['old']);
     expect(useGlobalSessionsStore.getState().archivedSessions).toEqual([{ ...old, time: { ...old.time, archived: now } }]);
   });
@@ -275,7 +293,7 @@ describe('retention execution', () => {
     });
     seed(sessions);
     const existing = new Set(sessions.map((item) => item.id));
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async (id) => {
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async (id) => {
       if (!existing.has(id)) throw Object.assign(new Error('cascade already deleted'), { status: 404 });
       existing.delete(id);
       for (const child of sessions) if (child.parentID === id) existing.delete(child.id);
@@ -333,7 +351,7 @@ describe('archived-only retention', () => {
   test('forces deletion in core even if a stale setting still requests archive', async () => {
     seed([...recentArchived, archived('parent'), archived('child', { parentID: 'parent' }), session('unarchived')]);
     useUIStore.setState({ sessionRetentionOnlyArchived: true, sessionRetentionAction: 'archive' });
-    const remove = spyOn(opencodeClient, 'deleteSession').mockResolvedValue(true);
+    const remove = spyOn(sessionRoutes, 'requestArchivedSessionDelete').mockResolvedValue('deleted');
     const update = spyOn(sessionRoutes, 'requestSessionArchiveBatch');
     const result = await runSessionRetentionCleanup({ force: true });
     expect(result.action).toBe('delete');
@@ -348,7 +366,10 @@ describe('archived-only retention', () => {
   test('keeps failed archived descendants and reports their blocked ancestors', async () => {
     seed([...recentArchived, archived('parent'), archived('child', { parentID: 'parent' }), archived('other')]);
     useUIStore.getState().setSessionRetentionOnlyArchived(true);
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async (id) => id !== 'child');
+    const remove = spyOn(sessionRoutes, 'requestArchivedSessionDelete').mockImplementation(async (id) => {
+      if (id === 'child') throw new Error('refused');
+      return 'deleted';
+    });
     const result = await runSessionRetentionCleanup({ force: true });
     expect(result.completedIds).toEqual(['other']);
     expect(result.failedIds).toEqual(['child', 'parent']);
@@ -359,7 +380,7 @@ describe('archived-only retention', () => {
   test('skips sessions restored during cleanup, here or on another client, and parents with newly archived children', async () => {
     seed([...recentArchived, archived('first'), archived('restored'), archived('restored-elsewhere'), archived('parent')]);
     useUIStore.getState().setSessionRetentionOnlyArchived(true);
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async () => {
+    const remove = spyOn(sessionRoutes, 'requestArchivedSessionDelete').mockImplementation(async () => {
       useGlobalSessionsStore.getState().upsertSessions([
         session('restored', { time: { created: 1, updated: 2, archived: 0 } }),
         archived('new-child', { parentID: 'parent', time: { created: now, updated: now, archived: now } }),
@@ -368,7 +389,7 @@ describe('archived-only retention', () => {
         type: 'session.patched',
         properties: { sessionID: 'restored-elsewhere', patch: { time: { archived: null, updated: now } } },
       });
-      return true;
+      return 'deleted';
     });
     const result = await runSessionRetentionCleanup({ force: true });
     expect(result.completedIds).toEqual(['first']);
@@ -420,9 +441,9 @@ describe('time away from the app', () => {
       autoDeleteAfterDays: 3, autoDeleteLastRunAt: now - week,
       sessionRetentionAction: mode.action, sessionRetentionOnlyArchived: mode.onlyArchived,
     });
-    spyOn(opencodeClient, 'deleteSession').mockResolvedValue(true);
-    spyOn(sessionRoutes, 'requestSessionArchiveBatch').mockImplementation(async (_directory, ids) => ({
-      outcome: 'archived', archived: ids.map((id) => ({ id, archivedAt: Date.now() })), failedIds: [],
+    spyOn(sessionRoutes, 'requestActiveSessionDelete').mockResolvedValue(true);
+    spyOn(sessionRoutes, 'requestActiveSessionArchive').mockImplementation(async (id) => ({
+      outcome: 'archived', archived: [{ id, archivedAt: Date.now() }], failedIds: [],
     }));
   };
 
@@ -505,36 +526,35 @@ describe('sessions of other machines', () => {
   const away = (id: string, patch: Partial<Session> = {}) => session(id, { directory: machine, ...patch });
   const awayArchived = (id: string, patch: Partial<Session> = {}) => archived(id, { directory: machine, ...patch });
   const archivedAt = (age: number) => ({ created: now - 90 * day, updated: now - 80 * day, archived: now - age * day });
-  const requested = (conditionalRoute: 'deleted' | 'unsupported' = 'deleted') => {
+  const requested = () => {
     const sent: string[] = [];
     spyOn(sessionRoutes, 'requestArchivedSessionDelete').mockImplementation(async (id) => {
       sent.push(`delete-if-archived ${id}`);
-      return conditionalRoute;
+      return 'deleted';
     });
-    spyOn(opencodeClient, 'deleteSession').mockImplementation(async (id) => {
+    spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async (id) => {
       sent.push(`delete ${id}`);
       return true;
     });
-    spyOn(sessionRoutes, 'requestSessionArchiveBatch').mockImplementation(async (_directory, ids) => {
-      sent.push(...ids.map((id) => `archive ${id}`));
-      return { outcome: 'archived', archived: ids.map((id) => ({ id, archivedAt: now })), failedIds: [] };
+    spyOn(sessionRoutes, 'requestActiveSessionArchive').mockImplementation(async (id) => {
+      sent.push(`archive ${id}`);
+      return { outcome: 'archived', archived: [{ id, archivedAt: now }], failedIds: [] };
     });
     return sent;
   };
 
   const cases = [
-    { name: 'delete archived sessions', onlyArchived: true, action: 'delete', route: 'deleted', sends: ['delete-if-archived own'] },
-    { name: 'delete archived sessions on a server without the conditional route', onlyArchived: true, action: 'delete', route: 'unsupported', sends: ['delete-if-archived own', 'delete own'] },
-    { name: 'archive unarchived sessions', onlyArchived: false, action: 'archive', route: 'deleted', sends: ['archive own'] },
-    { name: 'delete unarchived sessions', onlyArchived: false, action: 'delete', route: 'deleted', sends: ['delete own'] },
+    { name: 'delete archived sessions', onlyArchived: true, action: 'delete', sends: ['delete-if-archived own'] },
+    { name: 'archive unarchived sessions', onlyArchived: false, action: 'archive', sends: ['archive own'] },
+    { name: 'delete unarchived sessions', onlyArchived: false, action: 'delete', sends: ['delete own'] },
   ] as const;
   for (const force of [false, true]) {
-    for (const { name, onlyArchived, action, route, sends } of cases) {
+    for (const { name, onlyArchived, action, sends } of cases) {
       test(`${force ? 'a forced' : 'an automatic'} run leaves them when it would ${name}`, async () => {
         const [own, other] = onlyArchived ? [archived, awayArchived] : [session, away];
         seed([...(onlyArchived ? recentArchived : []), own('own'), other('other')]);
         useUIStore.setState({ sessionRetentionOnlyArchived: onlyArchived, sessionRetentionAction: action, autoDeleteLastRunAt: now - 2 * day });
-        const sent = requested(route);
+        const sent = requested();
         const result = await runSessionRetentionCleanup({ force });
         expect(sent).toEqual([...sends]);
         expect(result.completedIds).toEqual(['own']);
@@ -556,7 +576,7 @@ describe('sessions of other machines', () => {
 
   test('a session that moves to a machine during the run is kept', async () => {
     seed([session('first'), session('second')]);
-    const remove = spyOn(opencodeClient, 'deleteSession').mockImplementation(async () => {
+    const remove = spyOn(sessionRoutes, 'requestActiveSessionDelete').mockImplementation(async () => {
       useGlobalSessionsStore.getState().upsertSessions([away('second')]);
       return true;
     });

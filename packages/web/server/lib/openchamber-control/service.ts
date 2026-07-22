@@ -119,7 +119,6 @@ export interface ControlDependencies {
   poolRuntime?: SquadControl;
   leadActions?: AssignmentActions | null;
   sharePages?: Parameters<typeof createRenderPageAction>[0]['sharePages'];
-  archiveStore?: { entry: (sessionID: string) => Promise<number | null | undefined> } | null;
   isOpenCodeDirectoryTrusted?: ((directory: string) => Promise<boolean>) | null;
   createClient?: (options: Parameters<typeof OpenCode.make>[0]) => ControlClient;
   imageFsPromises?: ImageGenerationDependencies['fsPromises'];
@@ -220,7 +219,6 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     poolRuntime,
     leadActions = null,
     sharePages = null,
-    archiveStore = null,
     isOpenCodeDirectoryTrusted = null,
     createClient = OpenCode.make,
     imageFsPromises = nodeFsPromises,
@@ -281,15 +279,6 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     },
     createError: (message, status) => new OpenChamberControlError(message, status),
   }) : null;
-
-  const withArchiveEntry = async (session: ControlSession): Promise<ControlSession> => {
-    if (!archiveStore || !session?.id) return session;
-    const entry = await archiveStore.entry(session.id);
-    if (entry === undefined) return session;
-    if (entry !== null) return { ...session, time: { ...session.time, archived: entry } };
-    const { archived: _archived, ...time } = session.time ?? {};
-    return { ...session, time };
-  };
 
   const projects = async () => {
     const settings = await readSettingsFromDiskMigrated();
@@ -393,7 +382,6 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     getClient,
     activeSessions,
     asPublicStatus,
-    withArchiveEntry,
     isHiddenSession,
     workMembership,
     assertSessionExists,
@@ -406,7 +394,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     if (!enabled) throw new OpenChamberControlError('In work is turned off in Settings', 409);
     const sessionID = asNonEmptyString(input.sessionId) || asNonEmptyString(contextSessionId);
     if (!sessionID) throw new OpenChamberControlError('sessionId is required', 400);
-    const session = await withArchiveEntry(await assertSessionExists(await getClient(), sessionID));
+    const session = await assertSessionExists(await getClient(), sessionID);
     if (state === 'open' && !workMembership.canBeInWork(session)) {
       throw new OpenChamberControlError(`${sessionID} cannot be in work: subsessions, Chats, reviews, /btw questions and scheduled runs never are`, 400);
     }
@@ -1136,7 +1124,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
               sessionId: sessionID,
               directory: sessionDirectory,
               sessionStatus: await sessionStatus(client, sessionID).catch(() => ({ type: 'unknown' })),
-              session: listedSession(await withArchiveEntry(record), work.enabled ? { membership: workMembership, pinnedInWork: work.pinnedInWork, doneHint: work.doneHint } : null),
+              session: listedSession(record, work.enabled ? { membership: workMembership, pinnedInWork: work.pinnedInWork, doneHint: work.doneHint } : null),
             };
           }
           return { sessionId: sessionID, directory: sessionDirectory, sessionStatus: await sessionStatus(client, sessionID) } satisfies SessionStatusResult;

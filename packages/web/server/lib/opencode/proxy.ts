@@ -57,7 +57,6 @@ export interface OpenCodeProxyDependencies {
   WORKTREE_READY_TIMEOUT_MS?: number;
   waitForWorktreeRemovalToSettle?: typeof waitForWorktreeRemoval;
   WORKTREE_REMOVAL_HOLD_MS?: number;
-  getArchivedSessions?: (() => Promise<Record<string, number | null>>) | null;
   getStoredSessionState?: (() => Promise<StoredSessionState | null>) | null;
   getUnreadBaseline?: (() => Promise<number | null>) | null;
   mergeSpaceSessionList?: (<Payload>(payload: Payload, limit?: number, machineId?: string) => Promise<Payload | unknown[] | MergedSessionList>) | null;
@@ -342,7 +341,6 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     WORKTREE_READY_TIMEOUT_MS = 5 * 60 * 1000,
     waitForWorktreeRemovalToSettle = waitForWorktreeRemoval,
     WORKTREE_REMOVAL_HOLD_MS = 60 * 1000,
-    getArchivedSessions = null,
     getStoredSessionState = null,
     getUnreadBaseline = null,
     mergeSpaceSessionList = null,
@@ -353,17 +351,6 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     mcpOAuthSignIn = null,
     registerAccountActivation = null,
   } = deps;
-
-  const readArchivedSessions = async () => {
-    if (!getArchivedSessions) return null;
-    try {
-      const archived = await getArchivedSessions();
-      return isObject(archived) ? archived : null;
-    } catch (error) {
-      console.warn('[proxy] archive state unavailable:', optionalErrorFields(error)?.message ?? error);
-      return null;
-    }
-  };
 
   const readUnreadBaseline = async () => {
     if (!getUnreadBaseline) return null;
@@ -377,24 +364,22 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
   };
 
   type OwnedState = Awaited<ReturnType<typeof readOwnedState>>;
-  const overlaySession = <Session>(session: Session, { archived, stored, unreadSince }: OwnedState) => {
+  const overlaySession = <Session>(session: Session, { stored, unreadSince }: OwnedState) => {
     let result: Session | UnreadBaselineOverlay = session;
-    if (archived) result = applyOwnedArchiveState(result, archived);
     if (stored) result = withStoredSessionState(result, stored);
     if (unreadSince !== null) result = withUnreadBaseline(result, unreadSince);
     return result;
   };
 
   const readOwnedState = async () => {
-    const [archived, stored, unreadSince] = await Promise.all([
-      readArchivedSessions(),
+    const [stored, unreadSince] = await Promise.all([
       readStoredSessionState(getStoredSessionState),
       readUnreadBaseline(),
     ]);
-    return { archived, stored, unreadSince };
+    return { stored, unreadSince };
   };
 
-  const hasOwnedState = ({ archived, stored, unreadSince }: OwnedState) => Boolean(archived || stored || unreadSince !== null);
+  const hasOwnedState = ({ stored, unreadSince }: OwnedState) => Boolean(stored || unreadSince !== null);
 
   const overlayOwnedStateOnList = async <Payload>(payload: Payload) => {
     const records = sessionListRecords(payload);
@@ -981,8 +966,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
 
   app.get('/api/session/:sessionID', async function forwardSessionGetRequest(req, res, next) {
     if (
-      !getArchivedSessions
-      && !getStoredSessionState
+      !getStoredSessionState
       && !getUnreadBaseline
     ) return next();
     try {

@@ -24,7 +24,7 @@ export const useMiniChatKeyboardShortcuts = () => {
   const { handleKeyDown: handleAbortEscapeKeyDown } = useComposerAbortEscape({
     isBlocked: () => hasOpenDropdown() || Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]')),
     resolveTarget: () => ({ sessionId: currentSessionId, working: sessionPhase !== 'idle' }),
-    abort: (sessionId) => { void stopCurrentOperation(sessionId); },
+    abort: (sessionId) => { void stopCurrentOperation(sessionId).catch((error) => console.error('[mini-chat] Stop failed', error)); },
   });
 
   if (!dispatcherRef.current) {

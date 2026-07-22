@@ -557,13 +557,13 @@ idle arms a timer again. So the archive is decided when the timer fires, in
 the session's archive queue (`runForSession`,
 `../openchamber-sessions/session-archive.ts`): the quiet mark, the session
 record, the running sessions (once the mark is set, the quiet filter hides a
-turn that starts from the event stream), the legacy archive file laid over
-the record (`archivedWithOverlay`, as in the session index), then the
+turn that starts from the event stream), the backend archive timestamp
+without a legacy overlay (as in the session index), then the
 compaction request. An archive, restore or legacy migration made by this
 server lands before these steps or after the request, never during the
 folder-trust wait inside the guarded fetch, and the mark, which the quiet
 filter keeps for 30 seconds, is set only once the queue lets the attempt in.
-A record or archive file that cannot be read skips the compaction.
+An unreadable session record skips the compaction.
 
 ### Why dispatch, acknowledgement and completion are told apart
 

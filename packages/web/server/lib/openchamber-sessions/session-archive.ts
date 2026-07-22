@@ -9,8 +9,9 @@ import type { createArchiveStore } from './archive-store.js';
 import type { SessionClient } from './opencode-client-contract.js';
 import { createArchivedSessionShellStop } from './archived-session-shells.js';
 import { createKeyedSerializer } from '../shared/keyed-serializer.js';
+import { activeRetentionRequest, applyActiveRetention, type ActiveRetentionRequest, type RetentionBackend } from './active-retention.js';
 
-const CONCURRENCY = 6;
+const CONCURRENCY = 4;
 
 const isArchiveTimestamp = (value: unknown): value is number => typeof value === 'number';
 
@@ -34,16 +35,22 @@ export interface ArchiveReadOptions {
   signal?: AbortSignal | undefined;
 }
 
-export interface OpenCodeSessionArchive {
-  setArchived: (sessionID: string, archived: boolean) => Promise<void>;
+export interface OpenCodeSessionArchive extends RetentionBackend {
   readArchivedAt: (sessionID: string, options?: ArchiveReadOptions) => Promise<number | null | undefined>;
-  remove: (sessionID: string, directory: string | undefined) => Promise<'removed' | 'missing'>;
-  stopShells: (sessionID: string) => void;
 }
 
 export const createOpenCodeSessionArchive = ({ clientFor }: { clientFor: (directory?: string) => SessionClient }): OpenCodeSessionArchive => {
   const archivedShells = createArchivedSessionShellStop(clientFor);
+  const readTime = async (sessionID: string, { signal }: ArchiveReadOptions = {}) => {
+    try {
+      return (await clientFor().session.get({ sessionID }, { signal })).time;
+    } catch (error) {
+      if (hasTag(error) && error._tag === 'SessionNotFoundError') return undefined;
+      throw error;
+    }
+  };
   return {
+    readTime,
     setArchived: (sessionID, archived) => clientFor().session.update({ sessionID, archived }),
     stopShells: (sessionID) => { void archivedShells.stop(sessionID); },
     remove: async (sessionID, directory) => {
@@ -55,14 +62,9 @@ export const createOpenCodeSessionArchive = ({ clientFor }: { clientFor: (direct
         throw error;
       }
     },
-    readArchivedAt: async (sessionID, { signal } = {}) => {
-      try {
-        const session = await clientFor().session.get({ sessionID }, { signal });
-        return session.time?.archived ?? null;
-      } catch (error) {
-        if (hasTag(error) && error._tag === 'SessionNotFoundError') return undefined;
-        throw error;
-      }
+    readArchivedAt: async (sessionID, options) => {
+      const time = await readTime(sessionID, options);
+      return time ? time.archived ?? null : undefined;
     },
   };
 };
@@ -70,10 +72,10 @@ export const createOpenCodeSessionArchive = ({ clientFor }: { clientFor: (direct
 interface SessionArchiveOptions {
   store: ReturnType<typeof createArchiveStore>;
   openCode: OpenCodeSessionArchive;
-  announce?: (sessionID: string, archivedAt: number | null) => void;
+  onSessionArchived?: ((id: string, archivedAt: number | null) => void) | null;
 }
 
-export const createSessionArchive = ({ store, openCode, announce = () => {} }: SessionArchiveOptions) => {
+export const createSessionArchive = ({ store, openCode, onSessionArchived }: SessionArchiveOptions) => {
   const runForSession = createKeyedSerializer();
 
   const pushToOpenCode = async (id: string, archived: boolean) => {
@@ -87,41 +89,36 @@ export const createSessionArchive = ({ store, openCode, announce = () => {} }: S
     }
   };
 
-  const apply = async (id: string, archivedAt: number | null) => {
-    if (await pushToOpenCode(id, archivedAt !== null) !== 'opencode') return false;
-    if (archivedAt !== null) openCode.stopShells(id);
-    const hadEntry = (await store.entry(id)) !== undefined;
-    const { failedIds } = await store.forget([id]);
-    if (failedIds.length > 0) return false;
-    if (hadEntry) announce(id, archivedAt);
-    return true;
-  };
-
-  const applyBatch = async (ids: string[], archivedAt: number | null) => {
-    const limit = createLimiter(CONCURRENCY);
-    const held = await Promise.all(Array.from(ids, (id) => runForSession(id, () => limit(() => apply(id, archivedAt)))));
-    return {
-      applied: ids.filter((_, index) => held[index]),
-      failedIds: ids.filter((_, index) => !held[index]),
-    };
-  };
-
   const archivedAt = async (sessionID: string) => {
-    const entry = await store.entry(sessionID);
-    if (entry !== undefined) return entry;
+    const at = await openCode.readArchivedAt(sessionID);
+    if (at === undefined) throw new Error(`Session ${sessionID} was not found`);
+    return at;
+  };
+
+  const apply = async (id: string, archived: boolean) => {
+    if (await pushToOpenCode(id, archived) !== 'opencode') return undefined;
+    if (archived) openCode.stopShells(id);
     try {
-      return (await openCode.readArchivedAt(sessionID)) ?? null;
+      const at = await archivedAt(id);
+      if ((at !== null) !== archived) throw new Error('Archive state changed before confirmation');
+      onSessionArchived?.(id, at);
+      return (await store.forget([id])).failedIds.length ? undefined : at;
     } catch (error) {
-      console.warn(`[openchamber-sessions] could not read the archive state of ${sessionID}:`, (hasMessage(error) ? error.message : undefined) ?? error);
-      return null;
+      console.warn(`[openchamber-sessions] could not confirm archive state for ${id}:`, error);
+      return undefined;
     }
+  };
+
+  const applyBatch = async (ids: string[], archived: boolean) => {
+    const limit = createLimiter(CONCURRENCY);
+    const result = await Promise.all(Array.from(ids, id => runForSession(id, () => limit(() => apply(id, archived)))));
+    return { result, failedIds: ids.filter((_, index) => result[index] === undefined) };
   };
 
   const archiveState = async (sessionID: string, { signal }: ArchiveReadOptions = {}) => {
     try {
-      const entry = await store.entry(sessionID);
-      const at = entry !== undefined ? entry : await openCode.readArchivedAt(sessionID, { signal });
-      return Number.isFinite(at) ? 'archived' : 'active';
+      const at = await openCode.readArchivedAt(sessionID, { signal });
+      return at === null ? 'active' : Number.isFinite(at) ? 'archived' : 'unknown';
     } catch {
       return 'unknown';
     }
@@ -129,23 +126,24 @@ export const createSessionArchive = ({ store, openCode, announce = () => {} }: S
 
   const unarchiveIf = (id: string, mayRestore: () => Promise<boolean>) => runForSession(id, async () => {
     if (!await mayRestore()) return 'refused';
-    try {
-      return await apply(id, null) ? 'restored' : 'failed';
-    } catch (error) {
-      console.warn(`[openchamber-sessions] could not unarchive ${id}:`, (hasMessage(error) ? error.message : undefined) ?? error);
-      return 'failed';
-    }
+    return await apply(id, false) === null ? 'restored' : 'failed';
   });
 
   const deleteIfArchivedBefore = (id: string, cutoff: number, directory: string | undefined) => runForSession(id, async () => {
-    const overlay = await store.getAll({ requireComplete: true });
-    const entry = Object.hasOwn(overlay, id) ? overlay[id] : undefined;
-    const at = entry !== undefined ? entry : await openCode.readArchivedAt(id);
+    const pending = await store.getAll({ requireComplete: true });
+    if (Object.hasOwn(pending, id)) return 'kept';
+    const at = await openCode.readArchivedAt(id);
     if (at === undefined) return 'missing';
     if (!isArchiveTimestamp(at) || at >= cutoff) return 'kept';
     const removed = await openCode.remove(id, directory);
-    if (removed === 'removed' && entry !== undefined) await store.forget([id]);
     return removed === 'removed' ? 'deleted' : 'missing';
+  });
+
+  const retainActive = (id: string, request: ActiveRetentionRequest) => runForSession(id, async () => {
+    if (Object.hasOwn(await store.getAll({ requireComplete: true }), id)) return { outcome: 'kept' } as const;
+    const result = await applyActiveRetention(id, request, openCode);
+    if (result.outcome === 'archived') onSessionArchived?.(id, result.archivedAt);
+    return result;
   });
 
   const migrateEntry = (id: string) => runForSession(id, async () => {
@@ -163,17 +161,18 @@ export const createSessionArchive = ({ store, openCode, announce = () => {} }: S
   };
 
   return {
-    archive: async (ids: string[], stamp: number) => {
-      const { applied, failedIds } = await applyBatch(ids, stamp);
-      return { archived: applied.map((id) => ({ id, archivedAt: stamp })), failedIds };
+    archive: async (ids: string[]) => {
+      const { result, failedIds } = await applyBatch(ids, true);
+      return { archived: ids.flatMap((id, i) => isArchiveTimestamp(result[i]) ? [{ id, archivedAt: result[i] }] : []), failedIds };
     },
     unarchive: async (ids: string[]) => {
-      const { applied, failedIds } = await applyBatch(ids, null);
-      return { restored: applied.map((id) => ({ id, archivedAt: null })), failedIds };
+      const { result, failedIds } = await applyBatch(ids, false);
+      return { restored: ids.flatMap((id, i) => result[i] === null ? [{ id, archivedAt: null }] : []), failedIds };
     },
     unarchiveIf,
     archivedAt,
     deleteIfArchivedBefore,
+    retainActive,
     runForSession,
     isArchived: async (sessionID: string) => isArchiveTimestamp(await archivedAt(sessionID)),
     archiveState,
@@ -181,15 +180,23 @@ export const createSessionArchive = ({ store, openCode, announce = () => {} }: S
   };
 };
 
-type DeleteIfArchivedBefore = (sessionID: string, cutoff: number, directory: string | undefined) => Promise<'deleted' | 'kept' | 'missing'>;
-
 const archivedDeleteRequest = z.object({ archivedBefore: z.number().int().positive(), directory: z.string().optional() });
 
-export function registerArchivedSessionDeleteRoute(
+export function registerSessionRetentionRoutes(
   app: Application,
-  deleteIfArchivedBefore: DeleteIfArchivedBefore,
+  { deleteIfArchivedBefore, retainActive }: ReturnType<typeof createSessionArchive>,
   sendError: (res: Response, error: OpenChamberControlError, fallback: string) => Response,
 ) {
+  app.post('/api/openchamber/sessions/:sessionId/active-retention', express.json({ limit: '16kb' }), async (req, res) => {
+    try {
+      const id = asNonEmptyString(req.params.sessionId);
+      const request = activeRetentionRequest.safeParse(req.body);
+      if (!id || !request.success) throw new OpenChamberControlError('Invalid session retention request', 400);
+      return res.json(await retainActive(id, request.data));
+    } catch (error) {
+      return sendError(res, asControlError(error, 'Failed to apply session retention'), 'Failed to apply session retention');
+    }
+  });
   app.post('/api/openchamber/sessions/:sessionId/delete-if-archived', express.json({ limit: '16kb' }), async (req, res) => {
     try {
       const id = asNonEmptyString(req.params.sessionId);

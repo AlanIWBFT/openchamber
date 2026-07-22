@@ -415,6 +415,15 @@ describe('VS Code system bridge api:sessions/delete-if-archived', () => {
   const manager = { getApiUrl: () => 'http://127.0.0.1:9', getOpenCodeAuthHeaders: () => ({}) };
   const type = 'api:sessions/delete-if-archived';
 
+  test('validates active cleanup before addressing the session on this host', async () => {
+    const type = 'api:sessions/active-retention';
+    const sessionState = { retainActive: async (id, request) => ({ id, request }) };
+    const send = (payload) => handleSystemBridgeMessage({ id: 'run', type, payload }, { manager }, { ...deps, sessionState });
+    expect((await send({ sessionId: 'ses_a', action: 'archive' })).success).toBe(false);
+    const request = { action: 'archive', updatedBefore: 500, directory: '/repo' };
+    expect((await send({ sessionId: 'ses_a', ...request })).data).toEqual({ id: 'ses_a', request });
+  });
+
   test('answers the outcome for the session, cutoff and folder it was asked about', async () => {
     const asked = [];
     const sessionState = { deleteIfArchivedBefore: async (...args) => { asked.push(args.slice(0, 3)); return 'kept'; } };

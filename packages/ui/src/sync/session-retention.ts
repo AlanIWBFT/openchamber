@@ -14,8 +14,7 @@ import { useUIStore, type SessionRetentionAction } from '@/stores/useUIStore';
 import { useSessionUIStore } from './session-ui-store';
 import { useGlobalSessionStatusStore } from './global-session-status';
 import { archiveSession, deleteSession } from './session-actions';
-import { requestArchivedSessionDelete } from './session-archive-batch';
-import { opencodeClient } from '@/lib/opencode/client';
+import { requestActiveSessionArchive, requestActiveSessionDelete, requestArchivedSessionDelete } from './session-archive-batch';
 import { holdEveryChild } from './session-children-window';
 
 const DAY_MS = 86_400_000;
@@ -310,15 +309,20 @@ export async function runSessionRetentionCleanup({ force = false } = {}): Promis
         continue;
       }
       let kept = false;
-      const removeIfStillArchived = async (sessionId: string, directory: string | undefined) => {
-        const outcome = await requestArchivedSessionDelete(sessionId, cutoff, directory);
+      const remove = async (sessionId: string, directory: string | undefined) => {
+        const outcome = onlyArchived
+          ? await requestArchivedSessionDelete(sessionId, cutoff, directory)
+          : await requestActiveSessionDelete(sessionId, cutoff, directory);
         kept = outcome === 'kept';
-        if (outcome === 'unsupported') return isCurrentRuntime() && opencodeClient.deleteSession(sessionId, directory);
-        return kept ? 'kept' as const : true;
+        return kept ? 'kept' as const : outcome !== false;
       };
       const completed = action === 'archive'
-        ? await archiveSession(id, runtimeKey)
-        : await deleteSession(id, { expectedRuntimeKey: runtimeKey, remove: onlyArchived ? removeIfStillArchived : undefined });
+        ? await archiveSession(id, runtimeKey, async (directory) => {
+          const outcome = await requestActiveSessionArchive(id, cutoff, directory);
+          kept = outcome === 'kept';
+          return outcome;
+        })
+        : await deleteSession(id, { expectedRuntimeKey: runtimeKey, remove });
       if (completed) result.completedIds.push(id);
       else if (!kept) {
         failedIds.add(id);

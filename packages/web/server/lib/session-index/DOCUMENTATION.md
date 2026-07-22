@@ -71,11 +71,8 @@ the directory to resolve only the active children in its own scope (`packages/ui
   deletion also move a per-id version, so a read started before either never
   writes its answer.
   A by-id read that answers 404 removes the entry too.
-- Archive state is the record's, with the legacy archive store laid over it the
-  way the session list does (`applyOwnedArchiveState`). The overlay is read again
-  for every batch of by-id reads, and OpenChamber's own archive and restore mark
-  the session (`noteArchiveChange`), because removing a legacy entry raises no
-  OpenCode event.
+- Archive state comes from OpenCode's record. The fork supplies no legacy
+  overlay. Confirmed archive and restore mark the session (`noteArchiveChange`).
 - Hidden sessions: the hub drops their events before any server subscriber sees
   them, so the index learns hidden ids from the records it reads (each entry, as
   the pages arrive) and the route also leaves out every id the hidden-session
@@ -106,8 +103,7 @@ the visible, unarchived roots with a valid mark as it builds and refreshes the
 main session inventory. The scheduler waits for the current index to settle,
 then reads just these leads, ordered by `time.updated` and session ID
 descending, as in OpenCode. An unavailable or stale index sends it to the
-native root list. Archive filtering still happens locally because the legacy
-overlay can restore a session whose OpenCode record is archived. An incomplete
+native root list. Archive filtering uses the same backend timestamp. An incomplete
 list fails the read so the scheduler can retry.
 
 ### Why entries and not records

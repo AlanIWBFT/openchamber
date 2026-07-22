@@ -57,19 +57,46 @@ export async function requestSessionArchiveBatch(
 }
 
 const archivedDeleteResponseSchema = z.object({ outcome: z.enum(['deleted', 'kept', 'missing']) });
+const activeArchiveResponseSchema = z.union([
+  z.object({ outcome: z.literal('archived'), archivedAt: z.number().int().positive() }),
+  z.object({ outcome: z.enum(['kept', 'missing']) }),
+]);
+
+async function requestActiveRetention(sessionId: string, updatedBefore: number, directory: string | undefined, action: 'archive' | 'delete'): Promise<Response> {
+  const response = await runtimeFetch(`/api/openchamber/sessions/${encodeURIComponent(sessionId)}/active-retention`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action, updatedBefore, directory }),
+    directory,
+  });
+  if (!response.ok) throw new Error(`session retention failed with ${response.status}`);
+  return response;
+}
+
+export async function requestActiveSessionDelete(sessionId: string, cutoff: number, directory: string | undefined): Promise<boolean | 'kept'> {
+  const response = await requestActiveRetention(sessionId, cutoff, directory, 'delete');
+  const { outcome } = archivedDeleteResponseSchema.parse(await response.json());
+  return outcome === 'kept' ? 'kept' : true;
+}
+
+export async function requestActiveSessionArchive(sessionId: string, cutoff: number, directory: string): Promise<SessionArchiveBatchResult | 'kept'> {
+  const response = await requestActiveRetention(sessionId, cutoff, directory, 'archive');
+  const result = activeArchiveResponseSchema.parse(await response.json());
+  if (result.outcome !== 'archived') return 'kept';
+  return { outcome: 'archived', archived: [{ id: sessionId, archivedAt: result.archivedAt }], failedIds: [] };
+}
 
 export async function requestArchivedSessionDelete(
   sessionId: string,
   archivedBefore: number,
   directory: string | undefined,
-): Promise<'deleted' | 'kept' | 'missing' | 'unsupported'> {
+): Promise<'deleted' | 'kept' | 'missing'> {
   const response = await runtimeFetch(`/api/openchamber/sessions/${encodeURIComponent(sessionId)}/delete-if-archived`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ archivedBefore, directory }),
     directory,
   });
-  if (response.status === 404) return 'unsupported';
   if (!response.ok) throw new Error(`archived session delete failed with ${response.status}`);
   return archivedDeleteResponseSchema.parse(await response.json()).outcome;
 }

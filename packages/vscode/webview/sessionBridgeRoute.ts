@@ -14,6 +14,11 @@ export async function sessionBridgeRoute(
   if (method === 'POST' && pathname === '/api/openchamber/sessions/archive') return { type: 'api:sessions/archive', payload: await readBody() };
   if (method === 'POST' && pathname === '/api/openchamber/sessions/unarchive') return { type: 'api:sessions/unarchive', payload: await readBody() };
   const archivedDelete = pathname.match(/^\/api\/openchamber\/sessions\/([^/]+)\/delete-if-archived$/);
+  const active = pathname.match(/^\/api\/openchamber\/sessions\/([^/]+)\/active-retention$/);
+  if (method === 'POST' && active) {
+    const body = z.record(z.string(), z.unknown()).catch({}).parse(await readBody());
+    return { type: 'api:sessions/active-retention', payload: { ...body, sessionId: decodeURIComponent(active[1]) } };
+  }
   if (method === 'POST' && archivedDelete) {
     const { archivedBefore, directory } = archivedDeleteBody.parse(await readBody());
     return { type: 'api:sessions/delete-if-archived', payload: { sessionId: decodeURIComponent(archivedDelete[1]), archivedBefore, directory } };

@@ -5,6 +5,7 @@ export function coalesceKey(event: SyncEvent): string | undefined {
     case "session.status":
       return `session.status:${event.properties.sessionID}`
     case "session.patched":
+      if (event.properties.patch.time?.archived !== undefined) return undefined
       return `session.patched:${event.properties.sessionID}`
     case "message.patched":
       return `message.patched:${event.properties.sessionID}:${event.properties.messageID}`

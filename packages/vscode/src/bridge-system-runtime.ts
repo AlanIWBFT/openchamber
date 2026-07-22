@@ -7,6 +7,7 @@ import { getProviderSources, getStoredProviderConfig, readConfigLayers, upsertPr
 import { providerRemovePayloadSchema, removeProviderFromAllLayers } from './providerRemoval';
 import { readInheritedProviderCanonical } from '../../web/server/lib/opencode/inherited-canonical.js';
 import { createArchivedSessionShellStop } from '../../web/server/lib/openchamber-sessions/archived-session-shells.js';
+import { activeRetentionRequest } from '../../web/server/lib/openchamber-sessions/active-retention.js';
 import { getProviderAuth } from './opencodeAuth';
 import { handleRenewProviderAccountBridge } from './providerRenewBridge';
 import { OpenCode } from '@opencode/client';
@@ -54,16 +55,21 @@ const archivedShellStopFor = (manager: OpenCodeManager) => {
 
 const sessionArchiveOnOpenCode = (manager: OpenCodeManager | undefined): SessionArchiveOnOpenCode => {
   const client = openCodeClientFor(manager);
+  const readTime = async (sessionID: string) => {
+    try {
+      return (await client.session.get({ sessionID })).time;
+    } catch (error) {
+      if (error instanceof Error && isSessionNotFound(error)) return undefined;
+      throw error;
+    }
+  };
   return {
+    readTime,
     setArchived: (sessionID, archived) => client.session.update({ sessionID, archived }),
     stopShells: (sessionID) => { if (manager) void archivedShellStopFor(manager).stop(sessionID); },
     readArchivedAt: async (sessionID) => {
-      try {
-        return (await client.session.get({ sessionID })).time?.archived ?? null;
-      } catch (error) {
-        if (error instanceof Error && isSessionNotFound(error)) return undefined;
-        throw error;
-      }
+      const time = await readTime(sessionID);
+      return time ? time.archived ?? null : undefined;
     },
     remove: async (sessionID, directory) => {
       try {
@@ -422,11 +428,11 @@ export async function handleSystemBridgeMessage(
     }
 
     case 'api:sessions/archive': {
-      const { ids, archivedAt } = (payload || {}) as { ids?: JsonValue; archivedAt?: JsonValue };
+      const { ids } = (payload || {}) as { ids?: JsonValue };
       const targets = asSessionIdList(ids);
       if (targets.length === 0) return { id, type, success: false, error: 'ids must be a non-empty array of session ids' };
       try {
-        return { id, type, success: true, data: await deps.sessionState.archive(targets, asTimestamp(archivedAt), sessionArchiveOnOpenCode(ctx?.manager)) };
+        return { id, type, success: true, data: await deps.sessionState.archive(targets, sessionArchiveOnOpenCode(ctx?.manager)) };
       } catch (error) {
         return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
       }
@@ -443,15 +449,21 @@ export async function handleSystemBridgeMessage(
       }
     }
 
+    case 'api:sessions/active-retention':
     case 'api:sessions/delete-if-archived': {
       const body = (payload || {}) as { sessionId?: JsonValue; archivedBefore?: JsonValue; directory?: JsonValue };
       const sessionId = asSessionId(body.sessionId);
       if (!sessionId) return { id, type, success: false, error: 'a session id is required' };
-      const archivedBefore = asTimestamp(body.archivedBefore);
-      if (archivedBefore === null) return { id, type, success: false, error: 'archivedBefore must be a positive integer timestamp' };
-      if (body.directory !== undefined && typeof body.directory !== 'string') return { id, type, success: false, error: 'directory must be a string' };
-      const directory = body.directory?.trim() || undefined;
       try {
+        if (type === 'api:sessions/active-retention') {
+          const request = activeRetentionRequest.safeParse(body);
+          if (!request.success) return { id, type, success: false, error: 'Invalid session retention request' };
+          return { id, type, success: true, data: await deps.sessionState.retainActive(sessionId, request.data, sessionArchiveOnOpenCode(ctx?.manager)) };
+        }
+        const archivedBefore = asTimestamp(body.archivedBefore);
+        if (archivedBefore === null) return { id, type, success: false, error: 'archivedBefore must be a positive integer timestamp' };
+        if (body.directory !== undefined && typeof body.directory !== 'string') return { id, type, success: false, error: 'directory must be a string' };
+        const directory = body.directory?.trim() || undefined;
         return { id, type, success: true, data: { outcome: await deps.sessionState.deleteIfArchivedBefore(sessionId, archivedBefore, directory, sessionArchiveOnOpenCode(ctx?.manager)) } };
       } catch (error) {
         return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
