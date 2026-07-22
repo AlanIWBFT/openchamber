@@ -2,6 +2,7 @@
 import { compact, partIds, type FilePart, type FormRequest, type Message, type Metadata, type ModelSelection, type Part, type PermissionRequest, type Session, type SyntheticMessage, type TextPart, type UserMessage } from "@/lib/opencode/model"
 import { compactHistoryFile, historyFilesForDraft } from "@/lib/opencode/history-image"
 import { descendantRevertCutoff, revertTurns, stageRevertRemovingFolders, type RevertTurn } from "./revert-stage"
+import { isRunningSubagentRunMessage, readSubagentRun } from "@/lib/opencode/subagent-run"
 import { attachmentBasename, withMissingCitations } from "@/lib/attachmentIdentity"
 import { isAutoModel } from "@/lib/routing/autoModel"
 import { Binary } from "./binary"
@@ -30,7 +31,7 @@ import { useInputStore } from "./input-store"
 import type { ChildStoreManager } from "./child-store"
 import { computeSubtreeIds } from "./scoped-blocking-requests"
 import { withUserWorkTitle } from "@/lib/sessionWorkTitle"
-import { opencodeClient, type SyntheticContextInput } from "@/lib/opencode/client"
+import { opencodeClient, type MessagePage, type SyntheticContextInput } from "@/lib/opencode/client"
 import { withSessionMetadata } from "@/lib/opencode/projection"
 import { findMessagePageItem } from "@/lib/opencode/messagePaging"
 import { toJsonRecord } from "@/lib/opencode/json"
@@ -81,9 +82,8 @@ import { ConnectionLostError } from "./connection-lost-error"
 import { noteSessionMoveEvent, requestSessionMove } from "./session-move-confirmation"
 import { promoteRestoredSessionOrdering } from "./session-ordering"
 import { normalizePath } from "@/lib/pathNormalization"
-import { createOptimisticRollbackPatch, createOptimisticUserMessage, mergeMessages, shouldMarkBusyFromIdle } from "./optimistic"
+import { createOptimisticRollbackPatch, createOptimisticUserMessage, mergeMessages, shouldMarkBusyFromIdle, withoutHistoryOutsideWindow } from "./optimistic"
 import { trackPromptInFlight } from "./prompts-in-flight"
-import { messagesBefore, messagesFrom } from "./message-ordering"
 import { deleteChatDirectory } from "@/lib/chatDirectories"
 import { createChatDraftIdentity, type ChatDraftIdentity } from "@/lib/chatDraftPersistence"
 import { LOCATION_SCOPED_FORM_SESSION_ID } from "./location-scoped-forms"
@@ -94,6 +94,7 @@ import { applyForkInheritance } from "@/lib/sessionForkInheritance"
 import { getSessionGoal } from "@/lib/sessionGoalMetadata"
 import { fetchGoalObjectiveContent, writeGoalObjectiveFile } from "@/lib/goalObjectiveFiles"
 import { isVSCodeRuntime } from "@/lib/desktop"
+import { messagesBefore, messagesFrom } from "./message-ordering"
 
 const MESSAGE_REFETCH_LIMIT = 100
 const SEND_CONFIRMATION_REFETCH_LIMIT = 30
@@ -567,6 +568,7 @@ async function stageAndReadRevert(sessionId: string, messageId: string, turns: R
   assertRuntime()
   const session = await opencodeClient.getSession(sessionId, directory)
   assertRuntime()
+  if (session.revert?.messageID !== messageId) throw new Error(`Revert was not confirmed for session ${sessionId}`)
   unreconciledReverts.delete(key)
   return { session, staged }
 }
@@ -1345,21 +1347,62 @@ function cleanupSessionWorktreeMetadata(sessionId: string): void {
   useSessionUIStore.getState().setWorktreeMetadata(sessionId, null)
 }
 
+function getKnownSessionSubtreeIds(sessionId: string): string[] {
+  const ids = new Set([sessionId])
+  for (const store of _childStores?.children.values() ?? []) {
+    for (const id of computeSubtreeIds(store.getState().session, sessionId)) ids.add(id)
+  }
+  return [...ids]
+}
+
+function cleanupSessionDataInLiveStores(sessionIds: readonly string[]): void {
+  if (!_childStores || sessionIds.length === 0) return
+  const deleted = new Set(sessionIds)
+  for (const store of _childStores.children.values()) {
+    const current = store.getState()
+    const applicable = sessionIds.filter((sessionId) =>
+      current.session.some((session) => session.id === sessionId)
+      || current.message[sessionId] !== undefined
+      || current.session_status[sessionId] !== undefined
+      || current.permission[sessionId] !== undefined
+      || current.form[sessionId] !== undefined,
+    )
+    if (applicable.length === 0) continue
+    const cache = {
+      session: current.session.filter((session) => !deleted.has(session.id)),
+      session_status: { ...current.session_status },
+      message: { ...current.message },
+      part: { ...current.part },
+      permission: { ...current.permission },
+      form: { ...current.form },
+    }
+    dropSessionCaches(cache, applicable)
+    store.setState(cache)
+  }
+}
+
+/** Commit a server-confirmed deletion without crossing the captured runtime. */
 function finalizeConfirmedSessionDeletion(
   sessionId: string,
+  deletedSessionIds: readonly string[],
   sessionDirectory?: string,
   expectedRuntimeKey = getRuntimeKey(),
 ): void {
-  const snapshots = removeSessionFromLiveStores(sessionId, sessionDirectory)
+  useGlobalSessionsStore.getState().removeSessions(deletedSessionIds)
+  cleanupSessionDataInLiveStores(deletedSessionIds)
   for (const store of _childStores?.children.values() ?? []) {
     const invalidated = store.getState().sessionStatusInvalidated
-    if (!invalidated?.[sessionId]) continue
+    if (!deletedSessionIds.some((id) => invalidated?.[id])) continue
     const next = { ...invalidated }
-    delete next[sessionId]
+    for (const id of deletedSessionIds) delete next[id]
     store.setState({ sessionStatusInvalidated: next })
   }
-  invalidateSessionLoads(sessionId, [...snapshots.map((snapshot) => snapshot.directory), sessionDirectory])
-  useGlobalSessionsStore.getState().removeSessions([sessionId])
+  for (const deletedSessionId of deletedSessionIds) {
+    invalidateSessionLoads(deletedSessionId, [
+      ...(_childStores?.children.keys() ?? []),
+      sessionDirectory,
+    ])
+  }
   const ui = useSessionUIStore.getState()
   if (ui.currentSessionId === sessionId) ui.setCurrentSession(null)
   cleanupSessionWorktreeMetadata(sessionId)
@@ -1378,7 +1421,7 @@ export function reconcileExternallyDeletedSession(identity: {
   sessionId: string
 }): void {
   if (isStaleRuntime(identity.runtimeKey)) return
-  finalizeConfirmedSessionDeletion(identity.sessionId, identity.directory, identity.runtimeKey)
+  finalizeConfirmedSessionDeletion(identity.sessionId, getKnownSessionSubtreeIds(identity.sessionId), identity.directory, identity.runtimeKey)
 }
 
 type ChatDirectoryCleanupPlan = {
@@ -1425,6 +1468,7 @@ async function deleteSessionNow(sessionId: string, options?: DeleteSessionOption
   if (isStaleRuntime(expectedRuntimeKey)) return false
   const sessionDirectory = getSessionDirectory(sessionId)
   const chatDirectoryCleanup = planChatDirectoryCleanup(sessionId, getGlobalSessionSnapshot(sessionId), sessionDirectory)
+  const deletedSessionIds = getKnownSessionSubtreeIds(sessionId)
   try {
     await cleanupReviewMetadataBeforeDelete(sessionId, sessionDirectory, expectedRuntimeKey)
     if (isStaleRuntime(expectedRuntimeKey)) return false
@@ -1433,7 +1477,7 @@ async function deleteSessionNow(sessionId: string, options?: DeleteSessionOption
     if (deleted !== true) {
       throw new Error("session.delete failed: server did not confirm deletion")
     }
-    finalizeConfirmedSessionDeletion(sessionId, sessionDirectory, expectedRuntimeKey)
+    finalizeConfirmedSessionDeletion(sessionId, deletedSessionIds, sessionDirectory, expectedRuntimeKey)
     await cleanupDeletedChatDirectory(chatDirectoryCleanup)
     return true
   } catch (error) {
@@ -1441,7 +1485,7 @@ async function deleteSessionNow(sessionId: string, options?: DeleteSessionOption
     recordSessionActionFailure(sessionId, toError(error))
     if ((error as { status?: number })?.status === 404) {
       if (isStaleRuntime(expectedRuntimeKey)) return false
-      finalizeConfirmedSessionDeletion(sessionId, sessionDirectory, expectedRuntimeKey)
+      finalizeConfirmedSessionDeletion(sessionId, deletedSessionIds, sessionDirectory, expectedRuntimeKey)
       await cleanupDeletedChatDirectory(chatDirectoryCleanup)
       return true
     }
@@ -1486,6 +1530,7 @@ async function archiveSessionNow(sessionId: string, expectedRuntimeKey: string):
     if (archived) useGlobalSessionsStore.getState().upsertSession(archived)
     const ui = useSessionUIStore.getState()
     if (ui.currentSessionId === sessionId) ui.setCurrentSession(null)
+    cleanupSessionDataInLiveStores([sessionId])
     return true
   } catch (error) {
     console.error("[session-actions] archiveSession failed", error)
@@ -1776,10 +1821,10 @@ export async function optimisticSend(input: {
   }
   const optimisticAdd = _optimisticAdd
   const optimisticRemove = _optimisticRemove
-  const optimisticConfirm = _optimisticConfirm
+  const expectedRuntimeKey = input.runtimeKey ?? getRuntimeKey()
 
   const assertRuntimeUnchanged = () => {
-    if (input.runtimeKey && input.runtimeKey !== getRuntimeKey()) {
+    if (expectedRuntimeKey !== getRuntimeKey()) {
       throw new Error("Message was not sent because the runtime changed.")
     }
   }
@@ -1793,6 +1838,7 @@ export async function optimisticSend(input: {
 
   const targetDirectory = input.directory ?? dir()
   const store = targetDirectory ? dirStoreForDirectory(targetDirectory) : dirStore()
+  const sdk = opencodeClient.getSdkClient()
   const stateBeforeSend = store.getState()
   const markedBusyFromIdle = shouldMarkBusyFromIdle(stateBeforeSend.session_status[input.sessionId], input.markBusy)
   const sessionBeforeSend = stateBeforeSend.session.find((session) => session.id === input.sessionId)
@@ -1893,18 +1939,32 @@ export async function optimisticSend(input: {
     for (const id of optimisticIDs) _optimisticAdmit?.({ sessionID: input.sessionId, directory: targetDirectory, messageID: id })
     releasePrompt(true)
   } catch (error) {
+    if (requestSent) {
+      assertRuntimeUnchanged()
+      if (opencodeClient.getSdkClient() !== sdk || (targetDirectory && _childStores?.getChild(targetDirectory) !== store)) throw error
+    }
+    const loader = getImperativeSessionMessageLoader()
+    const target = targetDirectory ? { directory: targetDirectory, sessionID: input.sessionId } : undefined
+    const generation = target ? loader?.getSnapshot(target).generation : undefined
     const status = getErrorStatus(error)
     const ambiguousFailure = requestSent && isAmbiguousSendFailure(error)
-    const acceptedRecords = ambiguousFailure
-      ? await fetchRecentSendConfirmationRecords(input.sessionId, messageID, targetDirectory)
-      : null
+    const accepted = ambiguousFailure
+      ? await confirmRecentSend(store, input.sessionId, messageID, optimisticIDs, targetDirectory)
+      : false
 
-    if (acceptedRecords) {
-      materializeConfirmedSendRecords(store, input.sessionId, optimisticIDs, acceptedRecords)
-      for (const id of optimisticIDs) optimisticConfirm?.({ sessionID: input.sessionId, directory: targetDirectory, messageID: id })
+    if (requestSent) {
+      assertRuntimeUnchanged()
+      if (opencodeClient.getSdkClient() !== sdk || (targetDirectory && _childStores?.getChild(targetDirectory) !== store)) throw error
+    }
+    if (accepted) {
+      for (const optimisticID of optimisticIDs) {
+        if (!accepted.includes(optimisticID)) continue
+        _optimisticConfirm?.({ sessionID: input.sessionId, directory: targetDirectory, messageID: optimisticID })
+      }
       releasePrompt(true)
       return
     }
+    if (requestSent && (getImperativeSessionMessageLoader() !== loader || (target && loader?.getSnapshot(target).generation !== generation))) throw error
 
     const failureRecord = {
       sessionId: input.sessionId,
@@ -1961,33 +2021,40 @@ export async function optimisticSend(input: {
   }
 }
 
-async function fetchRecentSendConfirmationRecords(
+async function confirmRecentSend(
+  store: DirectoryStoreApi,
   sessionId: string,
   messageID: string,
+  optimisticIDs: readonly string[],
   directory?: string | null,
-): Promise<Array<{ info: Message; parts: Part[] }> | null> {
+): Promise<string[] | false> {
+  const runtime = getRuntimeKey()
+  const sdk = opencodeClient.getSdkClient()
+  const loader = getImperativeSessionMessageLoader()
+  const target = directory ? { directory, sessionID: sessionId } : undefined
+  const generation = target ? loader?.getSnapshot(target).generation : undefined
+  const isCurrent = () => getRuntimeKey() === runtime && opencodeClient.getSdkClient() === sdk
+    && (!directory || _childStores?.getChild(directory) === store)
+    && getImperativeSessionMessageLoader() === loader && (!target || loader?.getSnapshot(target).generation === generation)
   const reconnectDeadline = Date.now() + SEND_CONFIRMATION_RECONNECT_TIMEOUT_MS
-  while (!useConfigStore.getState().isConnected && Date.now() < reconnectDeadline) {
+  while (isCurrent() && !useConfigStore.getState().isConnected && Date.now() < reconnectDeadline) {
     await wait(SEND_CONFIRMATION_RECONNECT_POLL_MS)
   }
-
   for (let attempt = 0; attempt < SEND_CONFIRMATION_REFETCH_ATTEMPTS; attempt += 1) {
     if (attempt > 0) await wait(SEND_CONFIRMATION_REFETCH_BASE_RETRY_MS * 2 ** (attempt - 1))
+    if (!isCurrent()) return false
     try {
-      const page = await opencodeClient.getSessionMessages(
-        sessionId,
-        { limit: SEND_CONFIRMATION_REFETCH_LIMIT },
-        directory,
-      )
-      const records = page.items.filter((record) => !!record.info?.id)
-      if (records.some((record) => record.info.id === messageID)) {
-        return records.reverse()
-      }
+      const page = await opencodeClient.getSessionMessages(sessionId, { limit: SEND_CONFIRMATION_REFETCH_LIMIT }, directory)
+      if (!isCurrent()) return false
+      if (!page.items.some((record) => record.info.id === messageID)) continue
+      const records = page.items.slice().reverse()
+      materializeConfirmedSendRecords(store, sessionId, optimisticIDs, records)
+      return records.map((record) => record.info.id)
     } catch {
-      // Confirmation is best-effort; if it fails, keep the original send error path.
+      continue
     }
   }
-  return null
+  return false
 }
 
 function materializeConfirmedSendRecords(
@@ -2024,6 +2091,15 @@ export async function abortCurrentOperation(sessionId: string, options?: { resum
   } catch (error) {
     console.error("[session-actions] abort failed", error)
   }
+}
+
+export async function stopSessionExecution(
+  sessionId: string,
+  directoryOverride?: string,
+): Promise<void> {
+  if (!sessionId) throw new Error("Cannot stop a session without an id")
+  const directory = directoryOverride ?? getSessionDirectory(sessionId)
+  await opencodeClient.abortSession(sessionId, directory)
 }
 
 
@@ -2489,6 +2565,7 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
   const assertRuntime = () => {
     if (!isCurrentRuntime()) throw new Error("Runtime changed while staging the revert.")
   }
+  if (isRunningSubagentRunMessage(messageId)) throw new Error("Cannot revert a running subagent entry")
   const { store, directory } = dirStoreForSession(sessionId)
   const state = store.getState()
 
@@ -2496,7 +2573,7 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
   const targetMessage = localTarget
     ?? (await findSessionMessageById(sessionId, messageId, directory))
   assertRuntime()
-  if (!targetMessage) throw new Error(`Cannot revert session: message ${messageId} was not found`)
+  if (!targetMessage || (targetMessage.role !== "user" && !readSubagentRun(targetMessage))) throw new Error(`Cannot revert session: message ${messageId} was not found`)
 
   const status = state.session_status[sessionId]
   if (status && status.type !== "idle") {
@@ -2593,24 +2670,43 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
   }
 }
 
-export async function refetchSessionMessages(sessionId: string): Promise<void> {
+export async function refetchSessionMessages(sessionId: string, complete = false): Promise<void> {
   const { store, directory } = dirStoreForSession(sessionId)
   const loader = getImperativeSessionMessageLoader()
   if (loader && directory) {
-    await loader.refreshTail({ directory, sessionID: sessionId }, MESSAGE_REFETCH_LIMIT)
+    if (complete) {
+      await loader.refreshComplete({ directory, sessionID: sessionId })
+    } else {
+      await loader.refreshTail({ directory, sessionID: sessionId }, MESSAGE_REFETCH_LIMIT)
+    }
     const snapshot = loader.getSnapshot({ directory, sessionID: sessionId })
     if (snapshot.status === "error") throw snapshot.error ?? new Error("Session message refresh failed")
     return
   }
 
-  const page = await opencodeClient.getSessionMessages(sessionId, { limit: MESSAGE_REFETCH_LIMIT }, directory)
-  const records = page.items.filter((record) => !!record.info?.id).reverse()
-  if (records.length === 0) return
-
-  store.setState((state) => {
-    const materialized = materializeSessionSnapshots(state, sessionId, records)
-    return { message: materialized.message, part: materialized.part }
-  })
+  // Actions can run in isolated tests before SyncProvider binds the shared
+  // loader. The application runtime always takes the shared path above.
+  const runtime = getRuntimeKey()
+  const sdk = opencodeClient.getSdkClient()
+  const held = store.getState().message[sessionId] ?? []
+  const heldBeforeRead = new Map(held.map((info) => [info.id, info.time.created]))
+  const records: MessagePage["items"] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    const page = await opencodeClient.getSessionMessages(sessionId, { limit: MESSAGE_REFETCH_LIMIT, cursor }, directory)
+    if (getRuntimeKey() !== runtime || opencodeClient.getSdkClient() !== sdk
+      || (directory && _childStores?.getChild(directory) !== store)) throw new Error("Session history refresh was invalidated")
+    records.push(...page.items)
+    cursor = page.cursor.next
+    if (cursor && (seen.has(cursor) || page.items.length === 0)) throw new Error("Session history did not advance")
+    if (cursor) seen.add(cursor)
+  } while (complete && cursor)
+  records.reverse()
+  const current = store.getState()
+  const state = complete ? withoutHistoryOutsideWindow(current, sessionId, { session: records.map(record => record.info) }, new Map(), heldBeforeRead) : current
+  const materialized = materializeSessionSnapshots(state, sessionId, records)
+  store.setState({ message: materialized.message, part: materialized.part })
 }
 
 async function openForkedSession(store: DirectoryStoreApi, sourceSessionId: string, forkedSession: Session, directory: string | null | undefined, expectedRuntimeKey: string, isCurrent: () => boolean): Promise<boolean> {

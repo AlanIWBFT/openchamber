@@ -576,6 +576,56 @@ export class SessionMessageLoader {
     })
   }
 
+  refreshComplete(target: SessionMessageTarget): Promise<void> {
+    const normalized = this.normalizeTarget(target)
+    if (!normalized || this.disposed) return Promise.resolve()
+    const entry = this.getEntry(normalized)
+    if (entry.inflight) {
+      const generation = entry.snapshot.generation
+      const sdkEpoch = this.sdkEpoch
+      return entry.inflight.then(() => {
+        if (this.disposed || this.sdkEpoch !== sdkEpoch || entry.snapshot.generation !== generation
+          || this.entries.get(this.keyFor(normalized)) !== entry) return
+        return this.refreshComplete(normalized)
+      })
+    }
+    const store = this.childStores.ensureChild(normalized.directory, { bootstrap: false })
+    this.bumpGeneration(entry)
+    return this.startLoad(normalized, entry, store, "refresh", async (isCurrent, performance) => {
+      const held = store.getState().message[normalized.sessionID] ?? []
+      const heldBeforeRead = new Map(held.map((message) => [message.id, message.time.created]))
+      let page = await this.fetchPage(normalized, HISTORY_MESSAGE_PAGE_SIZE, undefined, "refresh", performance)
+      if (!isCurrent()) return
+      const visited = new Set<string>()
+      while (!page.complete) {
+        if (!page.cursor || visited.has(page.cursor)) throw new Error("Session history pagination made no progress")
+        visited.add(page.cursor)
+        const older = await this.fetchPage(normalized, HISTORY_MESSAGE_PAGE_SIZE, page.cursor, "refresh", performance)
+        if (!isCurrent()) return
+        if (older.session.length === 0 && !older.complete) throw new Error("Session history pagination made no progress")
+        page = {
+          session: [...older.session, ...page.session],
+          partsByMessageID: new Map([...older.partsByMessageID, ...page.partsByMessageID]),
+          cursor: older.cursor,
+          complete: older.complete,
+        }
+      }
+      const committed = this.commitPage(normalized, entry, store, page, "replace", isCurrent, heldBeforeRead)
+      if (!committed || !isCurrent()) return
+      this.patchEntry(entry, {
+        status: "ready",
+        loadingKind: null,
+        error: null,
+        resolved: true,
+        limit: committed.messages.length,
+        cursor: page.cursor,
+        complete: page.complete,
+        updatedAt: Date.now(),
+      })
+      this.persistCoverage(normalized, entry.snapshot)
+    })
+  }
+
   getSnapshot(target: SessionMessageTarget): SessionMessageLoadState {
     const normalized = this.normalizeTarget(target)
     return normalized ? this.getEntry(normalized).snapshot : EMPTY_SESSION_MESSAGE_LOAD_STATE

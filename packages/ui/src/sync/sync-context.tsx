@@ -763,7 +763,7 @@ export function SyncProvider(props: {
             if (isSpaceDirectoryStopped(directory)) continue
             const state = store.getState()
             const candidateSessionIds = getActiveSessionCandidateIds(directory, state)
-            if (candidateSessionIds.length === 0) {
+            if (candidateSessionIds.length === 0 && state.sessionStatusReady) {
               lastStatusPollAtByDirectoryRef.current.delete(directory)
               statusPollBackoff.delete(directory)
               lastFullResyncAtByDirectoryRef.current.delete(directory)
@@ -786,6 +786,7 @@ export function SyncProvider(props: {
               void pollDirectoryStatuses(directory, store, liveSessionIds).catch(() => undefined)
             }
 
+            if (!candidateSessionIds.length) continue
             const lastFullResyncAt = lastFullResyncAtByDirectoryRef.current.get(directory) ?? 0
             if (now >= (staleResyncBackoff.get(directory)?.retryAt ?? 0)
               && shouldTriggerStaleResync(lastStreamActivityAtRef.current, lastFullResyncAt, now)) {

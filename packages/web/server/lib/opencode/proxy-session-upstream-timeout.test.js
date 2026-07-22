@@ -87,7 +87,7 @@ const createRecordingApp = () => {
   };
 };
 
-const createStubDeps = (baseUrl, { realpath, getArchivedSessions, getStoredSessionState } = {}) => ({
+const createStubDeps = (baseUrl, { realpath, getStoredSessionState } = {}) => ({
   fs: { promises: { realpath: realpath ?? (async (value) => value) } },
   os: {},
   path: {},
@@ -99,7 +99,6 @@ const createStubDeps = (baseUrl, { realpath, getArchivedSessions, getStoredSessi
   getOpenCodeAuthHeaders: () => ({}),
   buildOpenCodeUrl: (pathname) => `${baseUrl}${pathname}`,
   ensureOpenCodeApiPrefix: (pathname) => pathname,
-  getArchivedSessions,
   getStoredSessionState,
 });
 
@@ -215,7 +214,7 @@ describe('session routes bound their upstream read', () => {
       // The detail route only intercepts when an overlay reader is present.
       registerOpenCodeProxy(
         app,
-        createStubDeps(baseUrl, { getArchivedSessions: async () => null, getStoredSessionState: async () => null }),
+        createStubDeps(baseUrl, { getStoredSessionState: async () => null }),
       );
       const handler = app.routes.get('/api/session/:sessionID');
       expect(handler).toBeTypeOf('function');
@@ -344,7 +343,6 @@ describe('session list metadata', () => {
     try {
       const app = createRecordingApp();
       registerOpenCodeProxy(app, createStubDeps(`http://127.0.0.1:${upstream.address().port}`, {
-        getArchivedSessions: async () => null,
         getStoredSessionState: async () => ({ metadata: { ses_legacy: { openchamber: { knowledge_context_delivered: 'mg:b:2', pinned: true } } }, modes: new Map() }),
       }));
       const res = createResponseDouble();

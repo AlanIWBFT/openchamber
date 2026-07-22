@@ -76,7 +76,15 @@ export function selectHeldSessionStatuses(
 export function readDirectoryStatusSnapshot(
   source: DirectoryRecoverySource,
   read: () => Promise<State["session_status"]>,
-): Promise<State["session_status"]> {
+): Promise<State["session_status"]>
+export function readDirectoryStatusSnapshot(
+  source: DirectoryRecoverySource,
+  read: () => Promise<State["session_status"] | null>,
+): Promise<State["session_status"] | null>
+export function readDirectoryStatusSnapshot(
+  source: DirectoryRecoverySource,
+  read: () => Promise<State["session_status"] | null>,
+): Promise<State["session_status"] | null> {
   const before = source.getState().session_status
   const changes = new Map<string, SessionStatus | null>()
   return withRecoveryObserver(source, (event) => {
@@ -88,6 +96,7 @@ export function readDirectoryStatusSnapshot(
     if (removed) changes.set(removed, null)
   }, async () => {
     const fetched = await read()
+    if (fetched === null) return null
     const current = source.getState().session_status
     const snapshot = { ...withPromptsInFlight(fetched, current) }
     for (const id of new Set([...Object.keys(before), ...Object.keys(current)])) {

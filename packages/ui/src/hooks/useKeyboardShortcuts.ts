@@ -60,6 +60,7 @@ import { dispatchPromptHistorySearch } from '@/components/chat/composer/state/pr
 import { isLinuxPlatform } from '@/lib/platform';
 import { openOrToggleLeadDraft } from '@/sync/session-lead';
 import { canUseDigitShortcut, hasActiveBtwComposer, hasOpenDropdown, isEditableEventTarget, typesOutsidePrefixField, shouldStopDropdownImeEscape } from './keyboard-shortcut-dom';
+import { toast } from '@/components/ui';
 
 const dropdownTargetSelector = [
   '[data-slot="dropdown-menu-content"]', '[data-slot="select-content"]', '[role="combobox"]',
@@ -96,7 +97,11 @@ export const useKeyboardShortcuts = () => {
         ? { sessionId: pinnedColumn.dataset.chatSessionId ?? null, working: pinnedColumn.dataset.chatWorking === 'true' }
         : { sessionId: currentSessionId, working: sessionPhase !== 'idle' };
     },
-    abort: (sessionId) => { void stopCurrentOperation(sessionId); },
+    abort: (sessionId) => {
+      void stopCurrentOperation(sessionId).catch((error) => {
+        console.error('Failed to stop session:', error);
+      });
+    },
   });
   const themeModeRef = React.useRef(themeMode);
   const dispatcherRef = React.useRef<ShortcutDispatcher | null>(null);
@@ -132,6 +137,9 @@ export const useKeyboardShortcuts = () => {
 
   React.useEffect(() => { themeModeRef.current = themeMode; }, [themeMode]);
 
+  React.useEffect(() => {
+    resetAbortPriming();
+  }, [currentSessionId, resetAbortPriming]);
   const toggleTerminalSurface = () => {
     if (!currentDirectory) return;
     useUIStore.getState().openContextSurface(normalizeContextPanelDirectoryKey(currentDirectory), 'terminal');
@@ -329,7 +337,10 @@ export const useKeyboardShortcuts = () => {
     },
     abort_run: () => {
       if (sessionPhase === 'idle' || !currentSessionId) return false;
-      void stopCurrentOperation(currentSessionId);
+      void stopCurrentOperation(currentSessionId).catch((error) => {
+        console.error('[keyboard-shortcuts] stop failed', error);
+        toast.error(error instanceof Error ? error.message : 'Failed to stop session');
+      });
     },
   });
 

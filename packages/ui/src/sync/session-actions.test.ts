@@ -188,10 +188,16 @@ mock.module("@/lib/opencode/client", () => ({
       if (lostStageResponseSessionIds.has(sessionId)) throw new Error("session.revert.stage: network error")
       return { messageID: messageId }
     }),
-    commitRevert: mock(async () => { commitRevertCalls++; await commitRevertGate; if (commitRevertError) throw commitRevertError }),
-    clearRevert: mock(async (sessionId: string) => {
-      const record = sessionRecords.get(sessionId)
-      if (record) sessionRecords.set(sessionId, { ...record, revert: undefined })
+    commitRevert: mock(async (sessionId: string, directory?: string | null) => {
+      commitRevertCalls++
+      await commitRevertGate
+      if (commitRevertError) throw commitRevertError
+      replyCalls.push({ method: "session.revert.commit", params: { sessionID: sessionId, directory } })
+    }),
+    clearRevert: mock(async (sessionId: string, directory?: string | null) => {
+      replyCalls.push({ method: "session.revert.clear", params: { sessionID: sessionId, directory } })
+      const record = sessionRecords.get(sessionId) ?? sessionFixture(sessionId)
+      sessionRecords.set(sessionId, { ...record, revert: undefined })
     }),
     forkSession: mock(async (
       sessionId: string,
@@ -952,6 +958,7 @@ describe("confirmed session removal", () => {
     setActionRefs(createChildStores([["/test/project", source]]), () => "/test/project")
 
     expect(await deleteSession("session-a")).toBe(false)
+    expect(replyCalls.some((call) => call.method === "session.abort")).toBe(false)
     expect(source.getState().session.map((item) => item.id)).toEqual(["session-a"])
     expect(globalRemovedSessionIds).toEqual([])
     expect(deletedCleanupIdentities).toEqual([])
@@ -1140,6 +1147,7 @@ describe("confirmed session removal", () => {
     setActionRefs(createChildStores([["/test/project", source]]), () => "/test/project")
 
     expect(await archiveSession("session-a")).toBe(false)
+    expect(replyCalls.some((call) => call.method === "session.abort")).toBe(false)
     expect(source.getState().session.map((item) => item.id)).toEqual(["session-a"])
     expect(globalUpsertedSessions).toEqual([])
   })
@@ -1929,6 +1937,36 @@ describe("session restore (unarchive)", () => {
   })
 })
 
+describe("explicit session stop", () => {
+  beforeEach(() => {
+    replyCalls.length = 0
+  })
+
+  test("stops only the selected session in the explicit directory", async () => {
+    const source = createStore({}, { session: [sessionFixture("session-a"), { ...sessionFixture("child"), parentID: "session-a" }] })
+    const { setActionRefs, stopSessionExecution } = await import("./session-actions")
+    setActionRefs(createChildStores([["/test/project", source]]), () => "/test/project")
+    await stopSessionExecution("session-a", "/explicit/project")
+    expect(replyCalls).toEqual([{ method: "session.abort", params: { sessionID: "session-a", directory: "/explicit/project" } }])
+  })
+
+})
+
+describe("fetchMessagesForSession startup race", () => {
+  test("does not reject before sync action refs are initialized", async () => {
+    const { fetchMessagesForSession } = await import("./session-actions")
+
+    let error: unknown = null
+    try {
+      await fetchMessagesForSession("session-a", "/test/project")
+    } catch (err) {
+      error = err
+    }
+
+    expect(error).toBe(null)
+  })
+})
+
 describe("updateSessionTitle live state", () => {
   beforeEach(() => {
     replyCalls.length = 0
@@ -2268,9 +2306,9 @@ describe("optimisticSend target directory", () => {
       send: async () => { expect(admitted).toEqual([]) },
     })
 
-    // Once OpenCode answered, the quote and the prompt are its records.
-    expect(admitted).toEqual(added.map((item) => item.message.id))
     const prompt = added.find((item) => item.message.role === "user")!
+    // Only the owning prompt is admitted under its preview ID.
+    expect(admitted).toEqual([prompt.message.id])
     expect(prompt.parts.map((part) => part.id)).toEqual(
       projectUserParts({ text: "" }, { sessionID: "session-quotes", messageID: prompt.message.id, created: 1 }).map((part) => part.id),
     )
@@ -4449,9 +4487,18 @@ describe("revertToMessage paged message lookup", () => {
       { items: [{ info: older, parts: [] }], cursor: {} },
     ]
     const { setActionRefs, revertToMessage } = await import("./session-actions")
+    const { SessionMessageLoader, setImperativeSessionMessageLoader } = await import("./session-message-loader")
+    const { opencodeClient } = await import("@/lib/opencode/client")
+    const loader = new SessionMessageLoader(childStores, { sdk: opencodeClient, runtimeKey })
+    setImperativeSessionMessageLoader(loader)
     setActionRefs(childStores, () => "/current/project")
 
-    await revertToMessage("session-a", "msg_old")
+    try {
+      await revertToMessage("session-a", "msg_old")
+    } finally {
+      setImperativeSessionMessageLoader(null)
+      loader.dispose()
+    }
 
     expect(replyCalls.find((call) => call.method === "session.revert.stage")?.params.messageID).toBe("msg_old")
     expect(sessionStore.getState().session[0]?.revert?.messageID).toBe("msg_old")

@@ -68,6 +68,37 @@ const createLoader = (
 }
 
 describe("SessionMessageLoader", () => {
+  test("complete refresh pages atomically and removes stale history only after every page succeeds", async () => {
+    let failOlder = true
+    const calls: PageRequest[] = []
+    const { childStores, loader } = createLoader(async (input) => {
+      calls.push(input)
+      if (!input.cursor) return response([createRecord(input.sessionID, "latest", 9)], "older")
+      if (failOlder) return failure(400, "older rejected")
+      return response([createRecord(input.sessionID, "oldest", 1)])
+    })
+    const target = { directory: "/complete-refresh", sessionID: "session-complete" }
+    const store = childStores.ensureChild(target.directory, { bootstrap: false })
+    const stale = createRecord(target.sessionID, "stale", 3)
+    store.setState({ message: { [target.sessionID]: [stale.info] }, part: { [stale.info.id]: stale.parts } })
+    const before = store.getState().message
+    try {
+      await loader.refreshComplete(target)
+      expect(loader.getSnapshot(target).status).toBe("error")
+      expect(store.getState().message).toBe(before)
+      failOlder = false
+      await loader.refreshComplete(target)
+      expect(loader.getSnapshot(target)).toMatchObject({ status: "ready", complete: true })
+      expect(store.getState().message[target.sessionID].map((message) => message.id)).toEqual(["oldest", "latest"])
+      expect(store.getState().part.stale).toBeUndefined()
+      expect(calls.map((call) => call.cursor)).toEqual([undefined, "older", undefined, "older"])
+      expect(calls.every((call) => call.limit === 100)).toBe(true)
+    } finally {
+      loader.dispose()
+      childStores.disposeAll()
+    }
+  })
+
   test("preserves server order through clock skew, older pages, refresh and optimistic sends", async () => {
     const target = { directory: "/clock-skew", sessionID: "session-clock-skew" }
     const older = createRecord(target.sessionID, "msg_ffffOlder", 50_000)

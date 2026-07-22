@@ -4,7 +4,7 @@ import { isLead, isListedAsChild, listedSession } from './listed-session.js';
 import { isOperatorChildSession, sessionParentId } from '../session-lineage.js';
 import { reportForSessionList, sessionReportMetadataSchema } from '../dispatch-results/report.js';
 import { createSessionReport } from './session-report.js';
-import type { SessionInfo, SessionListInput } from '@opencode/client';
+import type { SessionListInput } from '@opencode/client';
 import type { ControlClient } from './opencode-client.js';
 import type { ControlInput, PublicSessionStatus } from './contracts.js';
 import type { ListedSession, ListedSessionRecord } from './listed-session.js';
@@ -31,7 +31,6 @@ interface SessionListingDependencies {
   getClient: (directory?: string | null) => Promise<ControlClient>;
   activeSessions: (client: ControlClient) => Promise<Statuses>;
   asPublicStatus: (statuses: Statuses, sessionID: string | undefined) => Promise<PublicSessionStatus>;
-  withArchiveEntry: (session: SessionInfo) => Promise<ListedSessionRecord>;
   isHiddenSession: (id: string | null, record?: ListedSessionRecord) => boolean;
   workMembership: ReturnType<typeof createWorkMembership>;
   assertSessionExists: (client: ControlClient, sessionID: string) => Promise<ListedSessionRecord>;
@@ -46,7 +45,6 @@ export const createSessionListing = ({
   getClient,
   activeSessions,
   asPublicStatus,
-  withArchiveEntry,
   isHiddenSession,
   workMembership,
   assertSessionExists,
@@ -99,7 +97,7 @@ export const createSessionListing = ({
       if (filtered || terms.length > 0) listInput.limit = FILTERED_PAGE_SIZE;
       if (cursor) listInput.cursor = cursor;
       const response = await client.session.list(listInput);
-      const page = await Promise.all((Array.isArray(response?.data) ? response.data : []).map(withArchiveEntry));
+      const page = Array.isArray(response?.data) ? response.data : [];
       for (const record of page) {
         const id = asNonEmptyString(record?.id);
         if (isHiddenSession(id, record)) continue;
