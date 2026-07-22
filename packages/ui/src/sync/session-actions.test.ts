@@ -1963,6 +1963,21 @@ describe("session restore (unarchive)", () => {
   })
 })
 
+describe("explicit session stop", () => {
+  beforeEach(() => {
+    replyCalls.length = 0
+  })
+
+  test("stops only the selected session in the explicit directory", async () => {
+    const source = createStore({}, { session: [sessionFixture("session-a"), { ...sessionFixture("child"), parentID: "session-a" }] })
+    const { setActionRefs, stopSessionExecution } = await import("./session-actions")
+    setActionRefs(createChildStores([["/test/project", source]]), () => "/test/project")
+    await stopSessionExecution("session-a", "/explicit/project")
+    expect(replyCalls).toEqual([{ method: "session.abort", params: { sessionID: "session-a", directory: "/explicit/project" } }])
+  })
+
+})
+
 describe("updateSessionTitle live state", () => {
   beforeEach(() => {
     replyCalls.length = 0

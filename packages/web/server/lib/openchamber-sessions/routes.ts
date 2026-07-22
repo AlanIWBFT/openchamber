@@ -581,7 +581,6 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     waitForOpenCodeReady,
     emitSessionCreatedEvent,
     broadcastGlobalUiEvent,
-    onSessionArchived = null,
     createSessionGoal: createSessionGoalOverride,
     sessionKnowledgeRuntime = null,
     worktreeBootstrapStore,
@@ -589,6 +588,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     createChangeRequestWorktree = null,
     dataDir = null,
     archiveStore: injectedArchiveStore = null,
+    onSessionArchived,
     openCodeArchive: injectedOpenCodeArchive = null,
     sessionMetadataStore: injectedSessionMetadataStore = null,
     persistSessionMetadata = null,
@@ -633,17 +633,10 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     directory,
   });
 
-  const broadcastArchived = (sessionID: string, archivedAt: number | null) => {
-    broadcastGlobalUiEvent?.({
-      type: 'openchamber:session-archived',
-      properties: { sessionID, archivedAt },
-    });
-    onSessionArchived?.(sessionID, archivedAt);
-  };
   const sessionArchive = createSessionArchive({
     store: archiveStore,
+    onSessionArchived: onSessionArchived ?? null,
     openCode: injectedOpenCodeArchive || createOpenCodeSessionArchive({ clientFor }),
-    announce: broadcastArchived,
   });
 
   const resolveStartDirectory = createStartDirectoryResolver({ resolveWorktreeTopLevel, validateWorktreeDirectory, getSessionDirectoryCanonicalizer });
@@ -1042,7 +1035,8 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (!parsed.ok) {
       throw new OpenChamberControlError(parsed.error, 400);
     }
-    return sessionArchive.archive(parsed.ids, parsed.archivedAt);
+    await waitForOpenCodeReady?.(10_000, 250);
+    return sessionArchive.archive(parsed.ids);
   };
 
   const unarchive = async (payload: SessionPayload = {}) => {
@@ -1050,6 +1044,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (!parsed.ok) {
       throw new OpenChamberControlError(parsed.error, 400);
     }
+    await waitForOpenCodeReady?.(10_000, 250);
     return sessionArchive.unarchive(parsed.ids);
   };
 

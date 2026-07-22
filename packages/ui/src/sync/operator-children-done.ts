@@ -3,7 +3,7 @@ import { isOperatorChildSession } from '@/lib/sessionOperatorChild';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { hasActiveSubagent, useGlobalSessionStatusStore } from './global-session-status';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { abortCurrentOperation } from './session-actions';
+import { stopSessionExecution } from './session-actions';
 
 type OperatorChildrenDoneChoice = 'stop' | 'finish' | 'cancel';
 
@@ -104,7 +104,7 @@ const askAndSettle = async (rootIds: readonly string[], running: readonly Sessio
     const children = childrenByParent(sessions);
     const stopping = readRunning(rootIds).flatMap((session) => [session, ...collectSubtree(session.id, children)])
       .filter((session) => activeSessionIds.has(session.id));
-    await Promise.all(stopping.map((session) => abortCurrentOperation(session.id)));
+    await Promise.all(stopping.map((session) => stopSessionExecution(session.id, session.directory)));
   }
   return getRuntimeKey() === runtimeKey;
 };

@@ -431,11 +431,11 @@ export async function handleSystemBridgeMessage(
     }
 
     case 'api:sessions/archive': {
-      const { ids, archivedAt } = (payload || {}) as { ids?: JsonValue; archivedAt?: JsonValue };
+      const { ids } = (payload || {}) as { ids?: JsonValue };
       const targets = asSessionIdList(ids);
       if (targets.length === 0) return { id, type, success: false, error: 'ids must be a non-empty array of session ids' };
       try {
-        return { id, type, success: true, data: await deps.sessionState.archive(targets, asTimestamp(archivedAt), sessionArchiveOnOpenCode(ctx?.manager)) };
+        return { id, type, success: true, data: await deps.sessionState.archive(targets, sessionArchiveOnOpenCode(ctx?.manager)) };
       } catch (error) {
         return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
       }

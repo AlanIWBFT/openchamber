@@ -45,6 +45,7 @@ export type State = {
   sessionStatusReady?: boolean
   sessionStatusInvalidated?: Record<string, true>
   requestCoverage?: ReadonlySet<string>
+  session_status_fallback_until: number
   permission: Record<string, PermissionRequest[]>
   form: Record<string, FormRequest[]>
   vcs: Vcs | undefined
@@ -96,6 +97,7 @@ export const MAX_DIR_STORES = 30
 export const EVICTION_GRACE_MS = 30 * 1000
 export const DIR_IDLE_TTL_MS = 20 * 60 * 1000
 export const SESSION_CACHE_LIMIT = 20
+export const SESSION_STATUS_FALLBACK_TTL_MS = 15_000
 
 const EMPTY_PATH: Path = { directory: "", worktree: "", home: "" }
 const EMPTY_PROVIDER_CATALOG: ProviderCatalog = { providers: [], models: [] }
@@ -114,6 +116,8 @@ export const INITIAL_STATE: State = {
   sessionEventRevision: {},
   sessionDeletedRevision: {},
   session_status: {},
+  sessionStatusReady: false,
+  session_status_fallback_until: 0,
   permission: {},
   form: {},
   vcs: undefined,

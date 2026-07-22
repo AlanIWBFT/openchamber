@@ -587,6 +587,15 @@ describe("streaming parts", () => {
     time: end === undefined ? { start } : { start, end },
   })
 
+  test("keeps the longer streamed text when a shorter snapshot precedes an overlapping delta", () => {
+    const draft = state()
+    apply(draft, { type: "message.part.updated", properties: { sessionID: "ses_1", part: textPart("hello") } })
+    apply(draft, { type: "message.part.updated", properties: { sessionID: "ses_1", part: textPart("hel") } })
+    expect(draft.part.msg_a[0]).toMatchObject({ text: "hello" })
+    apply(draft, { type: "message.part.delta", properties: { sessionID: "ses_1", messageID: "msg_a", partID: "msg_a:text:0", field: "text", delta: "lo world" } })
+    expect(draft.part.msg_a[0]).toMatchObject({ text: "hello world" })
+  })
+
   test("deltas grow a text part and a final snapshot dedupes an overlapping delta", () => {
     const draft = state()
     apply(draft, { type: "message.part.updated", properties: { sessionID: "ses_1", part: textPart("") } })

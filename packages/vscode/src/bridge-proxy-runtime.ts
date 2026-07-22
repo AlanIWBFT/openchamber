@@ -73,7 +73,7 @@ const isSseProxyPath = (requestPath: string): boolean => {
 type ProxyRuntimeDeps = {
   tryHandleLocalFsProxy: (method: string, requestPath: string) => Promise<ApiProxyResponsePayload | null>;
   waitForWorktreeRemoval: (directory: string) => Promise<void>;
-  sessionState?: Pick<SessionStateStore, 'readArchived' | 'readMetadata' | 'readUnreadBaseline'>;
+  sessionState?: Pick<SessionStateStore, 'readMetadata' | 'readUnreadBaseline'>;
   openCodeTrust?: OpenCodeTrust;
   buildUnavailableApiResponse: () => ApiProxyResponsePayload;
   sanitizeForwardHeaders: (input: Record<string, string> | undefined) => Record<string, string>;
@@ -152,13 +152,12 @@ const overlayOwnedSessionState = async (
   if (!isSessionRecordPath(pathname)) return data;
   const body = parseJson(data.bodyText);
   if (body === null) return data;
-  const [archived, stored, unreadSince] = await Promise.all([
-    sessionState.readArchived(),
+  const [stored, unreadSince] = await Promise.all([
     sessionState.readMetadata(),
     sessionState.readUnreadBaseline(),
   ]);
-  if (!archived && !stored && unreadSince === null) return data;
-  return { ...data, bodyText: JSON.stringify(overlaySessionResponseBody(body, archived, stored, unreadSince)) };
+  if (!stored && unreadSince === null) return data;
+  return { ...data, bodyText: JSON.stringify(overlaySessionResponseBody(body, stored, unreadSince)) };
 };
 
 const RESOLVE_PROBE_BASE = 'http://opencode.invalid/';

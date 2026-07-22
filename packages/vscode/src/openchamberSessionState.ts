@@ -34,7 +34,7 @@ export type SessionArchiveOnOpenCode = {
   stopShells: (sessionID: string) => void;
 };
 
-const ARCHIVE_CONCURRENCY = 6;
+const ARCHIVE_CONCURRENCY = 4;
 
 const createLimiter = () => {
   let running = 0;
@@ -252,18 +252,22 @@ export const createSessionStateStore = ({
     return next;
   };
 
-  const applyArchive = async (ids: string[], archivedAt: number | null, openCode: SessionArchiveOnOpenCode) => {
+  const applyArchive = async (ids: string[], archived: boolean, openCode: SessionArchiveOnOpenCode) => {
     const targets = asSessionIdList(ids);
     const limit = createLimiter();
     const held = await Promise.all(targets.map((id) => runForSession(id, () => limit(async () => {
-      const pushed = await openCode.setArchived(id, archivedAt !== null).then(() => true, () => false);
-      if (!pushed) return false;
-      if (archivedAt !== null) openCode.stopShells(id);
-      if (await forgetEntry(id)) return true;
-      const current = await readArchived();
-      return !(current && id in current);
+      try {
+        await openCode.setArchived(id, archived);
+        if (archived) openCode.stopShells(id);
+        const archivedAt = await openCode.readArchivedAt(id);
+        if (archivedAt === undefined || (archivedAt !== null) !== archived) return null;
+        return await forgetEntry(id) ? { id, archivedAt } : null;
+      } catch (error) {
+        console.warn('[openchamber-sessions] failed to update archive state:', describeError(error));
+        return null;
+      }
     }))));
-    return { applied: targets.filter((_, index) => held[index]), failedIds: targets.filter((_, index) => !held[index]) };
+    return { applied: held.filter((entry) => entry !== null), failedIds: targets.filter((_, index) => held[index] === null) };
   };
 
   const deleteIfArchivedBefore = (id: string, cutoff: number, directory: string | undefined, openCode: SessionArchiveOnOpenCode) => runForSession(id, async () => {
@@ -310,19 +314,16 @@ export const createSessionStateStore = ({
   };
 
   return {
-    archivePath,
     metadataPath,
-    readArchived,
     readMetadata,
     readUnreadBaseline,
-    archive: async (ids: string[], archivedAt: number | null, openCode: SessionArchiveOnOpenCode) => {
-      const stamp = archivedAt ?? now();
-      const { applied, failedIds } = await applyArchive(ids, stamp, openCode);
-      return { archived: applied.map((id) => ({ id, archivedAt: stamp })), failedIds };
+    archive: async (ids: string[], openCode: SessionArchiveOnOpenCode) => {
+      const { applied, failedIds } = await applyArchive(ids, true, openCode);
+      return { archived: applied, failedIds };
     },
     unarchive: async (ids: string[], openCode: SessionArchiveOnOpenCode) => {
-      const { applied, failedIds } = await applyArchive(ids, null, openCode);
-      return { restored: applied.map((id) => ({ id, archivedAt: null })), failedIds };
+      const { applied, failedIds } = await applyArchive(ids, false, openCode);
+      return { restored: applied, failedIds };
     },
     deleteIfArchivedBefore,
     getMetadata: async (sessionID: string, openCode: SessionMetadataOnOpenCode): Promise<SessionMetadata> => {
@@ -353,7 +354,6 @@ const withUnreadBaseline = (record: JsonObject, since: number) => {
 
 const overlaySessionRecord = (
   value: JsonValue,
-  archived: ArchivedSessions | null,
   stored: StoredSessionMetadata | null,
   unreadSince: number | null,
 ): JsonValue => {
@@ -361,17 +361,6 @@ const overlaySessionRecord = (
   const id = asSessionId(value.id);
   if (!id) return value;
   let result: JsonObject = value;
-  if (archived && Object.prototype.hasOwnProperty.call(archived, id)) {
-    const time = isJsonObject(result.time) ? result.time : {};
-    const archivedAt = archived[id];
-    if (typeof archivedAt === 'number') {
-      result = { ...result, time: { ...time, archived: archivedAt } };
-    } else if ('archived' in time) {
-      const rest = { ...time };
-      delete rest.archived;
-      result = { ...result, time: rest };
-    }
-  }
   if (stored) {
     const ours = stored[id];
     if (ours) {
@@ -385,12 +374,11 @@ const overlaySessionRecord = (
 
 export const overlaySessionResponseBody = (
   body: JsonValue,
-  archived: ArchivedSessions | null,
   stored: StoredSessionMetadata | null,
   unreadSince: number | null = null,
 ): JsonValue => {
-  if (!archived && !stored && unreadSince === null) return body;
-  const overlay = (entry: JsonValue) => overlaySessionRecord(entry, archived, stored, unreadSince);
+  if (!stored && unreadSince === null) return body;
+  const overlay = (entry: JsonValue) => overlaySessionRecord(entry, stored, unreadSince);
   if (Array.isArray(body)) return body.map(overlay);
   if (!isJsonObject(body)) return body;
   const data = body.data;

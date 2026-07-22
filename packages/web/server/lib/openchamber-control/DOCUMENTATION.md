@@ -462,6 +462,7 @@ constructor retains its existing `Object.assign` behavior.
   `session.messages` and `session.list` with `withStatus` all carry it. An
   `idle` or `busy` status stays `{ type }` alone, so a caller that reads only
   `type` sees no change.
+- Session lists use the backend's `time.archived` field for archive filtering.
 - Wait (CLI only; the agent tool refuses it) never treats an initial idle
   response as completion after dispatch. It requires observed activity or a
   newly completed assistant message. A `waiting` session ends the wait at once

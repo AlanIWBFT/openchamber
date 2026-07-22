@@ -1,11 +1,15 @@
 import React from 'react';
-import { getLastConversationMessage, isIncompleteAssistantTurn, type Message } from '@/lib/opencode/model';
+import { getLastConversationMessage, isIncompleteAssistantTurn, type Message, type SessionStatus } from '@/lib/opencode/model';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { formTurnHold, useRecoverableQuestionsStore } from '@/sync/recoverable-questions';
 import { readUnloadedFormToolLinks } from '@/sync/session-actions';
 import { useDirectorySync, useSessionStatus, useSessionStatusSnapshotReady, useSessionMessagesSelector, useSessionPermissions } from '@/sync/sync-context';
 
 type SessionActivityPhase = 'idle' | 'busy' | 'retry';
+
+const selectHasPendingAssistant = (messages: Message[]): boolean => (
+  isIncompleteAssistantTurn(getLastConversationMessage(messages))
+);
 
 export interface SessionActivityResult {
   phase: SessionActivityPhase;
@@ -14,10 +18,6 @@ export interface SessionActivityResult {
   isCooldown: boolean;
 }
 
-const selectHasPendingAssistant = (messages: Message[]): boolean => (
-  isIncompleteAssistantTurn(getLastConversationMessage(messages))
-);
-
 const IDLE_RESULT: SessionActivityResult = {
   phase: 'idle',
   isWorking: false,
@@ -25,9 +25,82 @@ const IDLE_RESULT: SessionActivityResult = {
   isCooldown: false,
 };
 
+type SessionActivityInput = {
+  status: SessionStatus | undefined;
+  statusSnapshotReady: boolean;
+  hasPendingAssistant: boolean;
+  fallbackExpired: boolean;
+  hasBlockingRequest: boolean;
+};
+
+export function getSessionActivity(input: SessionActivityInput): SessionActivityResult {
+  if (input.hasBlockingRequest) return IDLE_RESULT;
+
+  if (input.status && input.status.type !== 'idle') {
+    return {
+      phase: input.status.type,
+      isWorking: true,
+      isBusy: input.status.type === 'busy',
+      isCooldown: false,
+    };
+  }
+
+  if (
+    input.status?.type === 'idle'
+    || input.statusSnapshotReady
+    || input.fallbackExpired
+    || !input.hasPendingAssistant
+  ) {
+    return IDLE_RESULT;
+  }
+
+  return { phase: 'busy', isWorking: true, isBusy: true, isCooldown: false };
+}
+
+export function useResolvedSessionActivity(input: Omit<SessionActivityInput, 'fallbackExpired'> & {
+  sessionId: string | null | undefined;
+  fallbackUntil: number;
+}): SessionActivityResult {
+  const fallbackCandidate = Boolean(
+    input.sessionId
+    && !input.status
+    && !input.statusSnapshotReady
+    && input.hasPendingAssistant,
+  );
+  const [fallbackClock, setFallbackClock] = React.useState(Date.now);
+  const fallbackExpired = Math.max(fallbackClock, Date.now()) >= input.fallbackUntil;
+
+  React.useEffect(() => {
+    if (!fallbackCandidate || fallbackExpired) return;
+
+    const timer = setTimeout(() => {
+      setFallbackClock(Date.now());
+    }, Math.max(0, input.fallbackUntil - Date.now()));
+    return () => clearTimeout(timer);
+  }, [fallbackCandidate, fallbackExpired, input.fallbackUntil]);
+
+  return React.useMemo(() => getSessionActivity({
+    status: input.status,
+    statusSnapshotReady: input.statusSnapshotReady,
+    hasPendingAssistant: input.hasPendingAssistant,
+    fallbackExpired,
+    hasBlockingRequest: input.hasBlockingRequest,
+  }), [
+    fallbackExpired,
+    input.hasBlockingRequest,
+    input.hasPendingAssistant,
+    input.status,
+    input.statusSnapshotReady,
+  ]);
+}
+
 export function useSessionActivity(sessionId: string | null | undefined, directory?: string): SessionActivityResult {
   const status = useSessionStatus(sessionId ?? '', directory);
   const statusSnapshotReady = useSessionStatusSnapshotReady(directory, sessionId ?? '');
+  const fallbackUntil = useDirectorySync(
+    React.useCallback((state) => state.session_status_fallback_until, []),
+    directory,
+  );
   const hasPendingAssistant = useSessionMessagesSelector(sessionId ?? '', directory, selectHasPendingAssistant);
   const permissions = useSessionPermissions(sessionId ?? '', directory);
   const releasedForms = useRecoverableQuestionsStore((state) => state.releasedForms);
@@ -45,28 +118,14 @@ export function useSessionActivity(sessionId: string | null | undefined, directo
     if (sessionId && unloadedForms) readUnloadedFormToolLinks(sessionId);
   }, [sessionId, unloadedForms, sessionForms]);
 
-  return React.useMemo<SessionActivityResult>(() => {
-    if (!sessionId) return IDLE_RESULT;
-
-    if (permissions.length > 0 || formHoldsTurn) return IDLE_RESULT;
-
-    const phase: SessionActivityPhase = (status?.type ?? 'idle') as SessionActivityPhase;
-
-    const hasAuthoritativeStatus = status !== undefined || statusSnapshotReady;
-    const statusWorking = hasAuthoritativeStatus && phase !== 'idle';
-    const isWorking = statusWorking || hasPendingAssistant;
-
-    if (hasAuthoritativeStatus && !statusWorking) return IDLE_RESULT;
-
-    if (!isWorking) return IDLE_RESULT;
-
-    return {
-      phase: statusWorking ? phase : 'busy',
-      isWorking: true,
-      isBusy: phase === 'busy' || (!statusWorking && hasPendingAssistant),
-      isCooldown: false,
-    };
-  }, [sessionId, status, statusSnapshotReady, hasPendingAssistant, permissions, formHoldsTurn]);
+  return useResolvedSessionActivity({
+    sessionId,
+    status,
+    statusSnapshotReady,
+    fallbackUntil,
+    hasPendingAssistant,
+    hasBlockingRequest: !sessionId || permissions.length > 0 || formHoldsTurn,
+  });
 }
 
 export function useCurrentSessionActivity(): SessionActivityResult {

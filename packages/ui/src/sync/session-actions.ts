@@ -1259,21 +1259,62 @@ function cleanupSessionWorktreeMetadata(sessionId: string): void {
   useSessionUIStore.getState().setWorktreeMetadata(sessionId, null)
 }
 
+function getKnownSessionSubtreeIds(sessionId: string): string[] {
+  const ids = new Set([sessionId])
+  for (const store of _childStores?.children.values() ?? []) {
+    for (const id of computeSubtreeIds(store.getState().session, sessionId)) ids.add(id)
+  }
+  return [...ids]
+}
+
+function cleanupSessionDataInLiveStores(sessionIds: readonly string[]): void {
+  if (!_childStores || sessionIds.length === 0) return
+  const deleted = new Set(sessionIds)
+  for (const store of _childStores.children.values()) {
+    const current = store.getState()
+    const applicable = sessionIds.filter((sessionId) =>
+      current.session.some((session) => session.id === sessionId)
+      || current.message[sessionId] !== undefined
+      || current.session_status[sessionId] !== undefined
+      || current.permission[sessionId] !== undefined
+      || current.form[sessionId] !== undefined,
+    )
+    if (applicable.length === 0) continue
+    const cache = {
+      session: current.session.filter((session) => !deleted.has(session.id)),
+      session_status: { ...current.session_status },
+      message: { ...current.message },
+      part: { ...current.part },
+      permission: { ...current.permission },
+      form: { ...current.form },
+    }
+    dropSessionCaches(cache, applicable)
+    store.setState(cache)
+  }
+}
+
+/** Commit a server-confirmed deletion without crossing the captured runtime. */
 function finalizeConfirmedSessionDeletion(
   sessionId: string,
+  deletedSessionIds: readonly string[],
   sessionDirectory?: string,
   expectedRuntimeKey = getRuntimeKey(),
 ): void {
-  const snapshots = removeSessionFromLiveStores(sessionId, sessionDirectory)
+  useGlobalSessionsStore.getState().removeSessions(deletedSessionIds)
+  cleanupSessionDataInLiveStores(deletedSessionIds)
   for (const store of _childStores?.children.values() ?? []) {
     const invalidated = store.getState().sessionStatusInvalidated
-    if (!invalidated?.[sessionId]) continue
+    if (!deletedSessionIds.some((id) => invalidated?.[id])) continue
     const next = { ...invalidated }
-    delete next[sessionId]
+    for (const id of deletedSessionIds) delete next[id]
     store.setState({ sessionStatusInvalidated: next })
   }
-  invalidateSessionLoads(sessionId, [...snapshots.map((snapshot) => snapshot.directory), sessionDirectory])
-  useGlobalSessionsStore.getState().removeSessions([sessionId])
+  for (const deletedSessionId of deletedSessionIds) {
+    invalidateSessionLoads(deletedSessionId, [
+      ...(_childStores?.children.keys() ?? []),
+      sessionDirectory,
+    ])
+  }
   const ui = useSessionUIStore.getState()
   if (ui.currentSessionId === sessionId) ui.setCurrentSession(null)
   cleanupSessionWorktreeMetadata(sessionId)
@@ -1292,7 +1333,7 @@ export function reconcileExternallyDeletedSession(identity: {
   sessionId: string
 }): void {
   if (isStaleRuntime(identity.runtimeKey)) return
-  finalizeConfirmedSessionDeletion(identity.sessionId, identity.directory, identity.runtimeKey)
+  finalizeConfirmedSessionDeletion(identity.sessionId, getKnownSessionSubtreeIds(identity.sessionId), identity.directory, identity.runtimeKey)
 }
 
 type ChatDirectoryCleanupPlan = {
@@ -1339,6 +1380,7 @@ async function deleteSessionNow(sessionId: string, options?: DeleteSessionOption
   if (isStaleRuntime(expectedRuntimeKey)) return false
   const sessionDirectory = getSessionDirectory(sessionId)
   const chatDirectoryCleanup = planChatDirectoryCleanup(sessionId, getGlobalSessionSnapshot(sessionId), sessionDirectory)
+  const deletedSessionIds = getKnownSessionSubtreeIds(sessionId)
   try {
     await cleanupReviewMetadataBeforeDelete(sessionId, sessionDirectory, expectedRuntimeKey)
     if (isStaleRuntime(expectedRuntimeKey)) return false
@@ -1347,7 +1389,7 @@ async function deleteSessionNow(sessionId: string, options?: DeleteSessionOption
     if (deleted !== true) {
       throw new Error("session.delete failed: server did not confirm deletion")
     }
-    finalizeConfirmedSessionDeletion(sessionId, sessionDirectory, expectedRuntimeKey)
+    finalizeConfirmedSessionDeletion(sessionId, deletedSessionIds, sessionDirectory, expectedRuntimeKey)
     await cleanupDeletedChatDirectory(chatDirectoryCleanup)
     return true
   } catch (error) {
@@ -1355,7 +1397,7 @@ async function deleteSessionNow(sessionId: string, options?: DeleteSessionOption
     recordSessionActionFailure(sessionId, toError(error))
     if ((error as { status?: number })?.status === 404) {
       if (isStaleRuntime(expectedRuntimeKey)) return false
-      finalizeConfirmedSessionDeletion(sessionId, sessionDirectory, expectedRuntimeKey)
+      finalizeConfirmedSessionDeletion(sessionId, deletedSessionIds, sessionDirectory, expectedRuntimeKey)
       await cleanupDeletedChatDirectory(chatDirectoryCleanup)
       return true
     }
@@ -1400,6 +1442,7 @@ async function archiveSessionNow(sessionId: string, expectedRuntimeKey: string):
     if (archived) useGlobalSessionsStore.getState().upsertSession(archived)
     const ui = useSessionUIStore.getState()
     if (ui.currentSessionId === sessionId) ui.setCurrentSession(null)
+    cleanupSessionDataInLiveStores([sessionId])
     return true
   } catch (error) {
     console.error("[session-actions] archiveSession failed", error)
@@ -1935,6 +1978,15 @@ export async function abortCurrentOperation(sessionId: string, options?: { resum
   } catch (error) {
     console.error("[session-actions] abort failed", error)
   }
+}
+
+export async function stopSessionExecution(
+  sessionId: string,
+  directoryOverride?: string,
+): Promise<void> {
+  if (!sessionId) throw new Error("Cannot stop a session without an id")
+  const directory = directoryOverride ?? getSessionDirectory(sessionId)
+  await opencodeClient.abortSession(sessionId, directory)
 }
 
 

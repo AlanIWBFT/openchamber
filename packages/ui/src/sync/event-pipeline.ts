@@ -464,25 +464,29 @@ export function createEventPipeline(input: EventPipelineInput): EventPipeline {
       const keys = d.deltaKeys.get(deltaPrefix)
       if (keys) for (const key of keys) d.coalesced.delete(key)
       d.deltaKeys.delete(deltaPrefix)
+    } else if (event.type === "message.parts.replaced" || event.type === "message.removed") {
+      const prefix = `message.part.delta:${event.properties.messageID}:`
+      for (const [part, keys] of d.deltaKeys) {
+        if (!part.startsWith(prefix)) continue
+        for (const key of keys) d.coalesced.delete(key)
+        d.deltaKeys.delete(part)
+      }
+      if (event.type === "message.removed") d.coalesced.delete(`message.patched:${event.properties.sessionID}:${event.properties.messageID}`)
+    } else if (event.type === "message.updated") {
+      d.coalesced.delete(`message.patched:${event.properties.info.sessionID}:${event.properties.info.id}`)
     }
 
-    if (
-      event.type === "session.idle"
-      || event.type === "session.error"
-      || event.type === "session.created"
-      || event.type === "session.deleted"
-    ) {
+    const archiveChanged = event.type === "session.patched" && event.properties.patch.time?.archived !== undefined
+    if (event.type === "session.created" || event.type === "session.deleted" || event.type === "session.revert.committed" || archiveChanged) {
+      // Session lifetime changes are barriers only for that session's work.
       const sessionID = syncEventSessionID(event)
       if (sessionID) {
-        d.coalesced.delete(`session.status:${sessionID}`)
-        if (event.type === "session.created" || event.type === "session.deleted") {
-          d.coalesced.delete(`session.patched:${sessionID}`)
+        for (const [key, index] of d.coalesced) {
+          if (syncEventSessionID(d.queue[index]) === sessionID) d.coalesced.delete(key)
         }
       }
-    }
-
-    if (event.type === "session.revert.committed") {
-      d.coalesced.delete(`session.patched:${event.properties.sessionID}`)
+    } else if (event.type === "session.idle" || event.type === "session.error") {
+      d.coalesced.delete(`session.status:${event.properties.sessionID}`)
     }
 
     const key = coalesceKey(event)

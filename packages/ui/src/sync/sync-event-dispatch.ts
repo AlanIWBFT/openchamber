@@ -368,6 +368,13 @@ export function handleEvent(
       cloneField("session", (value) => [...value])
       cloneField("sessionEventRevision", (value) => ({ ...(value ?? {}) }))
       cloneField("sessionDeletedRevision", (value) => ({ ...(value ?? {}) }))
+      if (payload.type === "session.deleted" || (payload.type === "session.patched" && payload.properties.patch.time?.archived != null)) {
+        cloneField("message", (value) => ({ ...value }))
+        cloneField("part", (value) => ({ ...value }))
+        cloneField("permission", (value) => ({ ...value }))
+        cloneField("form", (value) => ({ ...value }))
+        cloneField("session_status", (value) => ({ ...value }))
+      }
       break
     case "session.status":
     case "session.idle":
