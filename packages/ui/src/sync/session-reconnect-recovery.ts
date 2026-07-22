@@ -33,15 +33,16 @@ export async function resyncDirectoryAfterReconnect(
 ) {
   if (isStale()) return
   const current = store.getState()
-  const candidateSessionIds = getActiveSessionCandidateIds(directory, current)
+  const previous = getActiveSessionCandidateIds(directory, current)
+
+  const statuses = await resyncDirectorySessionStatuses(directory, store, previous, "authoritative", isStale)
+  let succeeded = statuses !== null
+  if (isStale()) return
+  const candidateSessionIds = [...new Set([...previous, ...getActiveSessionCandidateIds(directory, store.getState())])]
   const requestSessionIds = isSpaceDirectoryStopped(directory)
     ? candidateSessionIds
     : getReconnectRequestSessionIds(current, candidateSessionIds, indexedBlockingRequestSessionIds(directory))
-  if (requestSessionIds.length === 0) return true
-
-  let succeeded = candidateSessionIds.length === 0
-    || await resyncDirectorySessionStatuses(directory, store, candidateSessionIds, "authoritative", isStale) !== null
-  if (isStale()) return
+  if (!requestSessionIds.length) return succeeded
 
   if (reason !== "stream-replayed") await Promise.all(candidateSessionIds.map(async (sessionId) => {
     syncDebug.recovery.materializing({ reason, directory, sessionID: sessionId })

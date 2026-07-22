@@ -8,7 +8,7 @@ import { providerRemovePayloadSchema, removeProviderFromAllLayers } from './prov
 import { readInheritedProviderCanonical } from '../../web/server/lib/opencode/inherited-canonical.js';
 import { getProviderAuth } from './opencodeAuth';
 import { OpenCode } from '@opencode/client';
-import { asSessionId, asSessionIdList, asSessionMetadata, asTimestamp, parseJson, type JsonValue, type SessionArchiveOnOpenCode, type SessionMetadataOnOpenCode, type SessionStateStore } from './openchamberSessionState';
+import { asSessionId, asSessionIdList, asSessionMetadata, parseJson, type JsonValue, type SessionArchiveOnOpenCode, type SessionMetadataOnOpenCode, type SessionStateStore } from './openchamberSessionState';
 import type { OpenCodeManager } from './opencode';
 import { activateQuotaGiftReset, fetchQuotaForProvider, listConfiguredQuotaProviders, type QuotaGiftResetType } from './quotaProviders';
 import { credentialStatus, deleteCredential, importCursorCredential, normalizeCredential, readCredential, validateCredential, writeCredential, type ManagedProvider } from './quotaCredentials';
@@ -31,6 +31,7 @@ import {
   externalUrlPayloadSchema,
 } from './bridge-vscode-policy';
 
+/** The base URL a custom provider was saved with; discovery sends its stored key only there. */
 const readStoredProviderBaseURL = (providerID: string): string | undefined => {
   const provider = readConfig().provider;
   if (!provider || typeof provider !== 'object') return undefined;
@@ -49,19 +50,26 @@ const openCodeClientFor = (manager: OpenCodeManager | undefined, directory?: str
   return OpenCode.make({ baseUrl: apiUrl.replace(/\/+$/, ''), headers });
 };
 
+/** ID-scoped archive writes use the backend's confirmed timestamp. */
 const sessionArchiveOnOpenCode = (manager: OpenCodeManager | undefined): SessionArchiveOnOpenCode => {
   const client = openCodeClientFor(manager);
   return {
-    setArchived: (sessionID, archived) => client.session.update({ sessionID, archived }),
+    setArchived: async (sessionID, archived) => {
+      await client.session.update({ sessionID, archived });
+      const session = await client.session.get({ sessionID });
+      return session.time.archived ?? null;
+    },
   };
 };
 
+/** Session metadata on the OpenCode instance this window manages. */
 const sessionMetadataOnOpenCode = (manager: OpenCodeManager | undefined): SessionMetadataOnOpenCode => {
   const client = openCodeClientFor(manager);
   return {
     read: async (sessionID) => {
       try {
         const session = await client.session.get({ sessionID });
+        // Round-trip through JSON: the wire type is opaque JSON, the store's is `JsonValue`.
         return asSessionMetadata(parseJson(JSON.stringify(session.metadata ?? {})) ?? undefined) ?? {};
       } catch (error) {
         if (error instanceof Error && isSessionNotFound(error)) return null;
@@ -118,6 +126,7 @@ const getOrCreateInstallId = (scope: string): string => {
 };
 
 const mapNodePlatformToApiPlatform = (value: string): 'macos' | 'windows' | 'linux' | 'android' | 'ios' | 'web' => {
+  // The webview already sends API-shaped values; Node's os.platform() is the fallback source.
   if (value === 'macos' || value === 'windows' || value === 'linux' || value === 'android' || value === 'ios' || value === 'web') {
     return value;
   }
@@ -217,6 +226,7 @@ export async function handleSystemBridgeMessage(
           return { id, type, success: true, data: { version: null, error: 'OpenCode manager unavailable' } };
         }
         const base = `${apiUrl.replace(/\/+$/, '')}/`;
+        // OpenCode 2.0.8 replaced `/api/health` with `/api/info`.
         const response = await fetch(new URL('api/info', base).toString(), {
           method: 'GET',
           headers: { Accept: 'application/json', ...ctx?.manager?.getOpenCodeAuthHeaders() },
@@ -272,6 +282,8 @@ export async function handleSystemBridgeMessage(
       return { id, type, success: true, data: { models } };
     }
 
+    // The same machine policy the web server enforces (policy file or
+    // OPENCHAMBER_ENTERPRISE_MODE in the editor's environment).
     case 'api:openchamber:enterprise-policy': {
       return { id, type, success: true, data: { ...publicEnterprisePolicy(), doNotTrack: isDoNotTrackSet() } };
     }
@@ -405,12 +417,14 @@ export async function handleSystemBridgeMessage(
       }
     }
 
+    // Archive state and persistent-command cleanup belong to OpenCode.
+    // Metadata keeps its existing merge-patch and legacy migration behavior.
     case 'api:sessions/archive': {
-      const { ids, archivedAt } = (payload || {}) as { ids?: JsonValue; archivedAt?: JsonValue };
+      const { ids } = (payload || {}) as { ids?: JsonValue };
       const targets = asSessionIdList(ids);
       if (targets.length === 0) return { id, type, success: false, error: 'ids must be a non-empty array of session ids' };
       try {
-        return { id, type, success: true, data: await deps.sessionState.archive(targets, asTimestamp(archivedAt), sessionArchiveOnOpenCode(ctx?.manager)) };
+        return { id, type, success: true, data: await deps.sessionState.archive(targets, sessionArchiveOnOpenCode(ctx?.manager)) };
       } catch (error) {
         return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
       }
@@ -498,6 +512,7 @@ export async function handleSystemBridgeMessage(
       if (!providerId) {
         return { id, type, success: false, error: 'Provider ID is required' };
       }
+      // Enterprise mode: providers come only from the OpenCode config.
       if (isEnterpriseMode()) {
         return { id, type, success: false, error: ENTERPRISE_MODE_ERROR };
       }
@@ -567,6 +582,7 @@ export async function handleSystemBridgeMessage(
         const providerID = payload && typeof payload === 'object' && typeof (payload as { providerID?: unknown }).providerID === 'string'
           ? (payload as { providerID: string }).providerID.trim()
           : '';
+        // A stored key that cannot be read leaves discovery to the key in the form.
         const storedAuth = providerID ? await getProviderAuth(providerID).catch(() => null) : null;
         const storedApiKey = storedAuth?.type === 'api' && typeof storedAuth.key === 'string'
           ? storedAuth.key
@@ -666,6 +682,8 @@ export async function handleSystemBridgeMessage(
         }
         const folders = vscode.workspace.workspaceFolders ?? [];
         const uri = vscode.Uri.file(normalizeWindowsDriveLetter(targetPath.trim()));
+        // `Uri.fsPath` lowercases the Windows drive letter again, so both sides
+        // have to go through the shared comparison (see pathUtils).
         const alreadyAdded = folders.some(
           (folder) => pathsEqualWithNormalizedDriveLetter(folder.uri.fsPath, uri.fsPath),
         );

@@ -11,7 +11,7 @@ import { useInputStore } from './input-store';
 import { transcriptCutForMessage } from './transcript-cut';
 import { hideRevertBar, showRevertBar } from './revert-bar-visibility';
 import {
-  abortCurrentOperation,
+  stopSessionExecution,
   contextCarriersForMessage,
   dirStoreForSession,
   refetchSessionMessages,
@@ -99,7 +99,7 @@ const takeBackPrompt = async (sessionId: string, promptID: string, isCurrentRunt
 
 export async function stopCurrentOperation(sessionId: string): Promise<void> {
   const promptID = canTakeBack(sessionId) ? readUnansweredPrompt(sessionId)?.id : undefined;
-  if (!promptID) return abortCurrentOperation(sessionId);
+  if (!promptID) return stopSessionExecution(sessionId);
   const isCurrentRuntime = captureRuntimeInstance();
   const { directory } = dirStoreForSession(sessionId);
   try {

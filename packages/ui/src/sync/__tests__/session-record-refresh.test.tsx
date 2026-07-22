@@ -4,12 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Window } from 'happy-dom';
 import type { SyncEvent } from '@/lib/opencode/events';
 import type { Session } from '@/lib/opencode/model';
-import { opencodeClient } from '@/lib/opencode/client';
+import { OpencodeApiError, opencodeClient } from '@/lib/opencode/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { ChildStoreManager } from '../child-store';
 import { setActionRefs } from '../session-actions';
+import { SessionMessageLoader } from '../session-message-loader';
 import { createEventRoutingIndex, handleEvent } from '../sync-context';
-import { refreshSessionRecord, useSessionRecordDemand, useSessionRecordRefresh } from '../use-sync';
+import { SyncContext, SyncRuntimeContext } from '../sync-runtime-context';
+import { refreshSessionRecord, useSessionRecordDemand, useSessionRecordRefresh, useSync } from '../use-sync';
 
 const DIRECTORY = '/repo';
 const SESSION_ID = 'ses_record';
@@ -183,7 +185,7 @@ describe('refreshSessionRecord', () => {
         });
         const receive = (event: SyncEvent) => handleEvent(directory, event, childStores, routingIndex, getRuntimeKey());
         const start = () => refreshSessionRecord({ childStores, sessionID: SESSION_ID, directory, runtimeKey: getRuntimeKey() });
-        return { directory, store, receive, start };
+        return { childStores, directory, store, receive, start };
     };
 
     const holdGetSession = () => {
@@ -208,6 +210,39 @@ describe('refreshSessionRecord', () => {
 
         expect(transport.getSession).toHaveBeenCalledTimes(1);
         expect(store.getState().session[0]?.metadata).toEqual(links(['#1', '#2']));
+    });
+
+    test('retry removes the shown session when its message read returns session not found', async () => {
+        const { childStores, directory, store } = setup([]);
+        const runtimeKey = getRuntimeKey();
+        const missing = new OpencodeApiError('session.messages', 'Session not found', { status: 404, tag: 'NotFoundError' });
+        const messageLoader = new SessionMessageLoader(childStores, { sdk: { getSessionMessages: async () => { throw missing; } }, runtimeKey });
+        const getSession = spyOn(opencodeClient, 'getSession').mockResolvedValue(record(directory, []));
+        const runtime = { childStores, directory, messageLoader, runtimeKey, sdk: opencodeClient.getSdkClient(), currentDirectory: { get: () => directory, subscribe: () => () => {} } };
+        const dom = installDom();
+        const root = createRoot(document.createElement('div'));
+        const chat = React.createRef<ReturnType<typeof useSync>>();
+        function Chat() {
+            const sync = useSync();
+            React.useImperativeHandle(chat, () => sync, [sync]);
+            return null;
+        }
+        try {
+            await act(async () => root.render(
+                <SyncRuntimeContext.Provider value={runtime}>
+                    <SyncContext.Provider value={runtime}><Chat /></SyncContext.Provider>
+                </SyncRuntimeContext.Provider>,
+            ));
+            if (!chat.current) throw new Error('Chat did not mount');
+            await chat.current.syncSession(SESSION_ID, true);
+            expect(store.getState().session.map((session) => session.id)).not.toContain(SESSION_ID);
+        } finally {
+            await act(async () => root.unmount());
+            dom.restore();
+            await dom.window.happyDOM.close();
+            getSession.mockRestore();
+            messageLoader.dispose();
+        }
     });
 
     test('keeps a newer link that a live event applied while the read was in flight', async () => {

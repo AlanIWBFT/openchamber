@@ -176,6 +176,9 @@ export function translateWireEvent(event: OpenCodeEvent): SyncEvent[] {
       return [{ type: "installation.update-available", properties: { version: event.data.version } }]
 
 
+    case "session.archive.updated":
+      return [sessionEvent(event.data.sessionID, { time: { archived: event.data.archivedAt, updated: event.created } })]
+
     case "session.created": {
       const info: Session = compact({
         id: event.data.sessionID,

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { translateWireEvent, type SyncEvent } from "@/lib/opencode/events"
 import { isWaitingSteer, type CompactionMessage, type Message, type Part, type PermissionRequest, type Session } from "@/lib/opencode/model"
 import { toolContentShellChars } from "@/lib/opencode/toolContentShells"
+import type { ToolPart } from "@/lib/opencode/model"
 import { applyDirectoryEvent, reduceGlobalEvent } from "./event-reducer"
 import { materializeSessionSnapshots } from "./materialization"
 import { INITIAL_STATE, type State } from "./types"
@@ -68,6 +69,15 @@ describe("session events", () => {
   test("a patch for an unknown session is ignored", () => {
     const draft = state()
     expect(apply(draft, { type: "session.patched", properties: { sessionID: "ses_x", patch: { title: "x" } } })).toBe(false)
+  })
+
+  test("a stale session patch cannot replace a newer title", () => {
+    const current = session({ title: "new", time: { created: 1, updated: 20 } })
+    const draft = state({ session: [current] })
+    expect(apply(draft, { type: "session.patched", properties: {
+      sessionID: current.id, patch: { title: "old", time: { updated: 10 } },
+    } })).toBe(false)
+    expect(draft.session[0]).toBe(current)
   })
 
   test("clearing the revert removes the marker", () => {
@@ -439,6 +449,38 @@ describe("streaming parts", () => {
     type: "text",
     text,
     time: end === undefined ? { start } : { start, end },
+  })
+
+  for (const [initial, updated, delta, expected] of [
+    ["hello", "hello world", " world", "hello world"],
+    ["hello", "hel", "lo world", "hello world"],
+  ]) {
+    test(`reconciles text snapshots and overlapping deltas: ${initial} / ${updated}`, () => {
+      const draft = state()
+      apply(draft, { type: "message.part.updated", properties: { sessionID: "ses_1", part: textPart(initial) } })
+      apply(draft, { type: "message.part.updated", properties: { sessionID: "ses_1", part: textPart(updated) } })
+      apply(draft, { type: "message.part.delta", properties: { sessionID: "ses_1", messageID: "msg_a", partID: "msg_a:text:0", field: "text", delta } })
+      expect(draft.part.msg_a[0]).toMatchObject({ text: expected })
+    })
+  }
+
+  test("preserves legitimate repeated text without a replacement snapshot", () => {
+    const draft = state()
+    apply(draft, { type: "message.part.updated", properties: { sessionID: "ses_1", part: textPart("ha") } })
+    apply(draft, { type: "message.part.delta", properties: { sessionID: "ses_1", messageID: "msg_a", partID: "msg_a:text:0", field: "text", delta: "ha" } })
+    expect(draft.part.msg_a[0]).toMatchObject({ text: "haha" })
+  })
+
+  test("a stale running tool snapshot cannot reopen a completed tool", () => {
+    const completed: ToolPart = {
+      id: "call", callID: "call", messageID: "msg_a", sessionID: "ses_1", type: "tool", tool: "read",
+      state: { status: "completed", input: {}, output: "done", metadata: {}, time: { start: 1, end: 2 } },
+    }
+    const draft = state({ part: { msg_a: [completed] } })
+    apply(draft, { type: "message.part.updated", properties: { sessionID: "ses_1", part: {
+      ...completed, state: { status: "running", input: {}, time: { start: 1 } },
+    } } })
+    expect(draft.part.msg_a[0]).toEqual(completed)
   })
 
   test("deltas grow a text part and a final snapshot dedupes an overlapping delta", () => {
