@@ -12,7 +12,7 @@ import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { bundledOpenCodeServerEnv, devOpenCodeEnv } from './lib/bundled-opencode-server.mjs';
+import { devOpenCodeEnv } from './lib/bundled-opencode-server.mjs';
 import { reservePort } from './perf/cdp.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url)).replace(/[\\/]$/, '');
@@ -79,7 +79,7 @@ const start = async ({ firstRun, extraEnv }) => {
   const output = openSync(log, 'a');
   const env = {
     ...instanceEnv(root),
-    ...devOpenCodeEnv(process.env, () => bundledOpenCodeServerEnv(REPO_ROOT)),
+    ...devOpenCodeEnv(REPO_ROOT),
     OPENCHAMBER_HMR_UI_PORT: String(uiPort),
     OPENCHAMBER_HMR_API_PORT: String(apiPort),
   };

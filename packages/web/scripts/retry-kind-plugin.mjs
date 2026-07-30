@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 
-const PREPARE = 'Effect.fn("SessionModelRequest.prepare")(function* (kind, input, shape) {';
-export const RETRY_HOOK = 'retry: (event) => hooks.trigger("session", "retry", event).pipe(Effect.asVoid)';
+const PREPARE = 'Effect.fn("SessionModelRequest.prepare")';
+export const RETRY_HOOK = 'hooks.trigger("session", "retry", event).pipe(Effect.asVoid)';
 
 export const addRetryKind = (code) => {
   if (!code.includes(PREPARE)) return undefined;
   if (code.split(RETRY_HOOK).length !== 2) throw new Error('Cannot find the OpenCode session retry hook');
-  return code.replace(RETRY_HOOK, 'retry: (event) => hooks.trigger("session", "retry", Object.assign(event, { kind })).pipe(Effect.asVoid)');
+  return code.replace(RETRY_HOOK, 'hooks.trigger("session", "retry", Object.assign(event, { kind })).pipe(Effect.asVoid)');
 };
 
 const COMPACTION = 'Effect.fn("SessionCompaction.compact")';
@@ -26,12 +26,12 @@ export const addSessionModel = (code) => {
 export const retryKindPlugin = (rewritten) => ({
   name: 'opencode-retry-kind',
   setup(build) {
-    build.onLoad({ filter: /[/\\]@opencode[/\\]core[/\\]dist[/\\]chunks[/\\][^/\\]+\.js$/ }, async ({ path }) => {
+    build.onLoad({ filter: /[/\\]core[/\\]src[/\\]session[/\\](model-request|compaction)\.ts$/ }, async ({ path }) => {
       const code = await fs.promises.readFile(path, 'utf8');
       const contents = addRetryKind(code) ?? addSessionModel(code);
       if (contents === undefined) return undefined;
       rewritten.add(path);
-      return { loader: 'js', contents };
+      return { loader: 'ts', contents };
     });
   },
 });

@@ -191,11 +191,11 @@ generic rendering.
   those snapshots and paths restored from an already staged revert's original
   tree. A missing boundary fails the check. Restore without staging a new
   boundary needs only the original snapshot paths.
-- Conversation-only rewind uses the bundled server's
+- Conversation-only rewind uses the OpenCode fork's
   `/api/session/:id/revert/conversation-only` route. The runtime transport carries it
   through the normal OpenCode bridge; an unsupported response never falls back
   to `session.revert.stage` with `files: false`. The OpenCode 2 wire format
-  preserves the legacy `partID` field across restarts and stock CLI reads.
+  preserves the legacy `partID` field across restarts and fork CLI reads.
   The reserved `openchamber:conversation-revert:v1` value is distinct from
   legacy `prt_` IDs and identifies a conversation-only boundary.
 - `ServerCapabilities` reads `/api/version` for the host,

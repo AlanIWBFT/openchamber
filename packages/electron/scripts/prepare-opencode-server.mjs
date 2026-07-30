@@ -5,15 +5,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  webRoot,
   bundleOpenCodeServer,
   copy,
   fetchPackage,
   packageDir,
   readManifest,
 } from '../../web/scripts/prepare-opencode-server.mjs';
-import { bundledOpenCodeSourceFingerprint } from '../../../scripts/lib/bundled-opencode-server.mjs';
 import { resolveTargetArchitecture } from './target-architecture.mjs';
 import { buildMacOSProcessProbe } from './opencode-server-staging.mjs';
+import { recordForkInputs } from '../../../scripts/lib/fork-server-inputs.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const electronRoot = path.resolve(__dirname, '..');
@@ -31,7 +32,7 @@ const nativeTargets = (coreDir, platform, arch) => {
   const linux = platform === 'linux';
   const win = platform === 'win32';
   const nodePtyDir = packageDir('@lydell/node-pty', coreDir);
-  const watcherDir = packageDir('@parcel/watcher', coreDir);
+  const watcherDir = packageDir('@parcel/watcher', webRoot);
   const fffNodeDir = packageDir('@ff-labs/fff-node', coreDir);
   const ffiDir = packageDir('ffi-rs', fffNodeDir);
   const ptyDir = packageDir('@opencode/pty', coreDir);
@@ -59,7 +60,7 @@ const nativeTargets = (coreDir, platform, arch) => {
 // OpenCode's release builds embed rg and put it on the agent shell's PATH; its npm packages ship none,
 // so the bundle carries the same pinned release and points OPENCODE_RIPGREP_PATH at it.
 const stageRipgrep = async (coreDir, platform, arch, assetsDir) => {
-  const { PLATFORM, VERSION, extraction } = await import(pathToFileURL(path.join(coreDir, 'dist', 'ripgrep', 'release.js')).href);
+  const { PLATFORM, VERSION, extraction } = await import(pathToFileURL(path.join(coreDir, 'src', 'ripgrep', 'release.ts')).href);
   const config = PLATFORM[`${arch}-${platform}`];
   if (!config) throw new Error(`OpenCode pins no ripgrep build for ${platform}-${arch}`);
   const executable = platform === 'win32' ? 'rg.exe' : 'rg';
@@ -92,24 +93,29 @@ const stageRipgrep = async (coreDir, platform, arch, assetsDir) => {
 const main = async () => {
   const platform = process.env.OPENCHAMBER_OPENCODE_SERVER_PLATFORM || process.platform;
   const { node: arch } = resolveTargetArchitecture();
-  const sourceFingerprint = bundledOpenCodeSourceFingerprint(path.resolve(electronRoot, '../..'));
-
-  const { coreDir, serverVersion, assetsDir, photonWasm } = await bundleOpenCodeServer({
+  const extra = [];
+  const { source, inputs, coreDir, serverVersion, assetsDir, photonWasm, photonFile } = await bundleOpenCodeServer({
     packageRoot: electronRoot,
     outputDir,
     cacheRoot,
   });
   if (platform === 'darwin') buildMacOSProcessProbe(outputDir, arch);
 
-  const manifest = { sourceFingerprint };
+  const manifest = {};
   for (const [key, target] of Object.entries(nativeTargets(coreDir, platform, arch))) {
     const source = await fetchPackage(target, cacheRoot);
+    extra.push(path.join(source, 'package.json'));
     const destination = path.join(assetsDir, ...target.name.split('/'));
     if (target.whole) {
       copy(source, destination);
+      for (const name of fs.readdirSync(source, { recursive: true })) {
+        const file = path.join(source, name);
+        if (!file.endsWith('.pdb') && fs.statSync(file).isFile()) extra.push(file);
+      }
       manifest[key] = path.posix.join(target.name, target.entry);
     } else {
       for (const file of target.files) copy(path.join(source, file), path.join(destination, file), target.executable);
+      extra.push(...target.files.map(file => path.join(source, file)));
       manifest[key] = path.posix.join(target.name, target.files[0]);
     }
   }
@@ -118,6 +124,25 @@ const main = async () => {
   if (fs.existsSync(spawnHelper)) fs.chmodSync(spawnHelper, 0o755);
 
   manifest.photonWasm = photonWasm;
+  {
+    if (platform === 'win32') {
+      for (const [key, relative] of [
+        ['recycleHelper', 'packages/core/src/windows-recycle/bin/Release/netstandard2.0/OpenCode.Windows.RecycleBin.dll'],
+      ]) {
+        const file = path.join(source, relative);
+        copy(file, path.join(assetsDir, path.basename(file)));
+        manifest[key] = path.basename(file);
+        extra.push(file);
+      }
+    }
+    const repo = path.resolve(electronRoot, '../..');
+    manifest.fork = recordForkInputs(electronRoot, source, inputs, [
+      ...extra, photonFile, path.join(source, 'bun.lock'), path.join(repo, 'bun.lock'),
+      fileURLToPath(import.meta.url), path.join(__dirname, 'target-architecture.mjs'), path.join(repo, 'scripts/lib/fork-server-inputs.mjs'),
+      ...['prepare-opencode-server', 'retry-kind-plugin', 'wildcard-match-plugin'].map(name => path.join(repo, 'packages/web/scripts', `${name}.mjs`)),
+    ]);
+  }
+
   fs.writeFileSync(path.join(assetsDir, 'manifest.json'), `${JSON.stringify({ version: serverVersion, platform, arch, ...manifest }, null, 2)}\n`);
   console.log(`[electron] prepared OpenCode server ${serverVersion} for ${platform}-${arch}: ${path.relative(electronRoot, outputDir)}`);
 };

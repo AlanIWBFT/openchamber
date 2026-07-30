@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { packRuntimeDependencies } from './pack-runtime-dependencies.mjs';
+import { forkSdkCheck, unpackWeb } from './packed-web.mjs';
 
 const webRoot = fileURLToPath(new URL('../', import.meta.url));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-packed-install-'));
@@ -18,6 +19,7 @@ const pack = (packageRoot) => {
 };
 
 const checksFromInstalledPackage = {
+  'fork SDK': forkSdkCheck,
   zod: ['node', ['--input-type=module', '-e', `
     const { z } = await import('zod');
     if (!z.object({ absent: z.unknown() }).safeParse({}).success) throw new Error('zod rejects an absent key: ' + import.meta.resolve('zod'));
@@ -56,7 +58,7 @@ const failures = unbundled.map((name) => `${name} is patched in bun-patches/ but
 try {
   const sdkTarball = pack(path.join(webRoot, '..', 'sdk'));
   const webTarball = packRuntimeDependencies(root, pack(webRoot), sdkTarball);
-  const packed = readJson(path.join(root, 'package', 'package.json'));
+  const { manifest: packed } = unpackWeb(root, webTarball);
   for (const [installer, command] of Object.entries(installers)) {
     const project = path.join(root, installer);
     fs.mkdirSync(project);

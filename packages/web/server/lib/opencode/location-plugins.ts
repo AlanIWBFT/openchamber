@@ -1,4 +1,4 @@
-import type { OpenCodeClient } from '@opencode/client';
+import type { ModelInfo, OpenCodeClient } from '@opencode/client';
 import { isRecord } from '../shared/guards.js';
 
 // external: https://github.com/anomalyco/opencode/blob/v2.4.1/packages/cli/src/services/plugin-startup.ts Since 2.4.0 catalog reads on a cold location answer before its plugins load; plugin.list stays empty until the first activation ends.
@@ -27,30 +27,53 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
   signal.addEventListener('abort', done, { once: true });
 });
 
-export const waitForPluginList = async (
-  listPlugins: (signal: AbortSignal) => Promise<readonly unknown[]>,
+const waitUntil = async (
+  ready: (signal: AbortSignal) => Promise<boolean>,
   signal?: AbortSignal,
+  interval = POLL_MS,
 ): Promise<boolean> => {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), LIMIT_MS);
   const bounded = signal ? AbortSignal.any([signal, limit.signal]) : limit.signal;
   try {
     while (!bounded.aborted) {
-      let plugins;
       try {
-        plugins = await listPlugins(bounded);
+        if (await ready(bounded)) return true;
       } catch (cause) {
         const refusal = trustRefusalOf(cause);
         if (refusal) throw refusal;
         return false;
       }
-      if (plugins.length > 0) return true;
-      await sleep(POLL_MS, bounded);
+      await sleep(interval, bounded);
     }
     return false;
   } finally {
     clearTimeout(timer);
   }
+};
+
+export const waitForPluginList = (
+  listPlugins: (signal: AbortSignal) => Promise<readonly unknown[]>,
+  signal?: AbortSignal,
+) => waitUntil(async (bounded) => (await listPlugins(bounded)).length > 0, signal);
+
+export const readGenerationModels = async (
+  client: Pick<OpenCodeClient, 'plugin' | 'model'>,
+  target?: { providerID: unknown; modelID: unknown } | null,
+  signal?: AbortSignal,
+): Promise<ModelInfo[]> => {
+  let ready: ModelInfo[] | undefined;
+  await waitUntil(async (bounded) => {
+    if (target) {
+      const { data } = await client.model.list(undefined, { signal: bounded });
+      if (data.some((model) => model.providerID === target.providerID && (model.id === target.modelID || model.modelID === target.modelID))) {
+        ready = data;
+        return true;
+      }
+    }
+    return (await client.plugin.list(undefined, { signal: bounded })).data.length > 0;
+  }, signal, target ? 200 : POLL_MS);
+  return ready ?? (await client.model.list(undefined, signal ? { signal } : undefined)).data;
 };
 
 export const waitForLocationPlugins = (client: Pick<OpenCodeClient, 'plugin'>, signal?: AbortSignal) => (

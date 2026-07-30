@@ -278,11 +278,11 @@ both settings are `false`.
 
 - `openchamber_interim` (`interim-note.ts`) — how a subagent says the turn it
   ends is only a pause for its own background work. It takes no input and
-  never calls the OpenChamber server: it marks the session in a registry that the bundled OpenCode
+  never calls the OpenChamber server: it marks the session in a registry that the OpenCode fork
   publishes as `globalThis[Symbol.for("openchamber.subagent.interim")]`, and
-  the bundle then leaves that report unread in the parent's inbox
-  (`packages/web/opencode-server/DOCUMENTATION.md`, *Why a declared interim note
-  waits in an agent-run parent's inbox*). An OpenCode without the registry gets
+  the CLI or bundled service leaves that report unread in the parent's inbox
+  while related work continues (see `packages/core/README.md` in the OpenCode fork).
+  An OpenCode without the registry gets
   no such tool. Only a subagent whose parent is a top-level `ownWork` session
   is offered it; a subagent copies its parent's metadata, so the check reads
   the parent. Any other tool call or a new message clears the mark, so a

@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
+import { sourceRootFor } from '../../../scripts/lib/fork-server-inputs.mjs';
 import { addRetryKind, addSessionModel, RETRY_HOOK, SUMMARY_CONTEXT, SUMMARY_HOOK } from './retry-kind-plugin.mjs';
 
 const PREPARE = 'Effect.fn("SessionModelRequest.prepare")(function* (kind, input, shape) {';
 
 describe('addRetryKind', () => {
   test('tells the retry hook the request kind and keeps the decision the hook makes', async () => {
-    const source = `export const make = (kind, hooks, Effect) => ({ ${RETRY_HOOK} }); // ${PREPARE}`;
+    const source = `export const make = (kind, hooks, Effect) => ({ retry: (event) => ${RETRY_HOOK} }); // ${PREPARE}`;
     const { make } = await import(`data:text/javascript,${encodeURIComponent(addRetryKind(source))}`);
     const hooks = {
       trigger: (_domain, _name, event) => {
@@ -33,13 +34,10 @@ export const deliver = (context, prepared) => ({ ${SUMMARY_HOOK} }); // Effect.f
     }
   });
 
-  test.each([['request builder', addRetryKind], ['compaction', addSessionModel]])('rewrites the installed OpenCode %s once', (_, rewrite) => {
-    const server = fs.realpathSync(path.resolve(import.meta.dirname, '../node_modules/@opencode/server'));
-    const chunks = path.join(server, '..', 'core', 'dist', 'chunks');
-    const rewritten = fs.readdirSync(chunks)
-      .filter((name) => name.endsWith('.js'))
-      .filter((name) => rewrite(fs.readFileSync(path.join(chunks, name), 'utf8')) !== undefined);
-    expect(rewritten).toHaveLength(1);
+  test.each([['model-request', addRetryKind], ['compaction', addSessionModel]])('rewrites the fork session module %s once', (name, rewrite) => {
+    const root = sourceRootFor(path.resolve(import.meta.dirname, '../../..'), process.env);
+    const source = fs.readFileSync(path.join(root, 'packages/core/src/session', `${name}.ts`), 'utf8');
+    expect(rewrite(source)).toContain('Object.assign(event,');
   });
 
   test('refuses a request builder whose retry hook changed, and leaves other code alone', () => {

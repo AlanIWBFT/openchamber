@@ -6,23 +6,41 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, test, expect } from 'vitest';
 import { DEFAULT_INPUT_HISTORY_LIMIT } from '../server/lib/settings/input-history-scope.js';
+import { unpackWeb, verifyPackedWeb } from './packed-web.mjs';
 
 const webRoot = fileURLToPath(new URL('../', import.meta.url));
 let packed;
 let packedPackage;
 
-// Packing compiles the server first, so every check here reads the one tarball.
+// Use the prebuilt server and verify the archive before adding workspace links.
 beforeAll(async () => {
   packed = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-packed-web-'));
-  execFileSync('npm', ['pack', '--silent', '--pack-destination', packed], { cwd: webRoot, stdio: 'pipe' });
+  execFileSync('bun', ['pm', 'pack', '--ignore-scripts', '--quiet', '--destination', packed], { cwd: webRoot, stdio: 'pipe' });
   const tarball = (await fs.readdir(packed)).find((entry) => entry.endsWith('.tgz'));
-  const extracted = path.join(packed, 'extract');
-  await fs.mkdir(extracted);
-  execFileSync('tar', ['-xzf', path.join(packed, tarball), '-C', extracted], { stdio: 'pipe' });
-  packedPackage = path.join(extracted, 'package');
+  packedPackage = unpackWeb(packed, path.join(packed, tarball)).directory;
 }, 180_000);
 
 afterAll(() => fs.rm(packed, { recursive: true, force: true }));
+
+test.each([
+  ['build/opencode-server/assets/manifest.json', { distribution: 'opencode' }, /server distribution/],
+  ['build/opencode-server/assets/manifest.json', { version: '0.0.0' }, /server version/],
+  ['node_modules/@opencode/schema/package.json', { version: '0.0.0' }, /@opencode\/schema/],
+  ['node_modules/@opencode/protocol/dist/distribution.js', 'export const distribution = "opencode";', /protocol is not the fork/],
+  ['node_modules/@opencode/client/dist/promise/index.js', 'export const OpenCode = { make: () => ({ session: {} }) };', /Missing fork session\.revert\.conversation/],
+  ['node_modules/@openchamber/sdk/package.json', null, /ENOENT/],
+])('rejects an incomplete or mismatched Web archive: %s (%#)', async (name, change, error) => {
+  const file = path.join(packedPackage, name);
+  const original = await fs.readFile(file);
+  try {
+    if (change === null) await fs.rename(file, `${file}.missing`);
+    else await fs.writeFile(file, typeof change === 'string' ? change : JSON.stringify({ ...JSON.parse(original.toString()), ...change }));
+    expect(() => verifyPackedWeb(packedPackage)).toThrow(error);
+  } finally {
+    if (change === null) await fs.rename(`${file}.missing`, file);
+    else await fs.writeFile(file, original);
+  }
+});
 
 test('emits server and CLI with declarations, inline source maps and runtime siblings only', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-server-build-'));
@@ -63,11 +81,8 @@ test('emits server and CLI with declarations, inline source maps and runtime sib
     await fs.copyFile(path.join(packedPackage, 'package.json'), path.join(packageRoot, 'package.json'));
     await fs.mkdir(path.join(packageRoot, 'bin'));
     await fs.copyFile(path.join(packedPackage, 'bin/cli.js'), path.join(packageRoot, 'bin/cli.js'));
-    await fs.symlink(
-      fileURLToPath(new URL('../node_modules', import.meta.url)),
-      path.join(packageRoot, 'node_modules'),
-      process.platform === 'win32' ? 'junction' : 'dir',
-    );
+    // A cross-volume Windows junction breaks Bun's relative dependency symlinks.
+    await fs.symlink(path.join(webRoot, 'node_modules'), path.join(packageRoot, 'node_modules'), 'dir');
     const legacy = spawnSync(process.execPath, [path.join(packageRoot, 'bin/cli.js'), '--version'], {
       encoding: 'utf8', env: process.env,
     });

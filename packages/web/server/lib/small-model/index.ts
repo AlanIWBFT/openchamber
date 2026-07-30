@@ -14,7 +14,6 @@ import {
   getDefaultModelInfo,
   getSmallModelClient,
   getTrustRefusal,
-  isModelMissingFromGlobalCatalog,
   listModelInfos,
   listProviderInfos,
 } from './client.js';
@@ -229,13 +228,13 @@ const pickSmallModel = (models: ModelInfo[], accept: (model: ModelInfo) => boole
 };
 
 const resolveSmallModel = async ({ client, directory, model, variant, preferredProviderID, preferredModelID, selection }: ResolutionOptions): Promise<ResolvedModel | null> => {
-  const models = await listModelInfos(client, directory);
+  const explicit = parseModelRef(isString(model) ? model : undefined);
+  const settings = !explicit || selection === 'configured-only' ? readSmallModelSettingsOverride() : null;
+  const models = await listModelInfos(client, directory, selection === 'configured-only' ? settings : explicit ?? settings);
   const isCallable = ({ providerID, modelID }: { providerID: unknown; modelID: unknown }) => !isAnonymousZenModel(findModelInfo(models, providerID, modelID));
 
-  const explicit = parseModelRef(isString(model) ? model : undefined);
   if (selection === 'explicit-only' && (!explicit || !isCallable(explicit))) return null;
   if (selection === 'configured-only') {
-    const settings = readSmallModelSettingsOverride();
     const configured = settings ?? await getConfiguredSmallModelRef(client);
     return configured ? { ...configured, source: settings ? 'settings' : 'config' } : null;
   }
@@ -245,7 +244,7 @@ const resolveSmallModel = async ({ client, directory, model, variant, preferredP
     return { ...explicit, source: 'request' };
   }
 
-  const fromSettings = readSmallModelSettingsOverride();
+  const fromSettings = explicit ? readSmallModelSettingsOverride() : settings;
   if (fromSettings && isCallable(fromSettings)) return { ...fromSettings, source: 'settings' };
 
   const fromConfig = await getConfiguredSmallModelRef(client);
@@ -355,7 +354,7 @@ export async function generateSmallModelText({ prompt, system, maxOutputTokens, 
     );
   }
 
-  const models = await listModelInfos(client, directory);
+  const models = await listModelInfos(client, directory, resolved);
   signal?.throwIfAborted();
   const modelInfo = findModelInfo(models, resolved.providerID, resolved.modelID);
   const variant = resolveModelVariant(modelInfo, resolved.variant);
@@ -417,24 +416,6 @@ export async function generateSmallModelText({ prompt, system, maxOutputTokens, 
           );
         }
         if (!isCatalogNotReady(error, resolved)) throw error;
-        if (
-          attempt === 1
-          && directory
-          && modelInfo
-          && hasCatalogErrorFields(error)
-          && error._tag === 'ModelNotFoundError'
-          && await isModelMissingFromGlobalCatalog(directory, resolved.providerID, resolved.modelID, generationOptions.signal)
-        ) {
-          throw Object.assign(
-            new Error(
-              `Model unavailable: ${resolved.providerID}/${resolved.modelID} is only configured in this project. `
-              + `Move the "${resolved.providerID}" provider to your global OpenCode config (~/.config/opencode/opencode.json) `
-              + 'or switch to the bundled OpenCode server.',
-            ),
-            { statusCode: 503, code: 'small-model-unavailable' },
-          );
-        }
-        if (generationOptions.deadline.aborted) throw deadlineError(error);
         if (attempt < unavailableRetryDelaysMs.length) {
           await delay(unavailableRetryDelaysMs[attempt], undefined, { signal: generationOptions.signal })
             .catch((delayError) => {
@@ -539,7 +520,7 @@ export async function describeSmallModel({ directory: rawDirectory, preferredPro
   });
   if (!resolved) return null;
 
-  const models = await listModelInfos(client, directory);
+  const models = await listModelInfos(client, directory, resolved);
   const modelInfo = findModelInfo(models, resolved.providerID, resolved.modelID);
   const variant = resolveModelVariant(modelInfo, resolved.variant);
   const outputTokenLimit = Number(modelInfo?.limit?.output) > 0 ? Number(modelInfo?.limit?.output) : null;

@@ -12,6 +12,7 @@ const gitService = {
 };
 
 const sdkClient = {
+  plugin: { list: mock(async () => ({ data: [{ id: 'core' }] })) },
   model: {
     list: mock(),
   },
@@ -55,6 +56,7 @@ describe('bridge git commit message generator', () => {
     gitService.getGitLog.mockReset();
     gitService.getGitDiff.mockReset();
     sdkClient.model.list.mockReset();
+    sdkClient.plugin.list.mockClear();
     sdkClient.experimental.generate.text.mockReset();
     sdkClient.agent.get.mockReset();
     make.mockReset();
@@ -163,6 +165,24 @@ describe('bridge git commit message generator', () => {
       settings: { smallModelUseDefault: false, smallModelOverride: 'opencode/big-pickle' },
     })).rejects.toThrow('opencode/big-pickle, is turned off or unavailable');
     expect(sdkClient.experimental.generate.text).not.toHaveBeenCalled();
+  });
+
+  it('uses a ready project model without waiting on unrelated plugins', async () => {
+    gitService.getGitDiff.mockImplementation(async () => ({ kind: 'diff', diff: '+new line', submodule: null }));
+    gitService.getGitLog.mockImplementation(async () => ({ all: [] }));
+    sdkClient.experimental.generate.text.mockImplementation(async () => ({ text: '{"subject":"feat: add a line","highlights":[]}' }));
+    await generate({ settings: { smallModelUseDefault: false, smallModelOverride: 'anthropic/claude-sonnet-4-5' } });
+    expect(sdkClient.plugin.list).not.toHaveBeenCalled();
+    expect(sdkClient.experimental.generate.text).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops waiting when the selected model appears before the plugin list', async () => {
+    sdkClient.model.list.mockResolvedValueOnce({ data: [] });
+    sdkClient.plugin.list.mockResolvedValueOnce({ data: [] });
+    sdkClient.experimental.generate.text.mockImplementation(async () => ({ text: '{"subject":"feat: add a line","highlights":[]}' }));
+    await generate({ settings: { smallModelUseDefault: false, smallModelOverride: 'anthropic/claude-sonnet-4-5' } });
+    expect(sdkClient.plugin.list).toHaveBeenCalledTimes(1);
+    expect(sdkClient.experimental.generate.text).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the configured small model when the catalog is not readable yet', async () => {

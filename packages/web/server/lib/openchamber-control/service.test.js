@@ -534,6 +534,22 @@ const createService = (overrides = {}) => {
 };
 
 describe('OpenChamber control service', () => {
+  it('scopes image generation to the trusted caller directory even when the input names a different directory', async () => {
+    const image = vi.fn(async () => ({ images: [{ mime: 'image/png', data: 'AQ==' }] }));
+    const createClient = vi.fn(() => ({ experimental: { generate: { image } } }));
+    const { service } = createService({
+      createClient,
+      readSettingsFromDiskMigrated: async () => ({ agentImageToolEnabled: true, agentImageModel: 'project/art' }),
+      isOpenCodeDirectoryTrusted: async (directory) => directory !== '/blocked',
+      imageFsPromises: { mkdir: vi.fn(), writeFile: vi.fn() },
+    });
+    const input = { prompt: 'a lighthouse', directory: '/other' };
+    await expect(service.execute('image.generate', input, '/blocked')).rejects.toMatchObject({ statusCode: 403 });
+    await Promise.all(['/one', '/two projects'].map((directory) => service.execute('image.generate', input, directory)));
+    expect(createClient.mock.calls.map(([options]) => options.headers['x-opencode-directory']).sort()).toEqual(['%2Fone', '%2Ftwo%20projects']);
+    expect(image).toHaveBeenCalledTimes(2);
+  });
+
   it('omits empty answer messages and forwards nonempty messages unchanged', async () => {
     const { service, client } = createService();
     client.session.list.mockResolvedValue({ data: [{ id: 'ses_1', location: { directory: '/repo' } }] });

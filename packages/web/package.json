@@ -85,6 +85,10 @@
     "zod": "4.6.7"
   },
   "bundleDependencies": [
+    "@openchamber/sdk",
+    "@opencode/client",
+    "@opencode/schema",
+    "@opencode/protocol",
     "bun-pty",
     "zod"
   ],

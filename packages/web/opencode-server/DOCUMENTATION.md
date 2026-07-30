@@ -1,8 +1,10 @@
 # Bundled OpenCode server
 
+The fork builds the shared Web and Electron entry from the sibling `opencode` checkout or `OPENCHAMBER_OPENCODE_SOURCE_DIR`. The retry and wildcard plugins transform Core TypeScript sources during bundling. Every expected rewrite must match exactly once. Desktop records the source inputs and stages its native helpers alongside the Node service. The Windows watcher fixes live in OpenCode's filesystem implementation.
+
 ## Ownership
 
-This folder is the bundled OpenCode server that both `@openchamber/web` and the Electron desktop app ship: `opencode serve` assembled from OpenCode's npm packages (`@opencode/server` and the packages it imports), pinned by the exact `@opencode/server` version in `packages/web/package.json` and `packages/electron/package.json`.
+Both `@openchamber/web` and the Electron desktop app ship `opencode serve` from the local fork. The bundler checks its `packages/server` version against the exact `@opencode/server` pin in the consuming package. OpenCode core declares Code Mode chat card support before the plugin registers its tools.
 
 - **Web (`@openchamber/web`):** `packages/web/scripts/prepare-opencode-server.mjs` bundles it with Bun into `packages/web/build/opencode-server/`, copies `photon_rs_bg.wasm`, and writes `assets/manifest.json` with `mode: "node_modules"`. The four native wrapper packages (`@lydell/node-pty`, `@parcel/watcher`, `@ff-labs/fff-node`, `@opencode/pty`) live in `packages/web/package.json` `dependencies` so npm/Bun installs the host platform's prebuilt binaries and `assets.mjs` resolves them from `node_modules` at runtime.
 - **Desktop (`@openchamber/electron`):** `packages/electron/scripts/prepare-opencode-server.mjs` calls the same bundler into `packages/electron/resources/opencode-server/` and downloads the target platform/architecture's native packages into `assets/` so cross-arch installers carry the right binaries. `packages/electron/scripts/verify-opencode-server.mjs` checks a staged or packaged copy.
@@ -25,7 +27,7 @@ The web server owns starting and stopping it. `lib/opencode/env-runtime.js` reso
 ## Invariants
 
 - It behaves as `opencode serve` does for the managed lifecycle: `--version` prints the bare version, `serve` prints `server listening on <url>` (`{"url":"<url>"}` with `--stdio`) on stdout, takes its password from `OPENCODE_PASSWORD` or `OPENCODE_SERVER_PASSWORD`, and with `--stdio` exits when stdin closes, which is how Windows stops it.
-- `server.mjs` maps the environment to server options exactly as OpenCode's `packages/cli/src/server-process.ts` does for those two modes, and runs on the `latest` channel: the same `opencode.db`, `opencode.log` and data folders as the user's own release CLI. A bump of OpenCode diffs that file between the old and new tag (the `opencode-v2` skill, *Bumping the pinned OpenCode*).
+- `server.mjs` maps the environment to server options for the fork's `dev` channel. The default database is `opencode-dev.db`; `OPENCODE_DISABLE_CHANNEL_DB=1` or `true` selects `opencode.db`. `OPENCODE_DB` takes precedence over both defaults. Compare the fork's `packages/cli/src/server-process.ts` at each upgrade.
 - It imports OpenCode 1.x sessions the way the CLI does. `@opencode/core` maps its 1.x import (`#v1-migration`) to a no-op under the `node` condition, so the bundle resolves it to the Bun build, `v1-migration.bun.js`, with `bun:sqlite` served by `bun-sqlite.mjs` and `Bun.CryptoHasher` rewritten to `node:crypto`. Measured on 2.3.2: the same 1.x database imported by the bundle and by the CLI gives identical `session_v2`, `session_message` and `event_sequence` rows, `opencode-next.db` included.
 - It removes `ELECTRON_RUN_AS_NODE` from its environment before anything starts: tools, MCP servers and shells inherit it, and an Electron app they launch would otherwise start as plain Node.
 - Its environment keeps the user's own `NODE_ENV`, or none, however many npm plugins it loads: tools, MCP servers and shells inherit it (see *Why the bundle reads `NODE_ENV` at runtime and not a constant*).
@@ -36,7 +38,7 @@ The web server owns starting and stopping it. `lib/opencode/env-runtime.js` reso
 - In stdio mode the server removes both password environment variables after reading them so tools cannot inherit the lease credential.
 - It is a server script, never a command. The web server never puts its folder on `PATH` or its path in `OPENCODE_BINARY`, so a terminal or an agent's shell runs the user's own `opencode` or none.
 - The staged natives match the target platform and architecture, not the build host's: Windows arm64 builds on x64 and macOS x64 on arm64. `verify-opencode-server.mjs` reads every native file's header to prove it.
-- The desktop's staging carries `rg` from the ripgrep release `@opencode/core` pins (`dist/ripgrep/release.js`, checked against its SHA-256), as OpenCode's own release builds do: OpenCode's grep and glob tools use it without downloading one, and it is appended to the agent shell's `PATH`, behind any `rg` already there. The web package's `node_modules` mode ships none; there OpenCode downloads `rg` on the first search and the shell finds that copy afterwards.
+- The desktop's staging carries `rg` from the ripgrep release `@opencode/core` pins (`src/ripgrep/release.ts`, checked against its SHA-256), as OpenCode's own release builds do: OpenCode's grep and glob tools use it without downloading one, and it is appended to the agent shell's `PATH`, behind any `rg` already there. The web package's `node_modules` mode ships none; there OpenCode downloads `rg` on the first search and the shell finds that copy afterwards.
 - The bundle stages no `@number0/iroh` binding. OpenCode 2.4 loads it lazily, only for its experimental machines (remote workers), which this server does not offer.
 - The bundle carries the JavaScript of the Claude Agent SDK, at the version `@opencode/core` names as its optional peer, so OpenCode's Claude Agent provider works. The SDK's platform package (a Claude Code binary) stays out: the provider runs the user's `claude`.
 
@@ -70,23 +72,9 @@ Rejected alternatives:
 - **Recompressing PNGs** needs the original deflate stream back. Node's zlib reproduced none of 249 sampled images. Keeping pixels instead saves about half of their size, but costs about 23 ms of blocked server time per image on every read.
 - **Text blocks shared by neighbouring sessions** took 15 to 20% less space at 8 MB on a 420 MB sample and took three to five times longer to decode. Deleting one session would also mean rewriting blocks its neighbours use. Sessions keep their own blocks, so deleting one deletes its text.
 
-### Why Code Mode publishes a child ID before the tool returns
+### What the OpenCode fork owns
 
-OpenCode 2.6 omits the child ID in `toolCalls` and discards nested progress.
-The user needs that ID to answer a page or secret request while the script
-waits. `chatCardsPlugin` marks the foreground call context only after it
-has attached `metadata.openchamberCallID` to the matching row by call key.
-Render and secret cards need the full input, including HTML longer than
-the normal preview. Refuse a card that would exceed the row budget before
-starting it. Keep its ID when the result arrives, even when the script
-discards the result. The card's own progress replaces the rest of that
-row's metadata, because the render tool reports there that the server accepted
-a page and the chat may draw it. The plugin runtime advertises this support only in
-the bundle. On upgrades check both the live progress and final metadata.
-
-### Why session assets use the session's location
-
-The bundle defaults `session_asset` to on while respecting explicit config and environment overrides. OpenCode 2.6 checks the flag in `global.config`, which starts another copy of every local MCP server just to list images. `scopeSessionAssets` resolves it in the session's own location. The rewrite shares Bun's one load hook for the session handler with conversation rewind. External servers decide their own flag.
+The fork publishes Code Mode card IDs and progress, defers declared interim child reports while work continues, resolves session assets in the owning location and releases unused Windows worktrees. Only a missing session directory falls back to the base configuration for the asset flag, so deleting a worktree does not hide database-backed images or bypass an explicit global opt-out. This keeps the CLI and the packaged service consistent.
 
 ### Why plugin secrets resolve inside the bundled OpenCode loader
 
@@ -116,59 +104,18 @@ The bundle splits into chunks, and an entry's statically imported chunks run bef
 
 `bun install` installs the platform packages of the build host only. Fetching the target's packages by the versions their parent packages name gives a cross-architecture build the right binaries and a host build the same files a release gets.
 
-### Why a native wrapper newer than OpenCode's comes through a root override
+### Native wrapper versions
 
-The bundle carries the JavaScript of `@parcel/watcher` and `@ff-labs/fff-node` from the copy `@opencode/core` resolves, while the web package's users get the binary of the version `packages/web/package.json` pins. The two halves talk over a private interface, so they must be one version. `@opencode/core` pins these packages exactly and can stay behind for a long time, and an entry in the root `overrides` moves its copy and ours together; the desktop's staging follows, because it reads the binary's version from the same installed copy. `assertWebNativeDependenciesMatch` compares the pin with the copy that went into the bundle and refuses an override older than the version OpenCode names. `@parcel/watcher` is held at 2.6.0 this way: it fixes a crash while loading and, on Linux, reading uninitialised memory for a file that vanished.
+Web and Electron resolve both the @parcel/watcher wrapper and its native binary from the web package (2.6.0). The CLI keeps the Core pin. The shared bundler checks installed versions against web pins and the minimum versions declared by Core, including catalog entries.
 
 ### Why some loaders are rewritten during bundling
 
-`ffi-rs`, FFF's binary finder, photon's wasm loader and Turndown look for files next to their own package at run time, which a bundle no longer has; `jsonc-parser`'s `main` is a UMD build that requires its parts at run time. The plugin in `prepare-opencode-server.mjs` makes the same rewrites as OpenCode's Node build (`packages/cli/vite.node.config.ts`) and takes `jsonc-parser`'s ESM entry, so each loader reads the staged file or bundled module instead.
-
-### Why a declared interim note waits in an agent-run parent's inbox
-
-OpenCode reports to the parent every time a subagent goes idle and wakes it for a model turn, also when the subagent only said "the build is running" and its own command will wake it again. The parent has nothing to act on, so that turn is wasted. `quietSubagentReportPlugin` changes `deliverReport` so that such a report is admitted to the parent's inbox without a wake; the parent reads it with whatever wakes it next, normally the subagent's final report.
-
-The report itself cannot say which kind it is: it carries the last text, the status and the list of running work, the same for a progress note, for a question asked while a command runs and for a finished task that leaves a dev server up. An earlier version held every report with running work and delivered questions and finished results up to 10 minutes late. Guessing from the text was rejected, since a wrong guess hides a question. So the subagent says it: it calls `openchamber_interim` (`server/lib/agent-tool/interim-note.ts`) before it ends a turn only to wait, and `quiet-subagent-report.mjs` holds only a report declared that way. A subagent that forgets costs its parent one turn, as upstream; nothing else is delayed.
-
-A declared note is still delivered at once when nothing is left running, when the report failed or was cancelled, under `subagent_join` (which holds reports itself), and for every parent that is not a top-level session another agent runs with `ownWork` (`metadata.openchamber.kind` `operator-child`). In an ordinary chat a user is watching, and workflow agents and Squad workers have their own stop rules.
-
-A held note has two limits. After 10 minutes the timer wakes the parent if the note is still unread and the work still runs; stopped work stays silent, like a stopped session. The timer is lost when OpenCode restarts, and `server.mjs` starts OpenCode without a `lifecycle`, so OpenCode does not recover sessions at boot. The wait check-ins of `server/lib/dispatch-results` cover that: the restart also ended the subagent's command, the check sees that and wakes the parent within about a minute, and the parent reads the note then.
-
-Bundling fails when one of the three rewritten places in `deliverReport` is gone. Drop the patch, the module and the tool once OpenCode stops waking a parent for such a note, or `subagent_join` becomes the default. External OpenCode binaries keep the upstream behavior and get no tool.
+`ffi-rs`, FFF's binary finder, photon's wasm loader and Turndown look for files next to their own package at run time, which a bundle no longer has; `jsonc-parser`'s `main` is a UMD build that requires its parts at run time. The plugin in `prepare-opencode-server.mjs` rewrites those loaders and takes `jsonc-parser`'s ESM entry. OpenCode's own dependency patch makes Photon read `__OPENCODE_PHOTON_WASM_PATH`; `assets.mjs` sets it to the staged WASM file before loading the server.
 
 ### Why the retry hook gets the request kind
 
 OpenCode calls a plugin's `session.retry` hook for turns and for compaction summaries alike and does not say which one failed, although the request builder knows and passes `kind` to its other hooks. Limit failover needs it (`server/lib/limit-failover/DOCUMENTATION.md`, *Why the retry event names the request kind*). `retryKindPlugin` in `packages/web/scripts/retry-kind-plugin.mjs` adds the same `kind` to the retry event. For a summary it also adds `sessionModel`, the model the session itself resolved to, because OpenCode may run the summary on the `compaction` agent's model or fall back to the session's, and only `selectModel` in `session/compaction.ts` knows which. It writes to the event itself, because OpenCode reads the hook's decision back from that object. Bundling fails when either place changes: port the rewrite, or drop each field once OpenCode's `SessionRetry` carries it. External OpenCode binaries do not include this patch.
 
-### Why the bundled server releases Windows worktrees after Git unregisters them
-
-OpenCode's `worktree_remove` and a terminal's `git worktree remove` bypass
-OpenChamber's Git routes. Git for Windows can remove the registration but
-fail to delete the directory because a local MCP server still runs there.
-OpenCode then treats the missing repository as a reason to require force.
-
-`worktreeReleasePlugin` runs after a move has committed, whether applied
-immediately or by a running session at its next step. Only the last
-unarchived session leaving a linked checkout releases its locations. Open
-terminals and client connections that retain a location keep it running.
-The watch on Git's registration stays outside the checkout after the move
-so a later terminal removal also clears OpenCode's saved entry.
-
-For removal without a move, a clean status or explicit force lets the
-tool release the open folder first. This keeps Git from stopping halfway
-through a checkout when an MCP server runs in a subdirectory. Git still
-decides whether removal is allowed. On failure the service checks the missing `.git` marker and a
-successful listing of the primary checkout before recovering. For external
-Git, both the registration and the marker must disappear. Git can
-already have printed a permission error by the time the watch fires.
-
-Release only local locations at or below that checkout. Use `rmdir` on
-empty directories left on their paths, never recursive deletion. A
-replacement directory keeps its contents. If another process still holds
-the folder, the tool reports the leftover and drops the stale Git entry.
-When updating OpenCode, check `session/move`, `session/execution`, `instance`, `worktree` and the built-in
-tool's `removeFailure` together. Drop the patch when upstream covers
-both removal paths. External OpenCode binaries do not use this bundle.
 
 ### Why the server closes a Windows folder watch itself
 
@@ -202,25 +149,19 @@ User-installed plugins can import `@opencode/plugin` without a copy installed be
 
 Plugins and their transitive dependencies (such as provider plugins built on `@opencode/ai`) also exchange `effect` values — notably `Schema` instances — directly with the server. Under Bun's compiled `opencode` binary, OpenCode redirects `effect` and `effect/*` to the host's copies; without the same redirect in the Node bundle, an npm plugin resolves its own nested `node_modules/effect`, creating a second `effect` instance whose schemas fail to decode on the server (#8599). `plugin-runtime.mjs` publishes the server's core `effect` barrels (`effect`, `effect/ai`, `effect/crypto`, `effect/encoding`, `effect/http`, `effect/net`, `effect/observability`, `effect/process`, `effect/schema`, `effect/socket`) and their subpath namespaces on `globalThis` and redirects `effect` / `effect/*` imports from plugin importers (files under `node_modules` or local plugins marked with `__opencode_reload`) to virtual ESM wrappers generated with `export { local as "name" }` (which preserves reserved-word exports such as `Effect.try` and `Effect.catch` and works for both `import` and Node 24's `require(esm)`). Unused heavy barrels (`effect/cluster`, `effect/graphql`, `effect/cli`, `effect/workflow`, etc.) are omitted to avoid adding ~5.5 MB to the bundle, and non-plugin files outside `node_modules` keep Node's default resolution.
 
-### Why conversation rewind has a bundled endpoint
+### Why conversation rewind needs a dedicated fork endpoint
 
-OpenCode 2.6.4 still stages a revert with `files: false` by replaying the prior
-file rewind from its original snapshot. The bundler adds
+Upstream OpenCode stages a revert with `files: false` by first replaying the prior
+file rewind from its original snapshot. The OpenCode fork implements
 `POST /api/session/:id/revert/conversation-only` to stage, move or clear a
 transcript boundary without reaching the snapshot service. It stores the mode
 in OpenCode's legacy `partID` field so an authoritative read can identify a
-conversation-only rewind after reload, even through the stock CLI. A local
+conversation-only rewind after reload, through the fork CLI or the bundled service. A
 projection guard checks for a staged file rewind on initial stage and checks
 the expected conversation boundary on move or clear. This check runs inside
 the same transaction as the mutation; replay uses the recorded boundary.
-Stock routes retain their behavior. A stock or older bundled server rejects
-the distinct path. Bundling fails when a required rewrite stops matching.
-The OpenChamber server advertises
-`api.session-revert-conversation-only.v1` from `/api/version` while this
-bundled server is its ready managed or adopted process. For any other running
-upstream (external, shared service, managed CLI) it reads that server's
-`/openapi.json` and looks for this route, so a bundled server behind another
-OpenChamber or VS Code is recognized without a version check or a trial rewind.
+An older fork without this route cannot safely emulate the operation; the
+client reports it as unsupported instead of using the file-rewind route.
 
 The route operates on one session. Conversation-only rewind uses it for the selected session only and leaves subagent histories and independent markers untouched; the file-restoring rewind still cascades through descendants on the client, parent last, because the OpenCode bus cannot atomically publish across different session aggregates.
 
@@ -266,10 +207,6 @@ the original chat directory. Explicit `cwd`, including relative paths, keeps
 its configured meaning. Paths on macOS retain case so separate directories on
 case-sensitive volumes cannot opt a project into the Chats defaults.
 
-### Why pacote's git fallback is rewritten during bundling
-
-A plugin installed from a private Git repository first downloads the hosted tarball, which `codeload.github.com` answers with 404, and pacote then falls back to `git clone` with the user's Git credentials. pacote 21.5.1 picks that fallback by testing `er.constructor.name` against `/^Http/`, and minification renames the error class (`HttpErrorGeneral` became `V_`), so the 404 was rethrown and the plugin never installed or updated (#7966). OpenCode carries a fix in its own repository (`patches/pacote@21.5.1.patch`) that tests `statusCode >= 400` or a `TAR_` error code instead; Bun applies it only inside that repository, and the npm packages this server is built from get the unpatched pacote. `pacoteGitFallbackPlugin` in `packages/web/scripts/pacote-git-fallback-plugin.mjs` ports that guard to `lib/git.js`; the patch's other hunks, for plugins in a repository subdirectory (`::path:`), are not ported. Bun's `keepNames` would keep the class name in general, but Bun 1.4.4 ignores it (the CLI flag and both `Bun.build` forms give a renamed class), and turning identifier minification off costs 3.5 MB of bundle. Bundling fails when the guard's text is gone: drop the rewrite if pacote fixed the check, or port it.
-
 ### Why wildcard matching does not use OpenCode's regex
 
 Before a shell command runs, OpenCode checks it against the permission pattern it would save for it, and that pattern contains the command's own text. `Wildcard.match` turns every `*` into `.*`, so a PowerShell here-string with a few dozen asterisks followed by a method call backtracks without end and the server stops answering every session (#9437, anomalyco/opencode#75507). `wildcardMatchPlugin` in `packages/web/scripts/wildcard-match-plugin.mjs` replaces that function with `wildcard-match.mjs`, the scan from anomalyco/opencode#75510, which gives the same result without a regex. Two details keep it the same: a trailing ` *` also matches the bare prefix, so `ls *` covers `ls`, and case is folded the way a RegExp with `i` and without `u` does it, one code unit at a time and never from non-ASCII to ASCII. OpenCode's browser plugin keeps its own copy of the regex; it only compares browser operation names, never a command. Bundling fails when the function changes: drop the rewrite if OpenCode fixed it, or port it.
@@ -284,7 +221,7 @@ undici 8, bundled in Node 26 and imported by OpenCode on every runtime, uses HTT
 
 ### Why `/api/experimental/generate/*` honors `x-opencode-directory`
 
-Upstream OpenCode's `GenerateHandler` binds every `/api/experimental/generate/*` route to `global.config` (`~/.config/opencode`) regardless of `x-opencode-directory` or `location[directory]`, so a custom provider declared only in a project's `opencode.json` (or a project plugin) works in regular chat and appears in OpenChamber's model pickers, yet fails every Walkthrough and Small Model call with `ModelNotFoundError`. `generateLocationPlugin` in `prepare-opencode-server.mjs` rewrites `GenerateHandler` to resolve `locations.get(ref)` from `location[directory]` or `x-opencode-directory` when the request names one, falling back to `global.config` when neither is present (which preserves upstream's `process.cwd()` independence). Bundling fails when the handler's anchor changes: port the rewrite, or drop it if upstream OpenCode honors the request directory itself.
+Walkthrough, Small Model and image requests can select a provider declared only in a project's `opencode.json` or a project plugin. The fork resolves `location[directory]`, then `x-opencode-directory`, defaulting to the server's global configuration rather than the launcher working directory. The packaged service and fork CLI both use the location's currently available models. Callers handle cold catalogs with bounded waits or pre-dispatch retries; generation never waits for unrelated plugins on the server. Video jobs retain their submission location for polling and downloads.
 
 ### Why the bundle reads `NODE_ENV` at runtime and not a constant
 

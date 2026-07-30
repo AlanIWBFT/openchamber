@@ -18,7 +18,7 @@ export interface ImageSettings {
 }
 
 export interface ImageGenerationDependencies {
-  getClient: () => Promise<Pick<ReturnType<typeof OpenCode.make>, 'experimental'>>;
+  getClient: (directory: string | null) => Promise<Pick<ReturnType<typeof OpenCode.make>, 'experimental'>>;
   readSettings: () => Promise<ImageSettings | null>;
   fsPromises: typeof fs;
   now?: () => Date;
@@ -39,7 +39,6 @@ const MAX_SOURCE_IMAGES = 8;
 const MAX_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_COUNT = 4;
 const GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
-// external: https://github.com/anomalyco/opencode/blob/v2.4.1/packages/server/src/handlers/generate.ts Generation runs in OpenCode's global config location, which answers before its plugins load since 2.4.0, so a cold one does not know the model yet.
 const CATALOG_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000];
 
 const countSchema = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
@@ -184,7 +183,7 @@ export const createImageGenerationAction = ({
     if (requestedPath) resolvePath(requestedPath, workDirectory);
     const images = await Promise.all(sources.map((source) => readSourceImage(fsPromises, source, workDirectory)));
 
-    const client = await getClient();
+    const client = await getClient(workDirectory);
     const deadline = AbortSignal.timeout(GENERATION_TIMEOUT_MS);
     const request: ImageRequest = { model, prompt };
     if (images.length > 0) request.images = images;

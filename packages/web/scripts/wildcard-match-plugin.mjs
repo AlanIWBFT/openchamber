@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const WILDCARD_MODULE = '// src/util/wildcard.ts';
-const WILDCARD_MATCH = /(function \w+\(input, pattern, ignoreCase = process\.platform === "win32"\) \{)[\s\S]*?new RegExp\("\^" \+ escaped[^\n]*\n\}/;
+const WILDCARD_MODULE = 'export function match(';
+const WILDCARD_MATCH = /(function match\(input: string, pattern: string, ignoreCase = process\.platform === "win32"\) \{)[\s\S]*?new RegExp\("\^" \+ escaped[^\n]*\n\}/;
 
 export const replaceWildcardMatch = (code) => {
   if (!code.includes(WILDCARD_MODULE)) return undefined;
@@ -18,11 +18,11 @@ export const wildcardMatchPlugin = (rewritten) => ({
     build.onResolve({ filter: /^openchamber:wildcard-match$/ }, () => ({
       path: fileURLToPath(new URL('../opencode-server/wildcard-match.mjs', import.meta.url)),
     }));
-    build.onLoad({ filter: /[/\\]@opencode[/\\]core[/\\]dist[/\\]chunks[/\\][^/\\]+\.js$/ }, async ({ path }) => {
+    build.onLoad({ filter: /[/\\]core[/\\]src[/\\]util[/\\]wildcard\.ts$/ }, async ({ path }) => {
       const contents = replaceWildcardMatch(await fs.promises.readFile(path, 'utf8'));
       if (contents === undefined) return undefined;
       rewritten.add(path);
-      return { loader: 'js', contents };
+      return { loader: 'ts', contents };
     });
   },
 });

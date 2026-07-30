@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { OpenCode, type OpenCodeClient } from '@opencode/client';
-import { waitForLocationPlugins } from '../../web/server/lib/opencode/location-plugins.js';
+import { readGenerationModels } from '../../web/server/lib/opencode/location-plugins.js';
 import * as gitService from './gitService';
 import { assertOpenCodeDirectoryTrusted, openCodeTrust, type OpenCodeTrustGuard } from './opencodeTrust';
 import { chooseBridgeGitGenerationModel, readSmallModelOverride, type BridgeGitGenerationModelChoice } from './bridge-git-generation-model';
@@ -39,7 +39,7 @@ export const setUnavailableRetryDelaysForTest = (delays: number[] = UNAVAILABLE_
 const BRIDGE_GIT_MODEL_CATALOG_CACHE_TTL_MS = 30 * 1000;
 
 type BridgeGitModelCatalog = { disabled: Set<string>; variants: Map<string, Set<string>> };
-let bridgeGitModelCatalogCache: { directory: string; catalog: BridgeGitModelCatalog; at: number } | null = null;
+let bridgeGitModelCatalogCache: { directory: string; catalog: BridgeGitModelCatalog; at: number; targeted: boolean } | null = null;
 
 export const resetBridgeGitModelCatalogForTest = (): void => {
   bridgeGitModelCatalogCache = null;
@@ -56,6 +56,7 @@ const createBridgeGitClient = (apiUrl: string, authHeaders?: Record<string, stri
 
 const fetchBridgeGitModelCatalog = async (
   apiUrl: string,
+  target: BridgeGitGenerationModelChoice | null,
   authHeaders?: Record<string, string>,
   directory = '',
 ): Promise<BridgeGitModelCatalog> => {
@@ -63,6 +64,7 @@ const fetchBridgeGitModelCatalog = async (
   if (
     bridgeGitModelCatalogCache
     && bridgeGitModelCatalogCache.directory === directory
+    && (target ? bridgeGitModelCatalogCache.catalog.variants.has(`${target.providerID}/${target.modelID}`) : !bridgeGitModelCatalogCache.targeted)
     && now - bridgeGitModelCatalogCache.at < BRIDGE_GIT_MODEL_CATALOG_CACHE_TTL_MS
   ) {
     return bridgeGitModelCatalogCache.catalog;
@@ -70,10 +72,9 @@ const fetchBridgeGitModelCatalog = async (
 
   const client = createBridgeGitClient(apiUrl, authHeaders, directory);
   const signal = AbortSignal.timeout(8_000);
-  await waitForLocationPlugins(client, signal);
-  const payload = await client.model.list(undefined, { signal });
+  const models = await readGenerationModels(client, target, signal);
   const catalog: BridgeGitModelCatalog = { disabled: new Set(), variants: new Map() };
-  for (const model of payload.data) {
+  for (const model of models) {
     const providerID = model.providerID.trim();
     const modelID = model.id.trim();
     if (!providerID || !modelID) continue;
@@ -86,7 +87,7 @@ const fetchBridgeGitModelCatalog = async (
     catalog.variants.set(`${providerID}/${modelID}`, new Set(variants));
   }
 
-  bridgeGitModelCatalogCache = { directory, catalog, at: now };
+  bridgeGitModelCatalogCache = { directory, catalog, at: now, targeted: Boolean(target) };
   return catalog;
 };
 
@@ -112,12 +113,13 @@ const resolveBridgeGitGenerationModel = async (
   directory = '',
 ): Promise<BridgeGitGenerationModelChoice> => {
   let catalog: BridgeGitModelCatalog | null = null;
+  const explicit = readSmallModelOverride(settings);
   try {
-    catalog = await fetchBridgeGitModelCatalog(apiUrl, authHeaders, directory);
+    catalog = await fetchBridgeGitModelCatalog(apiUrl, explicit, authHeaders, directory);
   } catch {
     catalog = null;
   }
-  const titleModel = readSmallModelOverride(settings)
+  const titleModel = explicit
     ? null
     : await fetchBridgeGitTitleModelRef(createBridgeGitClient(apiUrl, authHeaders, directory));
 

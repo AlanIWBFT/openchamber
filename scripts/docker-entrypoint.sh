@@ -86,7 +86,7 @@ stop_server() {
 stop_requested=
 trap 'stop_requested=1' TERM INT
 
-set -- bun packages/web/build/bin/cli.js
+set -- openchamber
 if [ -n "${OPENCHAMBER_PORT:-}" ]; then
   set -- "$@" --port "$OPENCHAMBER_PORT"
 fi
@@ -105,7 +105,7 @@ else
   exit "$status"
 fi
 
-bun packages/web/build/bin/cli.js logs --port "$port" &
+openchamber logs --port "$port" &
 logs_pid=$!
 trap stop_server TERM INT
 if [ -n "$stop_requested" ]; then

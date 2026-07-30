@@ -320,25 +320,17 @@ to that message instead of the generic "choose another model" text. The check
 reads the deadline signal, whose reason is always the timeout, because a
 composed signal's reason propagation varies by runtime.
 
-OpenCode 2 can reject an explicit model before its cold catalog finishes loading;
-plugin-provided models (Claude Code) stay unavailable for 20-40 s after OpenCode
-starts because plugins for the global location load lazily. Generation waits up
-to 5 s for those plugins, then answers `ServiceUnavailableError` with
-`service: 'plugin'`; a model still missing after them answers
-`ModelNotFoundError`. Either, the second only when it names the selected model,
-is retried with exponential backoff (0.5, 1,
+The local OpenCode fork reads the current catalog for the request directory.
+For a known target the caller proceeds as soon as the model appears, even if
+other plugins are still loading. Initial discovery polls for up to 5 s;
+a targeted catalog does not satisfy a later full discovery. The caller retries
+`ModelNotFoundError` for the selected model or a pre-dispatch
+`ServiceUnavailableError` for `plugin` with exponential backoff (0.5, 1,
 2, 4, 8, 16 s, ~31 s in total), with the same model and prompt. The rejection
 precedes provider dispatch, so retries cost no tokens. Cancellation also stops the wait. Other errors are not retried.
 If the model remains unavailable, the route returns 503 with
-`code: 'small-model-unavailable'` and the model-specific reason. On an external
-OpenCode whose `/api/experimental/generate/text` still ignores `x-opencode-directory`,
-a custom provider configured only in a project's `opencode.json` fails immediately
-with `ModelNotFoundError` even though it is present in the project's catalog; after
-one short retry (so a transient project reload on the bundled server still recovers)
-`generateSmallModelText` probes the global config catalog once and,
-when the model is absent there, fails fast with a 503 instructing the user to move the
-provider to `~/.config/opencode/opencode.json` or switch to the bundled OpenCode server
-instead of burning ~31 s on retries. Commit and PR
+`code: 'small-model-unavailable'` and the model-specific reason. The global
+catalog says nothing about a project-only provider. Commit and PR
 generation own their error toast and suppress the shared request toast.
 
 ## Structured output

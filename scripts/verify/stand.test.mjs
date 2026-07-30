@@ -5,8 +5,18 @@ import { join } from "node:path"
 import { PassThrough, Writable } from "node:stream"
 import { test } from "node:test"
 
-import { closeStandLog, deleteSavedDrafts, gitIn, parseStandSessions, readStandSessions, resetProject, resetWorktrees } from "./stand.mjs"
+import { closeStandLog, deleteSavedDrafts, gitIn, parseStandSessions, prepareStandTools, readStandSessions, resetProject, resetWorktrees } from "./stand.mjs"
 import { runStep } from "./steps.mjs"
+
+test("stand preparation rejects an invalid explicit CLI before downloading tools", async (t) => {
+  const previous = process.env.OPENCODE_BINARY
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENCODE_BINARY
+    else process.env.OPENCODE_BINARY = previous
+  })
+  process.env.OPENCODE_BINARY = tmpdir()
+  await assert.rejects(prepareStandTools(), /does not name an executable CLI/)
+})
 
 const projectAt = (root) => {
   const project = join(root, "project")

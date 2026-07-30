@@ -117,17 +117,9 @@ The bundled server carries patches in `packages/web/scripts/prepare-opencode-ser
 `git diff vPINNED..vNEWEST -- packages/core/src/filesystem/watcher.ts packages/core/src/filesystem/location-watcher.ts packages/core/src/vcs.ts packages/core/src/mcp/stdio.ts packages/core/src/mcp/pool.ts packages/core/src/session/execution/subagent-report.ts packages/core/src/session/model-request.ts packages/core/src/session/compaction.ts packages/plugin/src/promise/session.ts packages/cli/script/build.ts`
 for changes that invalidate a patch or make it redundant:
 
-- **Deleted folder** (`fs.watch` wrapper in `windows-folder-watch.mjs`): goes when `watcher.ts` itself closes
-  a watch whose event carries an absolute path, or stops using `fs.watch` for
-  folders. Nothing fails when OpenCode changes here, so only this check finds
-  a patch that is no longer needed or no longer reached.
-- **Unchanged `HEAD`** (`headWatchPlugin` in
-  `packages/web/scripts/prepare-opencode-server.mjs`): goes when OpenCode
-  ignores a `HEAD` event whose file did not change. Bundling fails when the
-  rewritten text is gone: port the rewrite, or remove it if OpenCode fixed the
-  cause. The build cannot see a `HEAD` watch that moved to another path while
-  the old text stayed, so check that `location-watcher.ts` still subscribes
-  with `type: "file"`.
+- **Windows watches**: the OpenCode fork's `packages/core/src/filesystem/watch-parent.ts`
+  handles deleted folders and unchanged `HEAD` events for both backends. Check
+  how `watcher.ts` and `location-watcher.ts` subscribe and release watches.
 - **MCP pooling defaults and chat `cwd` pooling** (`mcpPoolCwdPlugin` in
   `packages/web/scripts/prepare-opencode-server.mjs` + `packages/web/opencode-server/mcp-pool-cwd.mjs`):
   rewrites `makeEntry` so non-legacy local stdio MCP servers under the managed
@@ -146,14 +138,6 @@ for changes that invalidate a patch or make it redundant:
   and `claude-folder-worker` as `.mjs` files beside `chunks/`. Bundling fails if
   either specifier or entrypoint disappears, and checking `packages/cli/script/build.ts`
   catches any new worker thread OpenCode adds on a new tag.
-- **Directory-scoped `/api/experimental/generate/*`** (`generateLocationPlugin` in
-  `packages/web/scripts/prepare-opencode-server.mjs`): rewrites `GenerateHandler`
-  so requests carrying `location[directory]` or `x-opencode-directory` resolve
-  that project's location instead of `global.config`, while requests without a
-  directory keep `global.config`. Lets project-scoped custom providers work in
-  Walkthrough and Small Model calls. Bundling fails if `GenerateHandler`'s
-  `services` line or handler return statement changes: port the rewrite, or drop
-  it when upstream OpenCode honors the request directory itself.
 - **Request kind in the retry hook** (`retryKindPlugin` in
   `packages/web/scripts/retry-kind-plugin.mjs`): adds `kind` to the
   `session.retry` event so limit failover can tell a compaction summary from a
@@ -162,16 +146,13 @@ for changes that invalidate a patch or make it redundant:
   `session/model-request.ts`, or `selectModel` or `deliver` in
   `session/compaction.ts`, changes: port the rewrite, or drop each field once
   `SessionRetry` in `packages/plugin/src/promise/session.ts` has it.
-- **Declared interim subagent notes** (`quietSubagentReportPlugin` in
-  `packages/web/scripts/prepare-opencode-server.mjs`, `packages/web/opencode-server/quiet-subagent-report.mjs`
-  and the `openchamber_interim` tool in `packages/web/server/lib/agent-tool/interim-note.ts`):
-  OpenCode wakes a parent each time its subagent goes idle, also when the
-  subagent only waits for its own background command. Under a parent another
-  agent runs (`operator-child`), a report the subagent declared interim stays
-  unread until something else wakes the parent, for 10 minutes at most.
-  Bundling fails when `deliverReport` changes: port the rewrite. Drop all three
-  once OpenCode stops waking a parent for such a note, or `subagent_join`
-  becomes the default.
+- **Project-scoped generation**: check `packages/server/src/handlers/generate.ts`
+  and `requestRef` in the OpenCode fork. A project request must use that
+  project's providers; an unscoped request retains the global configuration.
+- **Interim subagent notes**: check `packages/web/server/lib/agent-tool/interim-note.ts`
+  against the fork's `packages/core/src/session/execution/subagent-report.ts`.
+  Both the CLI and bundled service consume the one-turn marker. Check the
+  join and failure paths and the ten-minute recheck of outstanding work.
 
 - **Packed history** (`sqliteStatementsPlugin` in
   `packages/web/scripts/prepare-opencode-server.mjs` and
@@ -225,9 +206,8 @@ For catalog readiness, generation, session and tool semantics, MCP, cancellation
   `v2.x.y` tags (`origin/v2` is abandoned; upstream PRs target `dev`). Elsewhere use a matching upstream tag or installed pinned sources. Flag gaps that prevent verification. Server
   behaviour: `packages/core/src`, HTTP surface: `packages/server/src/handlers/*`,
   wire types: `packages/schema/src`, `packages/protocol/src/groups`.
-- Minimum supported version: `MINIMUM_OPENCODE_VERSION` in
-  `packages/web/server/lib/opencode/compatibility.ts`; raise it when OpenChamber
-  starts depending on a route a newer tag added.
+- The fork verifies backend distribution and required capabilities. Its SDK
+  and bundled service follow the same OpenCode pin.
 - Pinned version: the `@opencode/*` devDependencies in
   `packages/web/package.json` and `packages/electron/package.json` (`@opencode/server` and the packages the
   bundled server imports, `packages/web/opencode-server`), the four native wrapper packages in `packages/web/package.json` `dependencies` (`@lydell/node-pty`, `@parcel/watcher`, `@ff-labs/fff-node`, `@opencode/pty`), and

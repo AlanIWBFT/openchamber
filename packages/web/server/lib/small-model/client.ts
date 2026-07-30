@@ -1,4 +1,3 @@
-import os from 'node:os';
 import path from 'node:path';
 import { OpenCode } from '@opencode/client';
 import type { ModelInfo, OpenCodeClient } from '@opencode/client';
@@ -7,7 +6,7 @@ import { asNonEmptyString } from '../shared/guards.js';
 import { parseModelSelection } from '../opencode/config-v2.js';
 import { MANAGED_CONFIG_FILE_NAME } from '../opencode/instance-dir.js';
 import { readTitleModel } from './title-model.js';
-import { readLocationCatalog, waitForLocationPlugins } from '../opencode/location-plugins.js';
+import { readGenerationModels, readLocationCatalog, waitForLocationPlugins } from '../opencode/location-plugins.js';
 import { fetchWithRequestTimeout } from '../shared/request-timeout.js';
 
 export interface OpenCodeRuntimeProviders {
@@ -107,6 +106,7 @@ const MODEL_CACHE_TTL_MS = 30_000;
 let modelCache: ModelInfo[] | null = null;
 let modelCacheKey = '';
 let modelCacheAt = 0;
+let modelCacheTargeted = false;
 
 const unwrap = <T>(payload: { data: T[] }) => (Array.isArray(payload?.data) ? payload.data : []);
 
@@ -116,16 +116,17 @@ export function getTrustRefusal(cause: unknown) {
   return null;
 }
 
-export async function listModelInfos(client: OpenCodeClient, directory?: string | null) {
+export async function listModelInfos(client: OpenCodeClient, directory?: string | null, target?: { providerID: unknown; modelID: unknown } | null) {
   const key = isDirectory(directory) ? directory : '';
-  if (modelCache && modelCacheKey === key && Date.now() - modelCacheAt < MODEL_CACHE_TTL_MS) {
+  if (modelCache && modelCacheKey === key && Date.now() - modelCacheAt < MODEL_CACHE_TTL_MS
+    && (target ? findModelInfo(modelCache, target.providerID, target.modelID) : !modelCacheTargeted)) {
     return modelCache;
   }
   try {
-    await waitForLocationPlugins(client);
-    const models = unwrap(await client.model.list());
-    if (models.length === 0) return models;
+    const models = await readGenerationModels(client, target);
+    if (!Array.isArray(models) || models.length === 0) return [];
     modelCache = models;
+    modelCacheTargeted = Boolean(target);
     modelCacheKey = key;
     modelCacheAt = Date.now();
     return models;
@@ -191,28 +192,6 @@ export function findModelInfo<ProviderID, ModelID>(models: ModelInfo[], provider
   return ofProvider.find((model) => model.id === modelID)
     ?? ofProvider.find((model) => model.modelID === modelID)
     ?? null;
-}
-
-export async function isModelMissingFromGlobalCatalog<ProviderID, ModelID>(
-  directory: string,
-  providerID: ProviderID,
-  modelID: ModelID,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const globalDir = process.env.XDG_CONFIG_HOME
-    ? path.join(process.env.XDG_CONFIG_HOME, 'opencode')
-    : path.join(os.homedir(), '.config', 'opencode');
-  if (path.resolve(directory) === path.resolve(globalDir)) return false;
-  const globalClient = getSmallModelClient(globalDir);
-  if (!globalClient) return false;
-  try {
-    if (!(await waitForLocationPlugins(globalClient, signal))) return false;
-    const models = unwrap(await globalClient.model.list(undefined, signal ? { signal } : undefined));
-    if (models.length === 0) return false;
-    return findModelInfo(models, providerID, modelID) === null;
-  } catch {
-    return false;
-  }
 }
 
 export async function readOpenCodeCatalog(directory: string | null) {

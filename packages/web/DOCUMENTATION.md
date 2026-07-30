@@ -22,6 +22,14 @@ This package owns the browser build, Vite plugins, development launchers and web
   OpenCode bundle. Consumers keep their own installed dependencies and SDK.
   Restoration checks the source commit, web version and archive checksum;
   consumers that request the artifact fail if verification or extraction fails.
+- Before running `scripts/build-server.test.mjs`, link the local SDK, set
+  `OPENCHAMBER_OPENCODE_SOURCE_DIR` to the fork checkout and run `bun run build:server`
+  in `packages/web`. The test runs `bun pm pack --ignore-scripts` and checks the
+  extracted package before linking workspace dependencies for the settings test.
+  `check:packed-install` repeats this check on the final archive before installation.
+  Both archives must contain the matching fork service, `@openchamber/sdk` and the
+  pinned OpenCode client, schema and protocol. The SDK probe checks the protocol's
+  `openchamber` distribution and `session.revert.conversation` on the public client.
 - The server compiler program is checked before type-checking or deleting the
   previous build. Only implementation sources physically inside this package
   may participate; dependency declarations can remain external.

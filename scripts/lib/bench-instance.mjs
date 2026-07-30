@@ -10,13 +10,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { bundledOpenCodeServerEnv, devOpenCodeEnv } from './bundled-opencode-server.mjs';
+import { clearLogin, instanceDb, loginSource, seedLogin } from '../tool-use-bench/database.mjs';
+import { devOpenCodeEnv } from './bundled-opencode-server.mjs';
 
 if (!process.versions.bun) await import('../../packages/web/scripts/register-server-sources.mjs');
 const { withoutInjectedEnv } = await import('../../packages/web/server/lib/injected-env.js');
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const REAL_OPENCODE_DB = path.join(os.homedir(), '.local/share/opencode/opencode.db');
 
 // The shell running the bench may belong to an OpenChamber session, and its
 // OpenCode and OpenChamber variables can point the instance at a real server
@@ -93,7 +93,8 @@ export const createInstance = async ({ mode, apiPort, models, instances, writePr
     XDG_STATE_HOME: dirs.state,
     OPENCHAMBER_DATA_DIR: dirs.oc,
     // A CLI the caller names, else this checkout's pinned OpenCode, the one the desktop app bundles.
-    ...devOpenCodeEnv(process.env, () => bundledOpenCodeServerEnv(REPO_ROOT)),
+    ...devOpenCodeEnv(REPO_ROOT),
+    OPENCODE_DB: instanceDb(dirs),
     OPENCHAMBER_RELAY_HOST: 'off',
     ...extraEnv,
   });
@@ -176,11 +177,10 @@ export const waitForApi = async (instance) => {
 // copies of the rows for the providers under test, and the whole folder is
 // deleted when the run ends.
 export const copyCredentials = async (instance, providers) => {
-  const database = path.join(instance.dirs.data, 'opencode/opencode.db');
-  const list = providers.map((provider) => `'${provider.replaceAll("'", '')}'`).join(',');
+  const database = instanceDb(instance.dirs);
+  const source = loginSource();
   for (let attempt = 0; attempt < 30; attempt += 1) {
-    const result = spawnSync('sqlite3', [database, `attach '${REAL_OPENCODE_DB}' as real; insert or ignore into credential select * from real.credential where integration_id in (${list});`], { encoding: 'utf8' });
-    if (result.status === 0) return;
+    if (seedLogin(database, source, providers)) return;
     await sleep(2000);
   }
   throw new Error(`${instance.mode}: could not copy provider credentials`);
@@ -221,10 +221,10 @@ export const stopAndWait = async (instance) => {
 
 // --keep leaves the folder for inspection, without the copied credentials.
 export const scrubCredentials = (instance) => {
-  const database = path.join(instance.dirs.data, 'opencode/opencode.db');
+  const database = instanceDb(instance.dirs);
   if (!fs.existsSync(database)) return true;
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    if (spawnSync('sqlite3', [database, 'delete from credential;']).status === 0) return true;
+    if (clearLogin(database)) return true;
     spawnSync('sleep', ['1']);
   }
   return false;

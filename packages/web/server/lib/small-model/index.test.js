@@ -191,7 +191,7 @@ describe('generateSmallModelText', () => {
     expect(state.requests.filter((entry) => entry.path === '/api/experimental/generate/text')).toHaveLength(4);
   });
 
-  it('fails fast with guidance when a custom provider exists only in the project catalog', async () => {
+  it('retries a project-only model in its own directory without waiting for unrelated plugins or probing the global catalog', async () => {
     const globalDir = process.env.XDG_CONFIG_HOME
       ? path.join(process.env.XDG_CONFIG_HOME, 'opencode')
       : path.join(os.homedir(), '.config', 'opencode');
@@ -207,13 +207,12 @@ describe('generateSmallModelText', () => {
       message: 'Model not found: bonzai/claude-sonnet-5-5',
     };
     state.generateErrors = [missing, missing];
+    state.plugins = [];
     await expect(generateSmallModelText({ prompt: 'walkthrough', directory: '/proj', model: 'bonzai/claude-sonnet-5-5' }))
-      .rejects.toMatchObject({
-        statusCode: 503,
-        code: 'small-model-unavailable',
-        message: expect.stringContaining('only configured in this project'),
-      });
-    expect(state.requests.filter((entry) => entry.path === '/api/experimental/generate/text')).toHaveLength(2);
+      .resolves.toMatchObject({ text: 'generated' });
+    expect(state.requests.filter((entry) => entry.path === '/api/experimental/generate/text')).toHaveLength(3);
+    expect(state.requests.every((entry) => entry.headers['x-opencode-directory'] === encodeURIComponent('/proj'))).toBe(true);
+    expect(state.requests.some((entry) => entry.path === '/api/plugin')).toBe(false);
   });
 
   it('recovers on retry when a project-only model reloads transiently', async () => {
