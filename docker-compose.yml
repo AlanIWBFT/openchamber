@@ -1,11 +1,9 @@
 services:
   openchamber:
-    image: ghcr.io/openchamber/openchamber:latest
-    # To build from this checkout instead of pulling the release image,
-    # uncomment build and run: docker compose up -d --build
-    # build:
-    #   context: .
-    #   dockerfile: Dockerfile
+    build:
+      context: .
+      args:
+        WEB_PACKAGE: ${WEB_PACKAGE:?Set WEB_PACKAGE to the prebuilt fork Web tarball inside this build context}
     container_name: openchamber
     ports:
       - "3000:3000"

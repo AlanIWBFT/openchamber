@@ -19,15 +19,15 @@ const webDistDir = path.join(webDir, 'dist');
 
 const quoteWindowsCommandArg = (value) => `"${String(value).replace(/"/g, '""')}"`;
 
-const run = (cmd, args, cwd) => {
+const run = (cmd, args, cwd, env = process.env) => {
   const isWindowsCommandScript = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd);
   const result = isWindowsCommandScript
     ? spawnSync(
         process.env.ComSpec || 'cmd.exe',
         ['/d', '/s', '/c', ['call', quoteWindowsCommandArg(cmd), ...args.map(quoteWindowsCommandArg)].join(' ')],
-        { cwd, stdio: 'inherit', windowsVerbatimArguments: true },
+        { cwd, env, stdio: 'inherit', windowsVerbatimArguments: true },
       )
-    : spawnSync(cmd, args, { cwd, stdio: 'inherit' });
+    : spawnSync(cmd, args, { cwd, env, stdio: 'inherit' });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`Command failed: ${cmd} ${args.join(' ')}`);
@@ -84,7 +84,7 @@ console.log('[electron] building @openchamber/sdk dist...');
 run(bunExe, ['run', 'build'], sdkDir);
 
 console.log('[electron] building web UI dist...');
-run(bunExe, ['run', 'build'], webDir);
+run(bunExe, ['run', 'build'], webDir, { ...process.env, OPENCHAMBER_SKIP_BUNDLED_OPENCODE_SERVER: '1' });
 
 console.log('[electron] compacting emitted web server source...');
 await compactWebServer(path.join(webDir, 'build', 'server'));

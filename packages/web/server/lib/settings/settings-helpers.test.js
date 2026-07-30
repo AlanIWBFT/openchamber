@@ -222,7 +222,6 @@ describe('settings helpers', () => {
     expect(helpers.formatSettingsResponse(next).workStatusHiddenSectionsExplicit).toBe(true);
     expect(helpers.sanitizeSettingsUpdate({ workStatusHiddenSectionsExplicit: 'true' }).workStatusHiddenSectionsExplicit).toBeUndefined();
   });
-  // Packing runs the real prepack build and compression beside the full suite.
   it('imports from the packed @openchamber/web tarball without escaping the published package', async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'settings-helpers-pack-'));
     const packDir = join(tempRoot, 'pack');
@@ -231,7 +230,7 @@ describe('settings helpers', () => {
     try {
       mkdirSync(packDir);
       mkdirSync(extractDir);
-      execFileSync('npm', ['pack', '--silent', '--pack-destination', packDir], {
+      execFileSync('bun', ['pm', 'pack', '--quiet', '--ignore-scripts', '--destination', packDir], {
         cwd: packagesWebDir,
         stdio: 'pipe',
       });
@@ -242,6 +241,15 @@ describe('settings helpers', () => {
       execFileSync('tar', ['-xzf', join(packDir, tarballName), '-C', extractDir], {
         stdio: 'pipe',
       });
+      const packed = join(extractDir, 'package');
+      const manifest = (file) => JSON.parse(readFileSync(join(packed, file), 'utf8'));
+      const version = manifest('package.json').dependencies['@opencode/client'];
+      expect(manifest('build/opencode-server/assets/manifest.json')).toMatchObject({ distribution: 'openchamber', version });
+      for (const name of ['client', 'schema', 'protocol']) {
+        expect(manifest(`node_modules/@opencode/${name}/package.json`)).toMatchObject({ name: `@opencode/${name}`, version });
+      }
+      expect(readFileSync(join(packed, 'node_modules/@opencode/protocol/dist/distribution.js'), 'utf8')).toContain('openchamber');
+      expect(manifest('node_modules/@openchamber/sdk/package.json').name).toBe('@openchamber/sdk');
       // An install resolves the package's declared dependencies from
       // node_modules; only relative imports must stay inside it. Resolution
       // goes through the tarball's bundled copies in package/node_modules, then

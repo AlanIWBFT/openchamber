@@ -39,7 +39,7 @@ FAIL composer.send.shift-enter (21.8s)
 
 A fresh stand warms up for about 40 s (Vite's first compile of the chat, Changes and Files) before the first scenario; a full run of about 200 scenarios takes about 25 minutes. With `--keep` the stand runs until Ctrl-C, and `--attach` runs against it in seconds, which is the loop for writing scenarios. Vite serves the checkout's UI source, so a UI edit shows in the next scenario without restarting the stand. The server runs the code it started with: a change under `packages/web/server` needs a new stand.
 
-The stand runs the OpenCode server the desktop app bundles, at the version this checkout pins (`@opencode/server` in `packages/electron/package.json`). It stages it into `packages/electron/resources/opencode-server` on first use, which downloads native packages from npm; without network access the stand stops at once and says so. `OPENCODE_BINARY` overrides it with an OpenCode CLI of that exact version; a separate official npm platform package can be extracted outside the checkout without changing `PATH`. For example, in Windows Command Prompt:
+Preparation and startup select the same fork backend. `OPENCODE_BINARY` selects an explicit fork CLI. Otherwise `OPENCHAMBER_BUNDLED_OPENCODE_SERVER_DIR` selects a staged fork service with `serve.mjs` and a manifest matching the pinned version, platform and architecture. Set it to reuse an existing service without rebuilding. With neither override the stand prepares the checkout's service in `packages/electron/resources/opencode-server`, which may build Windows helpers and download native packages. For example, in Windows Command Prompt:
 
 ```bat
 cd /d C:\Users\openc\projects\openchamber

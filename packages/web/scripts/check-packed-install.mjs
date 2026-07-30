@@ -17,6 +17,13 @@ const pack = (packageRoot) => {
 };
 
 const checksFromInstalledPackage = {
+  'fork SDK': ['node', ['--input-type=module', '-e', `
+    const { distribution } = await import('@opencode/protocol/distribution');
+    if (distribution !== 'openchamber') throw new Error('Installed @opencode/protocol is not the fork');
+    const { OpenCode } = await import('@opencode/client');
+    const client = OpenCode.make({ baseUrl: 'http://127.0.0.1' });
+    if (typeof client.session.inbox?.close !== 'function') throw new Error('Installed client is missing the fork session.inbox.close API');
+  `]],
   zod: ['node', ['--input-type=module', '-e', `
     const { z } = await import('zod');
     if (!z.object({ absent: z.unknown() }).safeParse({}).success) throw new Error('zod rejects an absent key: ' + import.meta.resolve('zod'));
@@ -53,12 +60,11 @@ const unbundled = patched.filter((name) => manifest.dependencies[name] && !manif
 
 const failures = unbundled.map((name) => `${name} is patched in bun-patches/ but missing from bundleDependencies`);
 try {
-  const sdkTarball = pack(path.join(webRoot, '..', 'sdk'));
   const webTarball = pack(webRoot);
   for (const [installer, command] of Object.entries(installers)) {
     const project = path.join(root, installer);
     fs.mkdirSync(project);
-    fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ private: true, overrides: { '@openchamber/sdk': `file:${sdkTarball}` } }));
+    fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ private: true }));
     run(...command(webTarball), project);
     const installed = path.join(project, 'node_modules', '@openchamber', 'web');
     for (const name of manifest.bundleDependencies ?? []) {

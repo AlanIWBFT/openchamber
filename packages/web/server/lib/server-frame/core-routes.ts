@@ -7,7 +7,7 @@ import { isBoolean, isString } from '../shared/object-guards.js';
 import { resolveClientCreation } from '../client-auth/hub-clients.js';
 import { createApiAuthGate, isRouteGatedApiRequest } from './api-auth-gate.js';
 import { createBrowserSessionAuth } from './browser-session-auth.js';
-import { registerHealthRoute } from './health-route.js';
+import { registerHealthRoute, type ServerInfo } from './health-route.js';
 import type { Application, ExpressFactory, NextFunction, Request, RequestHandler, Response } from '../shared/http-contracts.js';
 import type { DiagnosticJournal, OpenCodeLoad } from '../diagnostics/contracts.js';
 import type { AuthContext, createUiAuth } from '../ui-auth/ui-auth.js';
@@ -98,15 +98,6 @@ interface RouteInput extends ClientInput, PairingInput, RedemptionInput, Account
 
 interface ServerIdentity {
   serverId?: string;
-}
-
-interface ServerInfo {
-  openchamberVersion: string;
-  runtime: string;
-  pid: number;
-  startedAt: string;
-  port?: number | null;
-  tunnelUrl?: string | null;
 }
 
 const hasRouteInput = (value: unknown): value is RouteInput => value != null;
@@ -448,6 +439,7 @@ export const registerServerStatusRoutes = (app: Application, dependencies: Serve
 
   app.get('/api/system/info', async (req, res) => {
     const info: ServerInfo = {
+      distribution: 'openchamber',
       openchamberVersion,
       runtime: runtimeName,
       pid: process.pid,

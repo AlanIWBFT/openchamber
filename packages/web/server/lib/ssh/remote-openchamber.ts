@@ -1,4 +1,6 @@
-export type RunRemote = (script: string) => Promise<string>;
+import { open } from 'node:fs/promises';
+
+export type RunRemote = (script: string, inputFd?: number) => Promise<string>;
 
 export type InstallMethod = 'auto' | 'npm' | 'bun';
 
@@ -22,6 +24,7 @@ const REMOTE_BIN_CANDIDATES = [
 ];
 
 export const shellQuote = (value: string | number) => `'${String(value).replace(/'/g, `'\\''`)}'`;
+export const remoteCli = (binPath: string) => `PATH="${REMOTE_PATH_PREFIX}:$PATH" ${shellQuote(binPath)}`;
 
 export const parseVersionToken = (raw: string) => {
   for (const token of String(raw).split(/\s+/)) {
@@ -34,8 +37,10 @@ export const parseVersionToken = (raw: string) => {
 export const resolveRemoteTool = async (run: RunRemote, commandName: string, extraCandidates: string[] = []) => {
   const candidateList = [...extraCandidates, `"$(command -v ${commandName} 2>/dev/null)"`].join(' ');
   const script = [
+    `export PATH="${REMOTE_PATH_PREFIX}:$PATH";`,
     `for candidate in ${candidateList}; do`,
     '  [ -f "$candidate" ] && [ -x "$candidate" ] || continue;',
+    commandName === 'opencode' ? `  "$candidate" --openchamber-info 2>/dev/null | node -e 'const i=JSON.parse(require("fs").readFileSync(0));if(i.distribution!=="openchamber"||!i.version)process.exit(1)' 2>/dev/null || continue;` : '',
     `  printf '%s' "$candidate";`,
     '  exit 0;',
     'done',
@@ -54,10 +59,13 @@ export interface RemoteOpenChamber {
 
 export const listRemoteOpenChambers = async (run: RunRemote): Promise<RemoteOpenChamber[]> => {
   const script = [
+    `export PATH="${REMOTE_PATH_PREFIX}:$PATH";`,
     `for candidate in ${REMOTE_BIN_CANDIDATES.join(' ')} "$(command -v openchamber 2>/dev/null)"; do`,
     '  [ -n "$candidate" ] || continue;',
     '  [ -x "$candidate" ] || continue;',
-    `  printf '%s\t%s\n' "$candidate" "$("$candidate" --version 2>/dev/null | head -n 1)";`,
+    '  info=$("$candidate" --version --json 2>/dev/null) || continue;',
+    `  version=$(printf '%s' "$info" | node -p 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));if(p.distribution!=="openchamber"||typeof p.version!=="string")process.exit(1);p.version' 2>/dev/null) || continue;`,
+    `  printf '%s\t%s\n' "$candidate" "$version";`,
     'done',
   ].join(' ');
   let output = '';
@@ -80,44 +88,70 @@ export const listRemoteOpenChambers = async (run: RunRemote): Promise<RemoteOpen
 
 export type ResolveTool = (commandName: string, extraCandidates: string[]) => Promise<string | null>;
 
-const PACKAGE_SPEC = /^[A-Za-z0-9@/._:+=~-]+$/;
-
-export const installRemoteOpenChamber = async (run: RunRemote, packageSpec: string, preferred: InstallMethod = 'auto', resolveTool: ResolveTool = (name, extra) => resolveRemoteTool(run, name, extra)) => {
-  if (!PACKAGE_SPEC.test(packageSpec)) throw new Error('The package to install has characters a shell would read');
+export const installRemoteOpenChamber = async (
+  run: RunRemote,
+  version: string,
+  file: string | null | undefined,
+  preferred: InstallMethod = 'auto',
+  resolveTool: ResolveTool = (name, extra) => resolveRemoteTool(run, name, extra),
+) => {
   const bunPath = await resolveTool('bun', [REMOTE_BUN_CANDIDATE, '"${XDG_CACHE_HOME:-$HOME/.cache}/.bun/bin/bun"']);
   const npmPath = await resolveTool('npm', [`"${REMOTE_NVM_BIN}/npm"`]);
-  const spec = packageSpec;
-  const bunCommand = bunPath ? `${shellQuote(bunPath)} add -g ${spec}` : null;
+  const bunCommand = bunPath ? `${shellQuote(bunPath)} add -g "$tmp/web.tgz"` : null;
   const npmCommand = npmPath
-    ? `mkdir -p "${REMOTE_USER_PREFIX}" && PATH="$(dirname ${shellQuote(npmPath)}):$PATH" ${shellQuote(npmPath)} install -g --prefix "${REMOTE_USER_PREFIX}" ${spec}`
+    ? `mkdir -p "${REMOTE_USER_PREFIX}" && PATH="$(dirname ${shellQuote(npmPath)}):$PATH" ${shellQuote(npmPath)} install -g --prefix "${REMOTE_USER_PREFIX}" "$tmp/web.tgz"`
     : null;
-  const commands = (preferred === 'npm' ? [npmCommand, bunCommand] : [bunCommand, npmCommand]).filter((command): command is string => command !== null);
-  if (commands.length === 0) throw new Error('Remote host has neither bun nor npm available');
-  let lastError: Error | null = null;
-  for (const command of commands) {
-    try {
-      await run(command);
-      return;
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-    }
+
+  const commands: string[] = [];
+  if (preferred === 'npm') {
+    if (npmCommand) commands.push(npmCommand);
+    if (bunCommand) commands.push(bunCommand);
+  } else {
+    if (bunCommand) commands.push(bunCommand);
+    if (npmCommand) commands.push(npmCommand);
   }
-  throw lastError ?? new Error('Failed to install OpenChamber on remote host');
+
+  if (commands.length === 0) {
+    throw new Error('Remote host has neither bun nor npm available');
+  }
+
+  if (!file) throw new Error('Set OPENCHAMBER_WEB_PACKAGE or select the matching OpenChamber fork Web tarball.');
+  const archive = await open(file, 'r');
+  try {
+    const script = [
+      `export PATH="${REMOTE_PATH_PREFIX}:$PATH"`,
+      'set -eu', 'umask 077', 'tmp=$(mktemp -d)', `trap 'rm -f "$tmp/web.tgz"; rmdir "$tmp"' EXIT`,
+      'cat > "$tmp/web.tgz"',
+      `tar -xOzf "$tmp/web.tgz" package/package.json | node -e 'const p=JSON.parse(require("fs").readFileSync(0)); if(p.name!=="@openchamber/web" || p.version!==process.argv[1])process.exit(1)' ${shellQuote(version)}`,
+      `tar -xOzf "$tmp/web.tgz" package/build/opencode-server/assets/manifest.json | node -e 'const p=JSON.parse(require("fs").readFileSync(0)); if(p.distribution!=="openchamber")process.exit(1)'`,
+      commands.map(command => `(${command})`).join(' || '),
+    ].join('; ');
+    await run(script, archive.fd);
+  } finally {
+    await archive.close();
+  }
 };
 
 export const remoteHasBundledOpenCode = async (run: RunRemote, binPath: string | null) => {
   if (!binPath) return false;
   const probeScript = [
     `PATH="${REMOTE_PATH_PREFIX}:$PATH"`,
-    `node -e 'const fs=require("node:fs"),path=require("node:path");`,
-    `if(process.versions.bun)process.exit(1);`,
-    `const[maj,min]=(process.versions.node||"").split(".").map(Number);`,
-    `if(!(maj>=24||(maj===22&&min>=16)))process.exit(1);`,
-    `if(process.platform==="linux"&&!process.report?.getReport?.()?.header?.glibcVersionRuntime)process.exit(1);`,
-    `const real=fs.realpathSync(process.argv[1]);`,
-    `const dir=path.resolve(path.dirname(real),"..","opencode-server");`,
-    `if(!fs.existsSync(path.join(dir,"serve.mjs"))||!fs.existsSync(path.join(dir,"assets","manifest.json")))process.exit(1);`,
-    `process.stdout.write("bundled\\n");'`,
+    'node --input-type=module -e',
+    shellQuote(`
+      import fs from "node:fs";
+      import path from "node:path";
+      import { pathToFileURL } from "node:url";
+      import { execFileSync } from "node:child_process";
+      const bin = fs.realpathSync(process.argv[1]);
+      const module = path.resolve(path.dirname(bin), "../server/lib/opencode/bundled-opencode-server.js");
+      const runtime = await import(pathToFileURL(module).href);
+      if (!runtime.canRunBundledOpenCodeServer(() => null)) process.exit(1);
+      const directory = runtime.resolvePackageBundledOpenCodeServerDir();
+      if (!directory) process.exit(1);
+      const info = JSON.parse(execFileSync(process.execPath, [path.join(directory, "serve.mjs"), "--openchamber-info"], { encoding: "utf8", timeout: 10000 }));
+      if (info.distribution !== "openchamber" || !info.version) process.exit(1);
+      console.log("bundled");
+    `),
     shellQuote(binPath),
     '2>/dev/null || true',
   ].join(' ');
@@ -135,7 +169,7 @@ export const startRemoteOpenChamber = async (run: RunRemote, { binPath, port, bi
   const hasBundledOpenCode = await probeBundled(binPath);
   const opencodePath = hasBundledOpenCode ? null : await resolveTool('opencode', REMOTE_OPENCODE_CANDIDATES);
   if (!hasBundledOpenCode && !opencodePath) {
-    throw new Error('The opencode CLI is not installed on the remote machine. Install it there, then connect again');
+    throw new Error('The fork opencode CLI is not installed on the remote machine and no supported bundled backend is available.');
   }
   if (bindHost === '0.0.0.0' && !password) throw new Error('Exposing the remote server to its network requires a UI password');
   let envPrefix = `PATH="${REMOTE_PATH_PREFIX}:$PATH" OPENCHAMBER_RUNTIME=ssh-remote`;

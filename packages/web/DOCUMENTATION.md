@@ -17,6 +17,7 @@ This package owns the browser build, Vite plugins, development launchers and web
 - `build:server` emits JavaScript, declarations and inline-source maps into
   `build/{server,bin}`. The UI build owns `dist` and cannot erase server output.
   `build` and `prepack` run the server build; development and tests read sources.
+- The fork's packed settings test runs `bun pm pack --ignore-scripts` against the prepared Web server. Before running it, link the local SDK, set `OPENCHAMBER_OPENCODE_SOURCE_DIR` to the fork checkout and prepare `build:server`. The archive must include the SDK packages and the matching fork backend; resolving the workspace copies cannot prove they shipped.
 - The server compiler program is checked before type-checking or deleting the
   previous build. Only implementation sources physically inside this package
   may participate; dependency declarations can remain external.

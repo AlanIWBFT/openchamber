@@ -11,6 +11,7 @@ import {
   installRemoteOpenChamber,
   listRemoteOpenChambers,
   parseVersionToken,
+  remoteCli,
   remoteHasBundledOpenCode,
   resolveRemoteTool,
   shellQuote,
@@ -414,14 +415,12 @@ const parseProbeStatusLine = (line, prefix) => {
   return Number.isFinite(value) ? value : null;
 };
 
-const isAuthHttpStatus = (status) => status === 401 || status === 403;
-const isLivenessHttpStatus = (status) => (status >= 200 && status <= 299) || isAuthHttpStatus(status);
-
 export class ElectronSshManager {
   constructor(options) {
     this.settingsFilePath = options.settingsFilePath;
     this.store = options.store || createDesktopMachines({ settingsFilePath: options.settingsFilePath, sanitizeSshInstance: (instance) => this.sanitizeInstance(instance) }).sshStore;
     this.appVersion = options.appVersion;
+    this.chooseForkWebPackage = options.chooseForkWebPackage;
     this.emit = options.emit;
     this.onForwardReady = options.onForwardReady || (() => {});
     this.platform = options.platform || process.platform;
@@ -503,10 +502,10 @@ export class ElectronSshManager {
     return this.trackSshProcess(child, parsed);
   }
 
-  async runSshOutput(parsed, preDestinationArgs, remoteCommand = null) {
+  async runSshOutput(parsed, preDestinationArgs, remoteCommand = null, inputFd) {
     return await new Promise((resolve, reject) => {
       const child = this.trackSshProcess(this.spawnProcess('ssh', buildSshArgs(parsed, preDestinationArgs, remoteCommand), {
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [inputFd ?? 'ignore', 'pipe', 'pipe'],
         ...this.hiddenSpawnOptions(),
         env: this.authEnvironment(parsed),
       }), parsed);
@@ -533,7 +532,7 @@ export class ElectronSshManager {
     });
   }
 
-  async runRemoteCommand(parsed, controlPath, script, timeoutSec = DEFAULT_CONNECTION_TIMEOUT_SEC) {
+  async runRemoteCommand(parsed, controlPath, script, timeoutSec = DEFAULT_CONNECTION_TIMEOUT_SEC, inputFd) {
     const connectionArgs = this.usesControlMaster()
       ? ['-o', 'ControlMaster=no', '-o', `ControlPath=${controlPath}`]
       : this.independentConnectionArgs();
@@ -541,7 +540,7 @@ export class ElectronSshManager {
       ...connectionArgs,
       '-o', `ConnectTimeout=${timeoutSec}`,
       '-T',
-    ], `sh -lc ${shellQuote(script)}`);
+    ], `sh -lc ${shellQuote(script)}`, inputFd);
     if (code !== 0) {
       const auth = this.sshAuth.get(parsed);
       throw new Error(sanitizeProcessDiagnostic(stderr || stdout, auth?.sshPassword) || 'Remote command failed');
@@ -1019,8 +1018,9 @@ export class ElectronSshManager {
 
   async installOpenChamberManaged(parsed, controlPath, version, preferred) {
     await installRemoteOpenChamber(
-      (script) => this.runRemoteCommand(parsed, controlPath, script),
-      `@openchamber/web@${version}`,
+      (script, fd) => this.runRemoteCommand(parsed, controlPath, script, DEFAULT_CONNECTION_TIMEOUT_SEC, fd),
+      version,
+      await this.chooseForkWebPackage?.(),
       preferred,
       (name, extra) => this.resolveRemoteTool(parsed, controlPath, name, extra),
     );
@@ -1049,31 +1049,28 @@ export class ElectronSshManager {
     const body = lines.slice(3).join('\n');
     const passwordAccepted = authStatus === 200;
 
-    if (isLivenessHttpStatus(infoStatus)) {
-      if (isAuthHttpStatus(infoStatus)) {
-        if (openchamberPassword && authStatus !== 200) {
-          throw new Error(`Remote OpenChamber requires UI authentication and configured password was rejected (auth status ${authStatus})`);
-        }
-        if (isLivenessHttpStatus(healthStatus)) return { info: {}, passwordAccepted, authStatus };
-        throw new Error('Remote OpenChamber requires UI authentication on /api/system/info; configure OpenChamber UI password');
+    if (infoStatus === 401 || infoStatus === 403) {
+      if (openchamberPassword && authStatus !== 200) {
+        throw new Error(`Remote OpenChamber requires UI authentication and configured password was rejected (auth status ${authStatus})`);
       }
-    } else if (isLivenessHttpStatus(healthStatus)) {
-      return { info: {}, passwordAccepted, authStatus };
-    } else {
+      throw new Error('Remote OpenChamber requires UI authentication on /api/system/info; configure OpenChamber UI password');
+    }
+    if (infoStatus < 200 || infoStatus >= 300) {
       throw new Error(`Remote OpenChamber probe failed (info status ${infoStatus}, health status ${healthStatus})`);
     }
 
-    try {
-      return { info: JSON.parse(body), passwordAccepted, authStatus };
-    } catch {
-      return { info: {}, passwordAccepted, authStatus };
+    let info;
+    try { info = JSON.parse(body); } catch {}
+    if (info?.distribution !== 'openchamber' || !parseVersionToken(info.openchamberVersion || '')) {
+      throw new Error('The remote Web service does not identify as the OpenChamber fork. Install or select the fork Web service.');
     }
+    return { info, passwordAccepted, authStatus };
   }
 
-  async remoteServerRunning(parsed, controlPath, port, openchamberPassword) {
+  async remoteServerRunning(parsed, controlPath, port, openchamberPassword, requiredVersion) {
     try {
-      await this.probeRemoteSystemInfo(parsed, controlPath, port, openchamberPassword);
-      return true;
+      const info = await this.probeRemoteSystemInfo(parsed, controlPath, port, openchamberPassword);
+      return !requiredVersion || parseVersionToken(info.openchamberVersion) === requiredVersion;
     } catch {
       return false;
     }
@@ -1100,7 +1097,7 @@ export class ElectronSshManager {
   async stopRemoteServerBestEffort(parsed, controlPath, remotePort, remoteBinPath) {
     if (!remoteBinPath) return;
     try {
-      await this.runRemoteCommand(parsed, controlPath, `${shellQuote(remoteBinPath)} stop --port ${remotePort}`);
+      await this.runRemoteCommand(parsed, controlPath, `${remoteCli(remoteBinPath)} stop --port ${remotePort}`);
     } catch {
     }
   }
@@ -1153,7 +1150,7 @@ export class ElectronSshManager {
   }
 
   async listRemoteServers(parsed, controlPath, binPath) {
-    const output = await this.runRemoteCommand(parsed, controlPath, `${shellQuote(binPath)} status --json`);
+    const output = await this.runRemoteCommand(parsed, controlPath, `${remoteCli(binPath)} status --json`);
     const payload = JSON.parse(output.slice(output.indexOf('{')));
     return payload.instances
       .filter((entry) => entry.runtime === 'cli' && Number.isInteger(entry.port))
@@ -1197,21 +1194,23 @@ export class ElectronSshManager {
       const { info } = probe;
       const adopted = { port: server.port, daemon: server.launchMode === 'daemon' };
       const runningVersion = parseVersionToken(info.openchamberVersion || '');
-      const otherVersion = Boolean(runningVersion) && runningVersion !== this.appVersion;
+      const otherVersion = runningVersion !== this.appVersion;
       const bindFits = !server.bindHost || (wantsNetwork ? server.bindHost === '0.0.0.0' : ['127.0.0.1', '::1', 'localhost'].includes(server.bindHost));
-      if (!otherVersion && bindFits) {
+      if (!otherVersion && bindFits) return adopted;
+      if (adopted.daemon) {
+        this.appendLogWithLevel(instance.id, 'INFO', `Replacing the managed server on remote port ${server.port}: ${otherVersion ? `it runs OpenChamber ${runningVersion}` : `it is bound to ${server.bindHost}`}`);
+        await this.stopRemoteServerBestEffort(parsed, controlPath, server.port, binPath);
+        if (!await this.remoteServerRunning(parsed, controlPath, server.port, password)) continue;
+        this.appendLogWithLevel(instance.id, 'WARN', `The managed server on remote port ${server.port} did not stop and keeps running`);
+      }
+      if (server.port === preferredPort) {
+        if (otherVersion) {
+          throw new Error(`Remote port ${server.port} runs OpenChamber ${runningVersion}. Update it to ${this.appVersion} or choose external mode.`);
+        }
         return adopted;
       }
       if (!adopted.daemon) {
-        if (server.port === preferredPort) return adopted;
         this.appendLogWithLevel(instance.id, 'INFO', `Not reusing the server on remote port ${server.port}: it runs in the foreground with another version or bind address and is left to its process manager`);
-        continue;
-      }
-      this.appendLogWithLevel(instance.id, 'INFO', `Replacing the managed server on remote port ${server.port}: ${otherVersion ? `it runs OpenChamber ${runningVersion}` : `it is bound to ${server.bindHost}`}`);
-      await this.stopRemoteServerBestEffort(parsed, controlPath, server.port, binPath);
-      if (await this.remoteServerRunning(parsed, controlPath, server.port, password)) {
-        this.appendLogWithLevel(instance.id, 'WARN', `The managed server on remote port ${server.port} did not stop and keeps running`);
-        if (server.port === preferredPort) return adopted;
       }
     }
     return null;
@@ -1242,7 +1241,7 @@ export class ElectronSshManager {
       await this.installOpenChamberManaged(parsed, controlPath, this.appVersion, instance.remoteOpenchamber.installMethod);
 
       const afterInstall = await this.remoteOpenChamberCandidates(parsed, controlPath);
-      binary = afterInstall.find((candidate) => candidate.version === this.appVersion) || afterInstall[0] || existing;
+      binary = afterInstall.find((candidate) => candidate.version === this.appVersion);
       if (!binary) {
         throw new Error('OpenChamber was installed on the remote host but no openchamber binary could be found');
       }
@@ -1258,8 +1257,8 @@ export class ElectronSshManager {
       remotePort = await this.startRemoteServerManaged(parsed, controlPath, instance, desiredPort, binary.binPath);
       startedByUs = true;
     }
-    if (!(await this.remoteServerRunning(parsed, controlPath, remotePort, this.configuredOpenChamberPassword(instance)))) {
-      throw new Error('Managed OpenChamber server failed to become reachable');
+    if (!(await this.remoteServerRunning(parsed, controlPath, remotePort, this.configuredOpenChamberPassword(instance), this.appVersion))) {
+      throw new Error(`Managed OpenChamber ${this.appVersion} failed to become reachable on port ${remotePort}`);
     }
     return { remotePort, startedByUs, ownsRemoteServer: startedByUs || adopted?.daemon === true, remoteBinPath: binary.binPath };
   }

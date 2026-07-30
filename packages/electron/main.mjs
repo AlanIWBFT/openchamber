@@ -608,7 +608,12 @@ const remoteHosts = createRemoteHostsPolicy({
   isConfiguredHostUrl: (url) => Boolean(findConfiguredHostForUrl(url)), openExternal: (url) => shell.openExternal(url),
   connectPrompt: (pairing) => connectDeepLinkPrompt(appMenuLocale, pairing),
 });
-const sshManager = remoteHosts.guardSshManager(new ElectronSshManager({ settingsFilePath: settingsFilePath(), appVersion: APP_VERSION, emit: (event, detail) => emitToAllWindows(event, detail), store: desktopMachines.sshStore, onForwardReady: () => askLocalMachines('POST', '/api/openchamber/nodes/link') }));
+const sshManager = remoteHosts.guardSshManager(new ElectronSshManager({ settingsFilePath: settingsFilePath(), appVersion: APP_VERSION,
+  chooseForkWebPackage: async () => {
+    const result = await dialog.showOpenDialog({ title: 'Select the OpenChamber fork Web package for the SSH host', properties: ['openFile'], filters: [{ name: 'Web package', extensions: ['tgz'] }] });
+    return result.canceled ? null : result.filePaths[0];
+  },
+  emit: (event, detail) => emitToAllWindows(event, detail), store: desktopMachines.sshStore, onForwardReady: () => askLocalMachines('POST', '/api/openchamber/nodes/link') }));
 const openSshForwardForHub = (hostId) => sshManager.readyForwardPort(hostId);
 
 let settingsMutationChain = Promise.resolve();
