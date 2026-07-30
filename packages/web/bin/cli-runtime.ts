@@ -273,7 +273,7 @@ async function main() {
 
   if (versionRequested) {
     if (isJsonMode(options)) {
-      printJson({ version: PACKAGE_VERSION });
+      printJson({ version: PACKAGE_VERSION, distribution: 'openchamber' });
     } else {
       console.log(PACKAGE_VERSION);
     }

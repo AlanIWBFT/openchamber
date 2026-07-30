@@ -1,5 +1,7 @@
 # Bundled OpenCode server
 
+The fork builds the shared Web and Electron entry from OPENCHAMBER_OPENCODE_SOURCE_DIR. Desktop records the source inputs and stages its native helpers alongside the Node service. The Windows watcher fixes live in OpenCode's filesystem implementation.
+
 ## Ownership
 
 This folder is the bundled OpenCode server that both `@openchamber/web` and the Electron desktop app ship: `opencode serve` assembled from OpenCode's npm packages (`@opencode/server` and the packages it imports), pinned by the exact `@opencode/server` version in `packages/web/package.json` and `packages/electron/package.json`.
@@ -61,7 +63,7 @@ The bundle splits into chunks, and an entry's statically imported chunks run bef
 
 ### Why some loaders are rewritten during bundling
 
-`ffi-rs`, FFF's binary finder, photon's wasm loader and Turndown look for files next to their own package at run time, which a bundle no longer has; `jsonc-parser`'s `main` is a UMD build that requires its parts at run time. The plugin in `prepare-opencode-server.mjs` makes the same rewrites as OpenCode's Node build (`packages/cli/vite.node.config.ts`) and takes `jsonc-parser`'s ESM entry, so each loader reads the staged file or bundled module instead.
+`ffi-rs`, FFF's binary finder and Turndown look for files next to their own package at run time, which a bundle no longer has; `jsonc-parser`'s `main` is a UMD build that requires its parts at run time. The plugin in `prepare-opencode-server.mjs` rewrites those loaders and takes `jsonc-parser`'s ESM entry. OpenCode's own dependency patch makes Photon read `__OPENCODE_PHOTON_WASM_PATH`; `assets.mjs` sets it to the staged WASM file before loading the server.
 
 ### Why the server closes a Windows folder watch itself
 

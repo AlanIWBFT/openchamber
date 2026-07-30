@@ -206,6 +206,8 @@ export const bundledOpenCodeNodeVersion = (resolveNodeBinary: () => string | nul
 export const canRunBundledOpenCodeServer = (
   resolveNodeBinary: () => string | null | undefined,
 ): boolean => {
+  const { platform, arch } = process;
+  if (!(platform === 'win32' && (arch === 'x64' || arch === 'arm64')) && !(platform === 'linux' && arch === 'x64' && !isLinuxMusl())) return false;
   if (!process.versions.bun) {
     return Boolean(process.versions.electron) || isSupportedBundledNodeVersion(process.versions.node);
   }

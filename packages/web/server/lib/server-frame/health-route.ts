@@ -80,3 +80,13 @@ export const registerHealthRoute = ({ app, getHealthSnapshot, resolveServerId, o
     return res.json({ ...liveness, ...publicHealthSchema.parse(snapshot) });
   });
 };
+
+export interface ServerInfo {
+  distribution: 'openchamber';
+  openchamberVersion: string;
+  runtime: string;
+  pid: number;
+  startedAt: string;
+  port?: number | null;
+  tunnelUrl?: string | null;
+}
