@@ -1,4 +1,5 @@
 // external: https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/vite.node.config.ts
+import { helperOutput, windowsServiceHelpers } from '../../../scripts/lib/fork-server-helpers.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -65,30 +66,11 @@ const claudeAgentSdkPlugin = (sdkEntry) => ({
   },
 });
 
-const headWatchPlugin = (rewritten) => ({
-  name: 'opencode-head-watch',
-  setup(build) {
-    build.onLoad({ filter: /[/\\]@opencode[/\\]core[/\\]dist[/\\]chunks[/\\][^/\\]+\.js$/ }, async (args) => {
-      const code = await Bun.file(args.path).text();
-      const names = 'const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names);';
-      const check = 'if (file && !names.has(file))';
-      if (!code.includes(names) || !code.includes(check)) return undefined;
-      rewritten.add(args.path);
-      return {
-        loader: 'js',
-        contents: code
-          .replace(names, `${names} const headUnchanged = globalThis.__openchamberHeadGuard?.(input);`)
-          .replace(check, 'if (file && (!names.has(file) || headUnchanged?.()))'),
-      };
-    });
-  },
-});
-
 const mcpPoolCwdPlugin = (rewritten) => ({
   name: 'opencode-mcp-pool-cwd',
   setup(build) {
-    build.onLoad({ filter: /[/\\]@opencode[/\\]core[/\\]dist[/\\]chunks[/\\][^/\\]+\.js$/ }, async (args) => {
-      let code = await Bun.file(args.path).text();
+    build.onLoad({ filter: /[/\\]core[/\\]src[/\\]mcp[/\\](index|pool)\.ts$/ }, async (args) => {
+      let code = new Bun.Transpiler({ loader: 'ts', target: 'node' }).transformSync(await Bun.file(args.path).text());
       const original = code;
       const sharedDirectory = 'spec.target.type === "local" && spec.target.config.cwd === undefined ? (globalThis.__openchamberMcpCwd?.(spec.directory) ?? spec.directory) : spec.directory';
       const poolAnchor = 'const open = (key, spec) => {';
@@ -128,7 +110,7 @@ const mcpPoolCwdPlugin = (rewritten) => ({
 const workerUrlPlugin = (rewritten) => ({
   name: 'opencode-worker-urls',
   setup(build) {
-    build.onLoad({ filter: /[/\\]@opencode[/\\]core[/\\]dist[/\\].+\.js$/ }, async (args) => {
+    build.onLoad({ filter: /[/\\]core[/\\]src[/\\](image[/\\]photon|plugin[/\\]provider[/\\]claude-agent[/\\]claude[/\\]io)\.ts$/ }, async (args) => {
       const code = await Bun.file(args.path).text();
       let next = code;
       if (next.includes('"./photon-worker.js"')) {
@@ -140,7 +122,7 @@ const workerUrlPlugin = (rewritten) => ({
         rewritten.add('claude-folder-worker');
       }
       if (next === code) return undefined;
-      return { loader: 'js', contents: next };
+      return { loader: 'ts', contents: next };
     });
   },
 });
@@ -177,12 +159,6 @@ ${code.slice(start)}`,
       if (contents === code) throw new Error('Failed to rewrite the FFF binary loader');
       return { loader: 'js', contents };
     });
-    build.onLoad({ filter: /[/\\]photon-node[/\\]photon_rs\.js$/ }, async (args) => {
-      const code = await Bun.file(args.path).text();
-      const original = "const path = require('path').join(__dirname, 'photon_rs_bg.wasm');";
-      if (!code.includes(original)) throw new Error('Failed to rewrite the photon wasm loader');
-      return { loader: 'js', contents: code.replace(original, 'const path = globalThis.__OPENCODE_PHOTON_WASM_PATH || process.env.OPENCODE_PHOTON_WASM_PATH || require(\'path\').join(__dirname, \'photon_rs_bg.wasm\');') };
-    });
     build.onLoad({ filter: /[/\\]turndown[/\\]lib[/\\]turndown\.es\.js$/ }, async (args) => {
       const code = await Bun.file(args.path).text();
       const contents = code.replace("    var domino = require('@mixmark-io/domino');", '');
@@ -199,11 +175,13 @@ export const bundleOpenCodeServer = async ({
   fallbackCacheRoots = [],
   entry = opencodeServerEntry,
 } = {}) => {
-  const serverDir = packageDir('@opencode/server', packageRoot);
+  const source = process.env.OPENCHAMBER_OPENCODE_SOURCE_DIR;
+  if (!source) throw new Error('Set OPENCHAMBER_OPENCODE_SOURCE_DIR to the OpenChamber fork of OpenCode before packaging.');
+  const serverDir = path.join(source, 'packages/server');
   const coreDir = packageDir('@opencode/core', serverDir);
   const pinnedVersion = readManifest(packageRoot).devDependencies?.['@opencode/server'];
   const serverVersion = readManifest(serverDir).version;
-  if (pinnedVersion && serverVersion !== pinnedVersion) {
+  if (!pinnedVersion || serverVersion !== pinnedVersion) {
     throw new Error(`Installed @opencode/server ${serverVersion} does not match the pinned ${pinnedVersion}; run bun install.`);
   }
 
@@ -216,36 +194,37 @@ export const bundleOpenCodeServer = async ({
   const claudeAgentSdkDir = await fetchPackage(claudeAgentSdk, cacheRoot, fallbackCacheRoots);
   const claudeAgentSdkEntry = path.join(claudeAgentSdkDir, readManifest(claudeAgentSdkDir).exports['.'].default);
 
-  const headWatches = new Set();
   const mcpPoolCwds = new Set();
   const workerUrls = new Set();
+  const forkSource = {
+    name: 'openchamber-local-opencode',
+    setup(build) {
+      build.onResolve({ filter: /^(?:@opencode\/|@effect\/|effect(?:\/|$))/ }, (args) =>
+        path.dirname(args.importer) === path.dirname(entry) ? { path: Bun.resolveSync(args.path, path.join(source, 'packages/cli')) } : undefined);
+    },
+  };
   const result = await Bun.build({
     entrypoints: [entry],
+    throw: false,
     outdir: outputDir,
     target: 'node',
     format: 'esm',
     splitting: true,
     minify: true,
     sourcemap: 'none',
+    metafile: true,
     naming: { entry: '[name].mjs', chunk: 'chunks/[name]-[hash].mjs', asset: 'chunks/[name]-[hash].[ext]' },
     conditions: ['node'],
     define: {
       __OPENCODE_SERVER_VERSION__: JSON.stringify(serverVersion),
       'process.env.WS_NO_BUFFER_UTIL': JSON.stringify('1'),
     },
-    plugins: [
-      claudeAgentSdkPlugin(claudeAgentSdkEntry),
-      headWatchPlugin(headWatches),
-      mcpPoolCwdPlugin(mcpPoolCwds),
-      workerUrlPlugin(workerUrls),
-      nativeLoaderPlugin,
-    ],
+    plugins: [forkSource, claudeAgentSdkPlugin(claudeAgentSdkEntry), mcpPoolCwdPlugin(mcpPoolCwds), workerUrlPlugin(workerUrls), nativeLoaderPlugin],
   });
   if (!result.success) {
     for (const message of result.logs) console.error(message);
     throw new Error('Bundling the OpenCode server failed');
   }
-  if (headWatches.size === 0) throw new Error('Failed to rewrite the HEAD watch');
   for (const part of ['defaults', 'shared-directory', 'pool-key']) {
     if (!mcpPoolCwds.has(part)) throw new Error(`Failed to rewrite MCP pooling ${part}`);
   }
@@ -254,8 +233,8 @@ export const bundleOpenCodeServer = async ({
   }
 
   const workerEntries = [
-    path.join(coreDir, 'dist', 'image', 'photon-worker.js'),
-    path.join(coreDir, 'dist', 'plugin', 'provider', 'claude-agent', 'claude', 'claude-folder-worker.js'),
+    path.join(coreDir, 'src', 'image', 'photon-worker.ts'),
+    path.join(coreDir, 'src', 'plugin', 'provider', 'claude-agent', 'claude', 'claude-folder-worker.ts'),
   ];
   for (const workerEntry of workerEntries) {
     if (!fs.existsSync(workerEntry)) throw new Error(`Missing OpenCode worker entrypoint: ${workerEntry}`);
@@ -266,6 +245,7 @@ export const bundleOpenCodeServer = async ({
     target: 'node',
     format: 'esm',
     splitting: false,
+    metafile: true,
     minify: true,
     sourcemap: 'none',
     naming: { entry: '[name].mjs' },
@@ -274,26 +254,34 @@ export const bundleOpenCodeServer = async ({
       __OPENCODE_SERVER_VERSION__: JSON.stringify(serverVersion),
       'process.env.WS_NO_BUFFER_UTIL': JSON.stringify('1'),
     },
-    plugins: [claudeAgentSdkPlugin(claudeAgentSdkEntry), workerUrlPlugin(new Set()), nativeLoaderPlugin],
+    plugins: [claudeAgentSdkPlugin(claudeAgentSdkEntry), nativeLoaderPlugin],
   });
   if (!workerResult.success) {
     for (const message of workerResult.logs) console.error(message);
     throw new Error('Bundling the OpenCode worker threads failed');
   }
 
+  const inputs = [...Object.keys(result.metafile.inputs), ...Object.keys(workerResult.metafile.inputs)];
+  for (const name of ['packages/server/src/process.ts', 'packages/protocol/src/distribution.ts']) {
+    if (!inputs.some(input => path.resolve(input) === path.resolve(source, name))) throw new Error(`Bundle does not include local ${name}`);
+  }
+
   const photonDir = packageDir('@silvia-odwyer/photon-node', coreDir);
   copy(path.join(photonDir, 'photon_rs_bg.wasm'), path.join(assetsDir, 'photon_rs_bg.wasm'));
 
-  return { serverDir, coreDir, serverVersion, outputDir, assetsDir, photonWasm: 'photon_rs_bg.wasm' };
+  return { source, inputs, coreDir, serverDir, serverVersion, outputDir, assetsDir, photonFile: path.join(photonDir, 'photon_rs_bg.wasm'), photonWasm: 'photon_rs_bg.wasm' };
 };
 
-const assertWebNativeDependenciesMatch = (coreDir) => {
+const assertWebNativeDependenciesMatch = (coreDir, source) => {
   const webManifest = readManifest(webRoot);
   const coreManifest = readManifest(coreDir);
+  const catalog = readManifest(source).workspaces.catalog;
   for (const name of WEB_NATIVE_DEPENDENCIES) {
-    const expected = coreManifest.dependencies?.[name];
+    const declared = coreManifest.dependencies?.[name];
+    if (!declared) throw new Error(`@opencode/core no longer lists ${name} in dependencies`);
+    const expected = declared === 'catalog:' ? catalog?.[name] : declared;
+    if (!expected) throw new Error(`OpenCode's default catalog does not pin ${name}`);
     const actual = webManifest.dependencies?.[name];
-    if (!expected) throw new Error(`@opencode/core no longer lists ${name} in dependencies`);
     if (actual !== expected) {
       throw new Error(`packages/web/package.json must pin ${name} to ${expected} (matches @opencode/core), got ${actual ?? '(missing)'}`);
     }
@@ -305,17 +293,25 @@ const prepareWebOpenCodeServer = async () => {
     console.log('[web] skipping bundled OpenCode server (OPENCHAMBER_SKIP_BUNDLED_OPENCODE_SERVER=1)');
     return;
   }
+  const { distribution } = await import('@opencode/protocol/distribution');
+  if (distribution !== 'openchamber') throw new Error('Link the fork SDK before packaging Web.');
   const electronCacheRoot = path.resolve(webRoot, '..', 'electron', '.cache', 'opencode-server');
-  const { coreDir, serverVersion, assetsDir, photonWasm } = await bundleOpenCodeServer({
+  const { source, coreDir, serverVersion, assetsDir, photonWasm } = await bundleOpenCodeServer({
     packageRoot: webRoot,
     outputDir: defaultOutputDir,
     cacheRoot: defaultCacheRoot,
     fallbackCacheRoots: [electronCacheRoot],
   });
-  assertWebNativeDependenciesMatch(coreDir);
+  assertWebNativeDependenciesMatch(coreDir, source);
+  const helpers = Object.fromEntries(windowsServiceHelpers.map(helper => {
+    const file = helperOutput(source, helper);
+    if (!fs.existsSync(file)) throw new Error(`Missing fork helper for Windows: ${file}. Prepare the Windows service helpers before packing Web.`);
+    copy(file, path.join(assetsDir, path.basename(file)));
+    return [helper.key, path.basename(file)];
+  }));
   fs.writeFileSync(
     path.join(assetsDir, 'manifest.json'),
-    `${JSON.stringify({ version: serverVersion, mode: 'node_modules', photonWasm }, null, 2)}\n`,
+    `${JSON.stringify({ distribution: 'openchamber', version: serverVersion, mode: 'node_modules', photonWasm, ...helpers }, null, 2)}\n`,
   );
   console.log(`[web] prepared OpenCode server ${serverVersion}: ${path.relative(webRoot, defaultOutputDir)}`);
 };

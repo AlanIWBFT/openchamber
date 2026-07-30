@@ -1468,6 +1468,7 @@ describe('client auth routes', () => {
 
     const response = await request(app).get('/api/system/info');
     expect(response.status).toBe(200);
+    expect(response.body.distribution).toBe('openchamber');
     // The CLI identifies its own server by pid before it has any credential.
     expect(response.body.pid).toBe(process.pid);
     expect(response.body).not.toHaveProperty('port');

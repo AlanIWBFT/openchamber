@@ -13,6 +13,17 @@ import { ElectronSshManager } from './ssh-manager.mjs';
 const servers = [];
 const tempDirs = [];
 
+const makeForkArchive = (home) => {
+  const root = path.join(home, 'package');
+  const assets = path.join(root, 'build', 'opencode-server', 'assets');
+  fs.mkdirSync(assets, { recursive: true });
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: '@openchamber/web', version: '1.2.3' }));
+  fs.writeFileSync(path.join(assets, 'manifest.json'), JSON.stringify({ distribution: 'openchamber' }));
+  const archive = path.join(home, 'local web.tgz');
+  execFileSync('tar', ['-czf', archive, '-C', home, 'package']);
+  return archive;
+};
+
 const createChild = () => {
   const child = new EventEmitter();
   child.stdin = new PassThrough();
@@ -81,9 +92,9 @@ describe('ElectronSshManager', () => {
         fs.writeFileSync(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
       };
       executable(path.join(bin, 'bun'), 'printf "%s\\n" "$@" > "$HOME/install-args"');
-      executable(path.join(bin, 'opencode'), 'printf "1.2.3\\n"');
+      executable(path.join(bin, 'opencode'), `echo '{"distribution":"openchamber","version":"2.4.2"}'`);
       executable(path.join(bin, 'openchamber'), `
-if [ "$1" = "--version" ]; then printf '1.2.3\\n'; exit 0; fi
+if [ "$1" = "--version" ]; then echo '{"distribution":"openchamber","version":"1.2.3"}'; exit 0; fi
 printf '%s' "$PATH" > "$HOME/launch-path"
 printf '%s' "$OPENCODE_BINARY" > "$HOME/launch-opencode"
 printf '4321\\n'`);
@@ -98,13 +109,14 @@ printf '4321\\n'`);
         appVersion: '1.2.3',
         emit: () => undefined,
       });
-      manager.runRemoteCommand = async (_parsed, _controlPath, script) =>
-        execFileSync('/bin/sh', ['-c', script], { env, encoding: 'utf8', timeout: 5000 });
+      manager.chooseForkWebPackage = async () => makeForkArchive(home);
+      manager.runRemoteCommand = async (_parsed, _controlPath, script, _timeout, fd) =>
+        execFileSync('/bin/sh', ['-c', script], { env, input: fd === undefined ? undefined : fs.readFileSync(fd), encoding: 'utf8', timeout: 5000 });
       manager.remoteServerRunning = async () => true;
       const parsed = { destination: 'user@example.test', args: [] };
 
       await manager.installOpenChamberManaged(parsed, '/unused.sock', '1.2.3', 'auto');
-      expect(fs.readFileSync(path.join(home, 'install-args'), 'utf8')).toBe('add\n-g\n@openchamber/web@1.2.3\n');
+      expect(fs.readFileSync(path.join(home, 'install-args'), 'utf8')).toMatch(/^add\n-g\n.*\/web\.tgz\n$/);
       const result = await manager.ensureRemoteServer({
         id: 'ssh-paths', auth: {}, remoteOpenchamber: { mode: 'managed', installMethod: 'auto' },
       }, parsed, '/unused.sock');
@@ -565,7 +577,8 @@ printf '4321\\n'`);
     // Numeric order, not text order: v9 sorts after v24 as text.
     for (const version of ['v9.11.2', 'v24.18.0']) {
       const bin = path.join(home, '.nvm', 'versions', 'node', version, 'bin');
-      executable(path.join(bin, 'node'), 'exit 0');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.symlinkSync(execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim(), path.join(bin, 'node'));
       executable(path.join(bin, 'npm'), `printf '%s' "$PATH" > "$HOME/npm-path"; printf '${version}' > "$HOME/npm-version"`);
     }
     const env = { HOME: home, PATH: '/usr/bin:/bin' };
@@ -574,8 +587,9 @@ printf '4321\\n'`);
       appVersion: '1.2.3',
       emit: () => undefined,
     });
-    manager.runRemoteCommand = async (_parsed, _controlPath, script) =>
-      execFileSync('/bin/sh', ['-c', script], { env, encoding: 'utf8', timeout: 5000 });
+    manager.chooseForkWebPackage = async () => makeForkArchive(home);
+    manager.runRemoteCommand = async (_parsed, _controlPath, script, _timeout, fd) =>
+      execFileSync('/bin/sh', ['-c', script], { env, input: fd === undefined ? undefined : fs.readFileSync(fd), encoding: 'utf8', timeout: 5000 });
 
     try {
       await manager.installOpenChamberManaged({ destination: 'user@example.test', args: [] }, '/unused.sock', '1.2.3', 'auto');
@@ -597,9 +611,9 @@ printf '4321\\n'`);
     // opencode only under nvm's node, and no nvm entry on PATH: exactly what a
     // non-interactive SSH login shell sees after `npm install -g` with nvm.
     const nvmBin = path.join(home, '.nvm', 'versions', 'node', 'v24.18.0', 'bin');
-    executable(path.join(nvmBin, 'opencode'), 'exit 0');
+    executable(path.join(nvmBin, 'opencode'), `echo '{"distribution":"openchamber","version":"2.4.2"}'`);
     executable(path.join(home, '.openchamber', 'npm-global', 'bin', 'openchamber'), `
-if [ "$1" = "--version" ]; then printf '1.2.3\\n'; exit 0; fi
+if [ "$1" = "--version" ]; then echo '{"distribution":"openchamber","version":"1.2.3"}'; exit 0; fi
 printf '%s' "$OPENCODE_BINARY" > "$HOME/launch-opencode"
 printf '4321\\n'`);
     const env = { HOME: home, PATH: '/usr/bin:/bin' };
@@ -630,6 +644,9 @@ printf '4321\\n'`);
       emit: () => undefined,
     });
     manager.resolveRemoteTool = async (_parsed, _controlPath, name) => (name === 'npm' ? '/usr/bin/npm' : null);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openchamber-ssh-npm-prefix-'));
+    tempDirs.push(dir);
+    manager.chooseForkWebPackage = async () => makeForkArchive(dir);
     manager.runRemoteCommand = async (_parsed, _controlPath, script) => {
       commands.push(script);
       return '';
@@ -749,7 +766,7 @@ printf '4321\\n'`);
     fs.mkdirSync(path.dirname(binPath), { recursive: true });
     fs.mkdirSync(path.join(serverDir, 'assets'), { recursive: true });
     fs.writeFileSync(binPath, '');
-    fs.writeFileSync(path.join(serverDir, 'serve.mjs'), '');
+    fs.writeFileSync(path.join(serverDir, 'serve.mjs'), 'console.log(JSON.stringify({distribution:"openchamber",version:"2.4.2"}));');
     fs.writeFileSync(path.join(serverDir, 'assets', 'manifest.json'), '{}');
     const reportVersion = path.join(home, 'report-version.cjs');
     fs.writeFileSync(reportVersion, `Object.defineProperty(process.versions, "node", { value: process.env.REMOTE_NODE_VERSION });
@@ -783,7 +800,8 @@ process.report.getReport = () => ({ header: { glibcVersionRuntime: '2.39' } });`
     const launched = path.join(home, 'launch-opencode');
     const binPath = path.join(home, 'web', 'build', 'bin', 'openchamber');
     const serverDir = path.join(home, 'web', 'build', 'opencode-server');
-    executable(override, 'exit 0');
+    const forkInfo = `printf '%s' '{"distribution":"openchamber","version":"2.4.2"}'`;
+    executable(override, forkInfo);
     executable(binPath, `printf '%s' "$OPENCODE_BINARY" > "$HOME/launch-opencode"; printf '4321\\n'`);
     fs.mkdirSync(path.join(serverDir, 'assets'), { recursive: true });
     fs.writeFileSync(path.join(serverDir, 'serve.mjs'), '');
@@ -813,6 +831,8 @@ process.report.getReport = () => ({ header: { glibcVersionRuntime: '2.39' } });`
     expect(fs.existsSync(launched)).toBe(false);
 
     executable(installed, 'exit 0');
+    await expect(start({})).rejects.toThrow(/fork opencode CLI/);
+    executable(installed, forkInfo);
     expect(await start({ OPENCODE_BINARY: override })).toBe(override);
     // A directory passes a bare `-x`, and `serve` would reject it.
     expect(await start({ OPENCODE_BINARY: path.dirname(override) })).toBe(installed);
@@ -825,17 +845,27 @@ process.report.getReport = () => ({ header: { glibcVersionRuntime: '2.39' } });`
       appVersion: '1.2.3',
       emit: () => undefined,
     });
-    // A login shell over SSH does not put ~/.bun/bin on PATH.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openchamber-ssh-upload-'));
+    tempDirs.push(dir);
+    const file = path.join(dir, 'web package.tgz');
+    fs.writeFileSync(file, 'local archive');
+    manager.chooseForkWebPackage = async () => file;
     manager.resolveRemoteTool = async (_parsed, _controlPath, name) =>
       (name === 'bun' ? '/home/pi/.bun/bin/bun' : '/usr/bin/npm');
-    manager.runRemoteCommand = async (_parsed, _controlPath, script) => {
+    manager.runRemoteCommand = async (_parsed, _controlPath, script, _timeout, fd) => {
+      expect(fs.readFileSync(fd, 'utf8')).toBe('local archive');
       commands.push(script);
       return '';
     };
 
     await manager.installOpenChamberManaged({ destination: 'user@example.test', args: [] }, '/tmp/control.sock', '1.2.3', 'auto');
 
-    expect(commands).toEqual(["'/home/pi/.bun/bin/bun' add -g @openchamber/web@1.2.3"]);
+    expect(commands).toHaveLength(1);
+    const [script] = commands;
+    expect(script).toContain('cat > "$tmp/web.tgz"');
+    expect(script).toContain('package/build/opencode-server/assets/manifest.json');
+    expect(script.indexOf("'/home/pi/.bun/bin/bun' add -g")).toBeLessThan(script.indexOf("'/usr/bin/npm' install -g"));
+    expect(script).not.toContain('@openchamber/web@');
   });
   test('stops a remote server it started through the CLI, not the authenticated HTTP route', async () => {
     const scripts = [];
@@ -917,7 +947,7 @@ process.report.getReport = () => ({ header: { glibcVersionRuntime: '2.39' } });`
           let authStatus = 0;
           if (offered) authStatus = !server.password ? 400 : offered[1] === server.password ? 200 : 401;
           if (offered && server.rateLimited) authStatus = 429;
-          return `INFO_STATUS=200\nAUTH_STATUS=${authStatus}\nHEALTH_STATUS=200\n${JSON.stringify({ openchamberVersion: server.version, runtime: 'web' })}`;
+          return `INFO_STATUS=200\nAUTH_STATUS=${authStatus}\nHEALTH_STATUS=200\n${JSON.stringify({ distribution: server.distribution ?? 'openchamber', openchamberVersion: server.version, runtime: 'web' })}`;
         }
         if (script.endsWith(' status --json')) {
           if (host.statusFails) throw new Error('status unavailable');
@@ -1101,6 +1131,15 @@ process.report.getReport = () => ({ header: { glibcVersionRuntime: '2.39' } });`
       await manager.disconnectInternal(instance.id, false);
 
       expect(host.stopped).toEqual([30001]);
+    });
+
+    test('never adopts or stops an unmarked Web service, and rejects it in external mode', async () => {
+      const { host, manager } = createRemoteHost([{ port: 30777, version: '1.2.3', distribution: 'upstream' }]);
+      await expect(manager.ensureRemoteServer(managed({ mode: 'external', preferredPort: 30777 }), parsed, '/unused.sock')).rejects.toThrow(/identify as the OpenChamber fork/);
+      const fresh = await manager.ensureRemoteServer(managed(), parsed, '/unused.sock');
+      expect(fresh.startedByUs).toBe(true);
+      expect(fresh.remotePort).not.toBe(30777);
+      expect(host.stopped).toEqual([]);
     });
 
     test('falls back to the stale server on a pinned port when it cannot be stopped', async () => {

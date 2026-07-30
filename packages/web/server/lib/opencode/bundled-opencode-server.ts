@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isRecord } from '../shared/object-guards.js';
+import { isRecord, isString } from '../shared/object-guards.js';
 
 const ENTRY = 'serve.mjs';
 const MANIFEST = path.join('assets', 'manifest.json');
@@ -39,17 +39,6 @@ const isFile = (candidate: string): boolean => {
   }
 };
 
-const isLinuxMusl = (): boolean => {
-  if (process.platform !== 'linux') return false;
-  try {
-    const report: unknown = process.report?.getReport?.();
-    if (!isRecord(report) || !isRecord(report.header)) return false;
-    return !report.header.glibcVersionRuntime;
-  } catch {
-    return false;
-  }
-};
-
 export const isSupportedBundledNodeVersion = (version: string | undefined | null): boolean => {
   if (!version) return false;
   const match = version.trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)/);
@@ -59,9 +48,16 @@ export const isSupportedBundledNodeVersion = (version: string | undefined | null
   return major >= MIN_BUNDLED_NODE_MAJOR_AFTER_22 || (major === MIN_BUNDLED_NODE_MAJOR && minor >= MIN_BUNDLED_NODE_MINOR_FOR_22);
 };
 
+const hasGlibc = (): boolean => {
+  const report: unknown = process.report?.getReport();
+  return isRecord(report) && isRecord(report.header) && isString(report.header.glibcVersionRuntime);
+};
+
 export const canRunBundledOpenCodeServer = (
   resolveNodeBinary: () => string | null | undefined,
 ): boolean => {
+  const { platform, arch } = process;
+  if (!(platform === 'win32' && (arch === 'x64' || arch === 'arm64')) && !(platform === 'linux' && arch === 'x64' && hasGlibc())) return false;
   if (!process.versions.bun) {
     return Boolean(process.versions.electron) || isSupportedBundledNodeVersion(process.versions.node);
   }
@@ -88,7 +84,7 @@ export const canRunBundledOpenCodeServer = (
 export const resolvePackageBundledOpenCodeServerDir = (
   moduleUrl: string = import.meta.url,
 ): string | null => {
-  if (isLinuxMusl()) return null;
+  if (process.platform === 'linux' && !hasGlibc()) return null;
   const moduleDir = path.dirname(fileURLToPath(moduleUrl));
   const buildRoot = path.resolve(moduleDir, '..', '..', '..');
   if (path.basename(buildRoot) !== 'build') return null;

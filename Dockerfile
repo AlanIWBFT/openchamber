@@ -1,28 +1,4 @@
 # syntax=docker/dockerfile:1
-FROM oven/bun:1.4.5 AS base
-WORKDIR /app
-
-FROM base AS deps
-WORKDIR /app
-COPY package.json bun.lock ./
-COPY bun-patches ./bun-patches
-COPY packages/ui/package.json ./packages/ui/
-COPY packages/web/package.json ./packages/web/
-COPY packages/electron/package.json ./packages/electron/
-COPY packages/vscode/package.json ./packages/vscode/
-COPY packages/mobile/package.json ./packages/mobile/
-COPY packages/sdk/package.json ./packages/sdk/
-RUN bun install --frozen-lockfile --ignore-scripts
-
-FROM deps AS builder
-WORKDIR /app
-COPY . .
-# The server imports @openchamber/sdk at runtime, and deps installed with
-# --ignore-scripts, so the root postinstall never built it. Build it here
-# so the runtime stage can copy the output.
-RUN bun run --cwd packages/sdk build
-RUN bun run build:web
-
 FROM node:24-slim AS node-runtime
 
 FROM oven/bun:1.4.5 AS runtime
@@ -69,14 +45,13 @@ ENV LANG=C.UTF-8
 
 COPY scripts/docker-entrypoint.sh /home/openchamber/openchamber-entrypoint.sh
 
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages/web/node_modules ./packages/web/node_modules
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/packages/web/package.json ./packages/web/package.json
-COPY --from=builder /app/packages/sdk/package.json ./packages/sdk/package.json
-COPY --from=builder /app/packages/sdk/dist ./packages/sdk/dist
-COPY --from=builder /app/packages/web/build ./packages/web/build
-COPY --from=builder /app/packages/web/dist ./packages/web/dist
+# Build from a prepared fork Web tarball supplied in the build context.
+ARG WEB_PACKAGE
+COPY --chown=openchamber:openchamber ${WEB_PACKAGE} /home/openchamber/web.tgz
+COPY package.json /home/openchamber/source-package.json
+RUN test "$(uname -m)" = x86_64 \
+  && npm install --global --no-audit --no-fund ./web.tgz \
+  && node --input-type=module -e 'import fs from "node:fs"; import {execFileSync} from "node:child_process"; const web=JSON.parse(execFileSync("openchamber",["--version","--json"],{encoding:"utf8"})); const source=JSON.parse(fs.readFileSync("source-package.json")); if(web.distribution!=="openchamber" || web.version!==source.version) throw Error("Wrong fork Web package"); const backend=JSON.parse(execFileSync(process.execPath,[`${process.env.NPM_CONFIG_PREFIX}/lib/node_modules/@openchamber/web/build/opencode-server/serve.mjs`,"--openchamber-info"],{encoding:"utf8"})); if(backend.distribution!=="openchamber" || backend.version!==source.dependencies["@opencode/client"]) throw Error("Wrong bundled OpenCode service");'
 
 EXPOSE 3000
 
