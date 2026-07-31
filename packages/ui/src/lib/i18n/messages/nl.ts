@@ -4107,4 +4107,14 @@ export const dict = {
   'helpDialog.item.searchPromptHistory': "Promptgeschiedenis doorzoeken (chatinvoer)",
 
   'chat.toolPart.readDirectory': 'Map lezen',
+  'chat.providerError.rateLimited': 'Dit model heeft te veel verzoeken ontvangen.',
+  'chat.providerError.retryScheduled': 'OpenCode heeft een automatische nieuwe poging gepland.',
+  'chat.providerError.usageLimited': 'U hebt de gebruikslimiet van dit model bereikt. Kies een ander model om verder te gaan.',
+  'chat.providerError.planNotIncluded': 'Dit model valt niet onder uw huidige abonnement. Kies een ander model of upgrade uw abonnement.',
+  'chat.providerError.quotaExceeded': 'Quotum overschreden. Controleer uw abonnement en factureringsgegevens.',
+  'chat.providerError.policyBlocked': 'Dit verzoek is geblokkeerd door een veiligheidsbeleid. Pas het verzoek aan en probeer het opnieuw.',
+  'chat.providerError.authentication': 'Verificatie mislukt. Meld u opnieuw aan of controleer uw inloggegevens voor de provider.',
+  'chat.providerError.invalidInput': 'Dit verzoek kon niet worden verwerkt. Pas het aan en probeer het opnieuw.',
+  'chat.providerError.network': 'Het verzoek aan de provider is geblokkeerd door het netwerk of de regio. Controleer uw verbinding en toegang tot de provider.',
+  'chat.providerError.server': 'De provider is tijdelijk niet beschikbaar.',
 } as const;

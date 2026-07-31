@@ -4108,4 +4108,14 @@ export const dict: Record<I18nKey, string> = {
   'chat.promptHistorySearch.hint': "↑ ↓ для перегляду · Enter для завантаження · Esc для закриття",
   'helpDialog.item.searchPromptHistory': "Пошук в історії запитів (поле чату)",
 
+  "chat.providerError.rateLimited": "Для цієї моделі діє обмеження швидкості.",
+  "chat.providerError.retryScheduled": "OpenCode запланував автоматичну повторну спробу.",
+  "chat.providerError.usageLimited": "Ви досягли ліміту використання цієї моделі. Виберіть іншу модель, щоб продовжити.",
+  "chat.providerError.planNotIncluded": "Ваш поточний план не включає цю модель. Виберіть іншу модель або оновіть свій план.",
+  "chat.providerError.quotaExceeded": "Квоту вичерпано. Перевірте свій план і платежі.",
+  "chat.providerError.policyBlocked": "Цей запит заблоковано політикою безпеки. Змініть його та повторіть спробу.",
+  "chat.providerError.authentication": "Автентифікація не вдалася. Увійдіть знову або перевірте облікові дані постачальника.",
+  "chat.providerError.invalidInput": "Не вдалося обробити цей запит. Скоригуйте його та повторіть спробу.",
+  "chat.providerError.network": "Запит до постачальника заблоковано мережею або регіоном. Перевірте підключення та доступ до постачальника.",
+  "chat.providerError.server": "Постачальник тимчасово недоступний.",
 };

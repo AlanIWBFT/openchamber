@@ -1,4 +1,5 @@
-import type { Message } from '@/lib/opencode/model';
+import type { Message, StructuredError } from '@/lib/opencode/model';
+import { usesOfficialLimitNotice } from '@/lib/messages/providerErrorPresentation';
 
 import type { RetryOverlay } from '../../timeline/types';
 import type { ChatMessageEntry } from './types';
@@ -55,12 +56,13 @@ export const applyRetryOverlay = (
     }
 
     const existingInfo = existing?.info as { error?: unknown } | undefined;
-    if (!notice || existingInfo?.error) {
+    const nativeRetry = existing?.info.role === 'assistant' ? existing.info.retry : undefined;
+    if (!notice || existingInfo?.error || (nativeRetry && !usesOfficialLimitNotice(nativeRetry.error.type))) {
         return messages;
     }
 
     const { message, confirmedAt, fallbackTimestamp } = notice;
-    const retryError = { name: 'SessionRetry', message, data: { message } };
+    const retryError: StructuredError = { type: 'SessionRetry', message };
     const next = messages.slice();
     if (existing) {
         next[targetAssistantIndex] = {
@@ -76,6 +78,9 @@ export const applyRetryOverlay = (
             id: `synthetic_retry_notice_${sessionId}`,
             sessionID: sessionId,
             role: 'assistant',
+            agent: '',
+            providerID: '',
+            modelID: '',
             time: { created: eventTime, completed: eventTime },
             finish: 'stop',
             error: retryError,

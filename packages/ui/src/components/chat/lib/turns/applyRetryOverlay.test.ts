@@ -165,9 +165,8 @@ describe('applyRetryOverlay', () => {
         const waiting = applyRetryOverlay([userMessage('msg_waiting')], busyRetry);
         const synthetic = applyRetryOverlay([userMessage('msg_synthetic')], activeRetry);
 
-        expect(assistantErrorNotice(displayed[1].info)).toEqual({
-            text: 'Opencode failed to send a message. Retry attempt info: Retrying in 2s (attempt 2)',
-        });
+        expect(displayed[1]).toBe(currentAssistant);
+        expect(assistantErrorNotice(displayed[1].info)).toBeNull();
         expect(assistantErrorNotice(busy[1].info)).toBeNull();
         expect(waiting).toHaveLength(1);
         expect(assistantErrorNotice(synthetic[1].info)).toEqual({

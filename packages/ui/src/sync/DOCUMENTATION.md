@@ -1501,6 +1501,8 @@ A turn that ends in the selected session counts as seen only while the user can 
 
 Retry actions and classified retry errors survive host and message projection. A completed snapshot also preserves newer SSE or optimistic transitions that landed while it was in flight. Real reconnect and transport-switch recovery always refreshes the full directory snapshot; existing candidates only scope follow-up message materialization. Once status is ready, incomplete historical messages no longer protect an idle session from cache eviction.
 
+Provider-error presentation reads the assistant's native `retry.error` while a retry is scheduled, or its settled `error` otherwise. Retry policy classification alone does not mean the runner will try again: its budget can be exhausted. Only pending retries receive information styling and retry wording; settled provider failures retain their category and model-switch action without promising another attempt. The status-only retry overlay cannot replace a native retry or terminal error.
+
 ## Session message loading
 
 The event pipeline's reconnect callback carries `replayReset`. A global WS
