@@ -15,24 +15,23 @@ test('waits for backend-owned children before allowing Electron to exit', async 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(stopped, false);
   assert.equal(options.exitProcess, false);
-  assert.ok(options.deadline >= startedAt + 35_000);
-  assert.ok(options.deadline <= Date.now() + 35_000);
+  assert.ok(options.deadline >= startedAt + 25_000);
+  assert.ok(options.deadline <= Date.now() + 25_000);
   release();
   await stopping;
   assert.equal(stopped, true);
 });
 
 for (const failure of ['error', 'deadline']) {
-  test(`uses the current managed process for fallback on ${failure}`, async () => {
+  test(`reports ${failure} without a second process termination owner`, async () => {
     const warnings = [];
     const kills = [];
-    const info = { managed: true, pid: 123, port: 45678 };
     await stopEmbeddedServer({
       stop: () => failure === 'error' ? Promise.reject(new Error('fixture')) : new Promise(() => {}),
-      getOpenCodeProcessInfo: () => info,
+      getOpenCodeProcessInfo: () => { assert.fail('Electron must not collect a PID for a second killer'); },
     }, { timeoutMs: 10, launchFallback: (value) => kills.push(value), warn: (error) => warnings.push(error) });
     assert.equal(warnings.length, 1);
-    assert.deepEqual(kills, [info]);
+    assert.deepEqual(kills, []);
   });
 }
 
@@ -52,7 +51,7 @@ test('the default deadline leaves room for terminal grace and subsequent cleanup
     launchFallback() { assert.fail('a 20-second terminal shutdown is within the desktop deadline'); },
     warn() { assert.fail('normal shutdown must succeed'); },
   }).then(() => { stopped = true; });
-  t.mock.timers.tick(25_000);
+  t.mock.timers.tick(20_000);
   await Promise.resolve();
   assert.equal(stopped, false);
   release();

@@ -143,16 +143,17 @@ reachability from login time says little about later.
 `bun run profile:startup` measures a packaged build's launch in an isolated
 profile; see `scripts/perf/DOCUMENTATION.md`.
 
-Quit, relaunch, and update installation await the in-process server's `stop()`
-before exiting Electron. This lets the backend release its terminals, managed
-OpenCode process, and guest services. `server-shutdown.mjs` bounds the server
-wait to 35 seconds, allowing the terminal runtime's 20-second grace plus the
-remaining backend cleanup. It uses the detached OpenCode killer only if normal
-shutdown fails or times out. An external OpenCode server remains externally
-owned. Closing to the tray does not stop the backend.
+Confirmed quit and relaunch hide the application windows immediately, then clean
+up background services without loading another page or waiting for a renderer.
+When a desktop quit, relaunch, or update stops the local OpenChamber server,
+Electron gives it a 25-second deadline, including when the service runs in a
+separate process. The server stops its terminals, guest services and managed
+OpenCode within that budget. Electron does not terminate OpenCode independently.
+A quit that keeps the service running detaches from it. Closing to the tray
+does not stop the server.
 
 Update installation bounds the full background-service shutdown, including SSH,
-to 40 seconds. This outer deadline leaves the backend's 35-second wait intact;
+to 40 seconds. This outer deadline leaves the server's 25-second wait intact;
 its timer is cleared when shutdown finishes.
 
 See [process ownership and the #3589 investigation](./process-lifecycle.md)
@@ -339,7 +340,13 @@ Exiting Electron stops the development launcher and its Vite process. Closing to
 
 Unpackaged desktop and its HMR server default to `~/.config/openchamber-dev` for OpenChamber data. An explicit `OPENCHAMBER_DATA_DIR` takes precedence. OpenCode's own data is unchanged. The existing custom-data-directory migration copies projects, themes and speech models when they are absent from the new directory; it does not copy `settings.json`.
 
-The HMR launcher starts the Electron splash while it resolves the login-shell environment and starts the dev server. It passes the resolved data directory through a temporary start file after the API is healthy. Electron waits for that file before loading main, so its settings and the HMR server use the same directory without racing an in-process fallback server.
+The development launcher releases Electron's splash after preparing its data directory. Electron then starts the API; Vite runs separately.
+
+On Windows, stopping the local OpenChamber service closes the `serve --stdio`
+input pipe of the OpenCode process it owns. Other platforms use signals. An
+external OpenCode server remains running. During a confirmed quit the desktop
+hides its windows and rejects new IPC work; a stopping service rejects new HTTP
+work and reserves time for exit confirmation.
 
 The Electron workspace package trusts Electron's install script so `bun install` downloads the platform runtime in fresh checkouts and worktrees.
 
@@ -537,7 +544,7 @@ Managed local Desktop startup prefers OpenCode binaries in this order:
 5. Known npm/Bun/Homebrew/Scoop/Chocolatey and other standard install locations.
 6. Platform discovery through `where opencode` on Windows or a login shell on macOS/Linux.
 
-Use an explicit override when testing a different OpenCode CLI build or when a user needs to point Desktop at a custom binary. The configured path must point to the standalone CLI, not the OpenCode Desktop app executable.
+Use an explicit override when testing a different fork CLI build. The configured path must point to the compatible CLI, not the OpenCode Desktop app executable. On Windows, managed launches require `serve --stdio`.
 
 ## Bundled ripgrep
 

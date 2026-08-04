@@ -29,7 +29,7 @@ export const isServerServiceEnabled = ({ env = process.env, packaged, platform =
   return Boolean(packaged) && !(platform === 'linux' && env.APPIMAGE);
 };
 
-export const stopRunningService = ({ userDataDir, log }) => createServiceConnection({
+export const stopRunningService = ({ userDataDir, log, deadline }) => createServiceConnection({
   userDataDir,
   buildId: '',
   launchKey: '',
@@ -39,7 +39,7 @@ export const stopRunningService = ({ userDataDir, log }) => createServiceConnect
   handlers: {},
   onNotification: () => {},
   log,
-}).stopIfRunning();
+}).stopIfRunning({ deadline });
 
 export const serviceAnswers = (userDataDir) => endpointAnswers(controlEndpoint(userDataDir), { timeoutMs: 300 });
 
@@ -162,6 +162,7 @@ export const createDesktopServerService = ({
   let current = null;
   let port = null;
   let ending = null;
+  let stopOptions;
   let connecting = null;
   let recovery = null;
   let gate = null;
@@ -174,7 +175,7 @@ export const createDesktopServerService = ({
     runtimeConfig: getRuntimeConfig(),
   });
 
-  const finishEnding = (connection) => (ending === 'stop' ? connection.stop() : Promise.resolve(connection.detach()));
+  const finishEnding = (connection) => (ending === 'stop' ? connection.stop(stopOptions) : Promise.resolve(connection.detach()));
 
   const connect = () => {
     const connection = createServiceConnection({
@@ -267,8 +268,9 @@ export const createDesktopServerService = ({
     return recovery ? recovery : Boolean(current);
   };
 
-  const end = async (mode) => {
+  const end = async (mode, options) => {
     ending = mode;
+    stopOptions = options;
     gate?.close();
     await Promise.allSettled([connecting, recovery]);
     const connection = current;
@@ -298,7 +300,7 @@ export const createDesktopServerService = ({
       return waitForRecovery();
     },
     detach: () => end('detach'),
-    stop: () => end('stop'),
+    stop: (options) => end('stop', options),
   };
 
   app.on('browser-window-focus', () => void pushHostState());

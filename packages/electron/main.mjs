@@ -29,8 +29,7 @@ import { createSessionLinkGate } from './session-link-gate.mjs';
 import { applyDevDockIdentity, applyDockBadge } from './dev-dock-identity.mjs';
 import { attachDevWindowTape } from './dev-window-tape.mjs';
 import { resolveManagedOpenCodeCwd } from './opencode-cwd.mjs';
-import { stopEmbeddedServer } from './server-shutdown.mjs';
-import { launchDetachedOpenCodeKiller } from './opencode-killer.mjs';
+import { DESKTOP_SERVER_STOP_MS, stopEmbeddedServer } from './server-shutdown.mjs';
 import { createQuitRisk } from './quit-risk.mjs';
 import { createDesktopServerService, isServerServiceEnabled, resolveNotifierPath, serverServiceSwitch, serviceAnswers, resolveServiceEntry, serviceBuildId, stopRunningService } from './server-service/desktop.mjs';
 import { createBackgroundServer, createServerServiceCommands } from './server-service/background.mjs';
@@ -297,6 +296,7 @@ const { autoUpdater } = updaterPkg;
 
 const state = {
   serverHandle: null,
+  serverModule: null,
   sidecarUrl: null,
   localUiUrl: null,
   localOrigin: null,
@@ -311,10 +311,11 @@ const state = {
   quitRequested: false,
   quitConfirmed: false,
   quitInProgress: false,
+  quitPrepared: false,
+  allowWindowClose: false,
   quitConfirmationPending: false,
   backgroundShutdownComplete: false,
   backgroundShutdownPromise: null,
-  sshShutdownPromise: null,
   installingUpdate: false,
   updateInstallPending: false,
   pendingUpdate: null,
@@ -395,33 +396,27 @@ const usesMacLoginAgent = () => macLoginAgent.available && serverServiceEnabled(
 const reconcileMacLoginItem = () => reconcileMacLoginItems({ app, agent: macLoginAgent, wantsAgent: usesMacLoginAgent(), backgroundArg: BACKGROUND_START_ARG, log });
 
 const shutdownBackgroundServices = () => {
-  if (!state.backgroundShutdownPromise) {
-    setDesktopKeepAwakeActive(false);
-    shellEnvironmentAbort.abort();
-    state.backgroundShutdownPromise = Promise.all([
-      startShellEnvironmentProbe().catch(() => {}),
-      killSidecar(),
-      shutdownSshSessions(),
-    ]).finally(() => {
+  if (state.backgroundShutdownPromise) return state.backgroundShutdownPromise;
+  if (state.backgroundShutdownComplete) return Promise.resolve();
+  setDesktopKeepAwakeActive(false);
+  shellEnvironmentAbort.abort();
+  state.backgroundShutdownPromise = Promise.allSettled([
+    Promise.resolve().then(closeAllDevTunnels),
+    Promise.resolve().then(startShellEnvironmentProbe).catch(() => {}),
+    Promise.resolve().then(killSidecar),
+  ])
+    .then((results) => {
+      for (const result of results) {
+        if (result.status === 'rejected') log.warn('[electron] background shutdown failed:', result.reason);
+      }
+    })
+    .catch((error) => {
+      log.warn('[electron] background shutdown failed:', error);
+    })
+    .finally(() => {
       state.backgroundShutdownComplete = true;
     });
-  }
   return state.backgroundShutdownPromise;
-};
-
-const shutdownSshSessions = async () => {
-  if (state.sshShutdownPromise) {
-    await state.sshShutdownPromise;
-    return;
-  }
-
-  state.sshShutdownPromise = sshManager.shutdownAll().catch((error) => {
-    log.warn('[electron] failed to stop SSH sessions:', error);
-  }).finally(() => {
-    state.sshShutdownPromise = null;
-  });
-
-  await state.sshShutdownPromise;
 };
 
 const RENDERER_STORAGE_FLUSH_TIMEOUT_MS = 500;
@@ -453,11 +448,14 @@ const flushRendererStorage = async () => {
   }
 };
 
-const prepareForQuit = () => {
+const prepareForQuit = ({ installingUpdate = false } = {}) => {
+  if (state.quitPrepared) return;
+  state.quitPrepared = true;
   void idleUpdateController.stop();
+  state.quitInProgress = true;
   state.quitRequested = true;
   state.quitConfirmed = true;
-  state.installingUpdate = false;
+  state.installingUpdate = installingUpdate;
   state.quitConfirmationPending = false;
 
   if (state.trayController) {
@@ -485,6 +483,10 @@ const prepareForQuit = () => {
       debounceWindowStatePersist(state.mainWindow, true);
     } catch {
     }
+  }
+
+  for (const browserWindow of BrowserWindow.getAllWindows()) {
+    if (!browserWindow.isDestroyed()) browserWindow.hide();
   }
 
   setDesktopKeepAwakeActive(false);
@@ -527,6 +529,7 @@ const performConfirmedQuit = async ({ relaunch = false, installOnQuit = true } =
     log.warn('[electron] background shutdown failed:', error);
   } finally {
     if (installAfterQuit && !systemShutdown.isActive() && tryInstallUpdateOnQuit({ app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall, onFallbackExit: () => app.exit(0) })) return;
+    state.allowWindowClose = true;
     app.exit(relaunch ? relaunchApp() : 0);
   }
 };
@@ -539,23 +542,21 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 }
 
 const requestQuitWithConfirmation = async ({ stopServer = false } = {}) => {
+  if (state.updateInstallPending || state.quitInProgress || state.quitConfirmationPending) return;
   const proceed = () => {
     if (stopServer) state.stopServerOnQuit = true;
     return performConfirmedQuit();
   };
   const installsUpdate = state.pendingUpdate?.downloaded === true && isDesktopAutoUpdateEnabled();
   if (!stopServer && !installsUpdate && keepsServerAfterQuit()) return proceed();
+  state.quitConfirmationPending = true;
   await quitRisk.refresh();
+  if (state.quitInProgress || state.updateInstallPending) return;
 
   if (!quitRisk.requiresConfirmation()) {
-    proceed();
-    return;
+    state.quitConfirmationPending = false;
+    return proceed();
   }
-
-  if (state.quitConfirmationPending) {
-    return;
-  }
-  state.quitConfirmationPending = true;
 
   const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
   const visible = windows.find((window) => window.isVisible());
@@ -1310,8 +1311,10 @@ const startEmbeddedServer = async (config) => {
   const chosenPort = await localPreflight.choosePort(hmrPort ?? config.storedPort, config.bindHost);
   if (hmrPort && chosenPort !== hmrPort) throw new Error(`HMR API port ${hmrPort} is unavailable`);
   applyLocalServerEnv(process.env, config, paths);
-  const { startWebUiServer } = await import('@openchamber/web/server/index.js');
-  const handle = await startWebUiServer({
+  const serverModule = await import('@openchamber/web/server/index.js');
+  if (state.quitInProgress) throw new Error('OpenChamber server startup cancelled during shutdown');
+  state.serverModule = serverModule;
+  const handle = await serverModule.startWebUiServer({
     port: chosenPort,
     host: config.bindHost,
     uiPassword: config.uiPassword,
@@ -1325,6 +1328,7 @@ const startEmbeddedServer = async (config) => {
     getDesktopRuntimeConfig: localRuntimeConfig,
     desktopUpdater: localDesktopUpdater,
   });
+  if (state.quitInProgress) throw new Error('OpenChamber server stopped during startup');
   await mutateSettingsRoot((root) => {
     root.desktopLocalPort = handle.getPort();
   }).catch((error) => log.warn('[electron] could not save the local server port:', error));
@@ -1365,6 +1369,7 @@ const startServerService = async (serverConfig) => {
     onGaveUp: () => log.warn('[service] the OpenChamber server could not be restarted'),
     log,
   });
+  if (state.quitInProgress) throw new Error('OpenChamber service startup cancelled during shutdown');
   state.startingServer = service.handle;
   const { bootStatusSnapshot } = await service.start().finally(() => {
     state.startingServer = null;
@@ -1415,24 +1420,28 @@ const spawnLocalServer = async () => {
 
 const keepsServerAfterQuit = () => backgroundServer.keepsRunning() && !state.stopServerOnQuit && !state.updateInstallPending;
 
-const STARTING_SERVER_STOP_LIMIT_MS = 15_000;
-
 const killSidecar = async () => {
   const handle = state.serverHandle;
+  const serverModule = state.serverModule;
   state.serverHandle = null;
   state.sidecarUrl = null;
   const starting = state.startingServer;
+  try { sshManager.forceShutdownAll(); } catch (error) {
+    log.warn('[electron] failed to stop SSH processes:', error);
+  }
   const stopAsked = state.stopServerOnQuit || state.updateInstallPending;
   if (!handle && serverServiceEnabled() && (stopAsked || (!keepsServerAfterQuit() && process.env.OPENCHAMBER_SKIP_LOCAL_SERVER !== '1'))) {
-    const stopping = starting ? starting.stop() : stopRunningService({ userDataDir: app.getPath('userData'), log });
-    await Promise.race([stopping, new Promise((resolve) => setTimeout(resolve, STARTING_SERVER_STOP_LIMIT_MS))])
-      .catch((error) => log.warn('[service] could not stop the starting server:', error?.message || error));
+    const owner = starting ?? { stop: ({ deadline }) => stopRunningService({ userDataDir: app.getPath('userData'), log, deadline }) };
+    await stopEmbeddedServer(owner, { warn: (error) => log.warn('[service] could not stop the starting server:', error?.message || error) });
+    return;
   }
-  if (!handle) return;
-  if (handle.detach && keepsServerAfterQuit()) return handle.detach();
+  if (handle?.detach) {
+    if (keepsServerAfterQuit()) return handle.detach();
+    return handle.stop({ deadline: Date.now() + DESKTOP_SERVER_STOP_MS });
+  }
 
-  await stopEmbeddedServer(handle, {
-    launchFallback: launchDetachedOpenCodeKiller,
+  const owner = handle ?? (serverModule && { stop: (options) => serverModule.gracefulShutdown(options) });
+  await stopEmbeddedServer(owner, {
     warn: (error) => log.warn('[electron] embedded server shutdown failed:', error),
   });
 };
@@ -2314,12 +2323,21 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
     debounceWindowStatePersist(browserWindow, false);
   });
   browserWindow.on('close', (event) => {
+    if (browserWindow === state.mainWindow && state.quitInProgress && !state.allowWindowClose) {
+      event.preventDefault();
+      return;
+    }
     if (!state.quitRequested && (shouldHideMainWindowToTray(browserWindow) || shouldHideMainWindowToQuake(browserWindow)
       || isLastVisibleMacWindow(process.platform, browserWindow, BrowserWindow.getAllWindows(), isBrowserPanelPopup))) {
       return backgroundWindowClose.close(event, browserWindow, {
         isMain: browserWindow === state.mainWindow, runtime: browserWindow.__ocEffectiveRuntime || browserWindow.__ocRuntimeConfig,
         hideRelayWindow: () => shouldHideMainWindowToQuake(browserWindow) ? hideQuakeWindow(browserWindow, { restoreFullScreen: false }) : hideWindow(browserWindow, process.platform, { restoreFullScreen: false }),
       });
+    }
+    if (process.platform !== 'darwin' && browserWindow === state.mainWindow && !state.quitRequested) {
+      event.preventDefault();
+      void requestQuitWithConfirmation();
+      return;
     }
     debounceWindowStatePersist(browserWindow, true);
   });
@@ -2401,6 +2419,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
 
   if (!adopt) {
     browserWindow.once('ready-to-show', () => {
+      if (state.quitInProgress) return;
       if (browserWindow.__ocLabel === 'main') {
         recordElectronStartupPerformance('electron.window.ready-to-show', {
           documentClass: classifyStartupDocument(browserWindow.webContents.getURL()),
@@ -2430,8 +2449,8 @@ const startEarlyMainNavigation = (url) => {
   state.earlyNavigation = early;
   const serviceRuns = serverServiceEnabled() ? serviceAnswers(app.getPath('userData')) : Promise.resolve(false);
   state.warmServiceProbe = serviceRuns;
-  void serviceRuns.then((storedPortServedByUs) => localPreflight.predictOrigin(readSettingsRoot().desktopLocalPort, LOOPBACK_BIND_HOST, buildLocalUrl, { storedPortServedByUs })).then((origin) => {
-    if (state.earlyNavigation !== early || mainWindow.isDestroyed()) return;
+  void serviceRuns.then((storedPortServedByUs) => localPreflight.predictOrigin(getHmrApiPort() ?? readSettingsRoot().desktopLocalPort, LOOPBACK_BIND_HOST, buildLocalUrl, { storedPortServedByUs })).then((origin) => {
+    if (state.quitInProgress || state.earlyNavigation !== early || mainWindow.isDestroyed()) return;
     const bootOutcome = computeBootOutcome({ envTargetUrl: null, probe: null, config: readDesktopHostsConfig(), localAvailable: true });
     applyMainRuntimeConfig(url, origin, bootOutcome, { apiBaseUrl: origin, clientToken: localPreflight.ownToken(), requestHeaders: {} });
     early.initScript = state.initScript;
@@ -2481,6 +2500,7 @@ const applyMainRuntimeConfig = (url, localOrigin, bootOutcome, runtimeConfig) =>
 };
 
 const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig = {}) => {
+  if (state.quitInProgress) return state.mainWindow;
   state.startupResolved = true;
   const earlyNavigation = state.earlyNavigation;
   state.earlyNavigation = null;
@@ -2494,6 +2514,7 @@ const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig =
     } else {
       await navigateWindow(mainWindow, url, { allowAbort: true }).finally(() => localPreflight.endHold());
     }
+    if (state.quitInProgress) return mainWindow;
     showWindow(mainWindow);
     mainWindow.focus();
     return mainWindow;
@@ -2510,6 +2531,7 @@ const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig =
 };
 
 const openMainWindow = async () => {
+  if (state.quitInProgress) return state.mainWindow;
   state.mainWindowRequested = true;
   if (!state.startupResolved) {
     await initialStartup.promise;
@@ -2704,6 +2726,7 @@ const getWindowRuntimeConfig = (browserWindow) => {
 };
 
 const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', projectId = '', runtimeConfig = {} } = {}) => {
+  if (state.quitInProgress) return null;
   const relayHostId = typeof runtimeConfig.relayHostId === 'string' ? runtimeConfig.relayHostId : '';
   const effectiveRuntimeConfig = relayHostId
     ? {
@@ -3491,13 +3514,17 @@ const getDevTunnelClient = async () => {
   return devTunnelClientPromise;
 };
 
-const closeAllDevTunnels = () => {
+const closeAllDevTunnels = async () => {
   relayDevTunnelBridge.closeAll();
   closeAllSpacePreviewPorts();
   if (!devTunnelClientPromise) return;
   const pending = devTunnelClientPromise;
   devTunnelClientPromise = null;
-  pending.then((client) => client.closeAll()).catch(() => {});
+  try {
+    const client = await pending;
+    await client.closeAll();
+  } catch {
+  }
 };
 
 const trayLocaleRouter = createTrayLocaleRouter((locale) => state.trayController?.setLocale(locale));
@@ -4975,6 +5002,7 @@ const isLocalSender = (webContents) => {
 };
 
 ipcMain.handle('openchamber:invoke', async (event, command, args) => {
+  if (state.quitInProgress) throw new Error('OpenChamber is shutting down');
   if (!isLocalSender(event.sender) && !COMMANDS_SAFE_FOR_REMOTE.has(command)) {
     log.warn(`[ipc] rejected ${command} from non-local origin: ${event.sender?.getURL?.() || '(unknown)'}`);
     throw new Error('IPC not available for this origin');
@@ -5184,6 +5212,7 @@ const focusMainWindowWithSession = (sessionId, directory, mode, projectId) => {
 };
 
 const dispatchTrayAction = async (action) => {
+  if (state.quitInProgress) return;
   if (!action || typeof action !== 'object') return;
   if (requiresDesktopTrayListener(action) && (!mainWindowTrayActionsReady || backgroundWindowClose.isClosing(state.mainWindow))) {
     backgroundWindowClose.deferAction(action);
@@ -5199,7 +5228,7 @@ const dispatchTrayAction = async (action) => {
   }
 
   if (action.type === 'quit') {
-    app.quit();
+    void requestQuitWithConfirmation();
     return;
   }
   if (action.type === 'quit-and-stop-server') return quitAndStopServer();
@@ -5289,26 +5318,13 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', (event) => {
-  state.quitRequested = true;
-  closeAllDevTunnels();
-
-  if (state.installingUpdate) {
-    return;
-  }
-
-  if (process.platform === 'darwin' && !state.quitConfirmed) {
-    event.preventDefault();
-    void requestQuitWithConfirmation();
-    return;
-  }
-
-  if (!state.backgroundShutdownComplete) {
-    event.preventDefault();
-    performConfirmedQuit();
-  }
+  if (state.allowWindowClose || state.installingUpdate) return;
+  event.preventDefault();
+  void requestQuitWithConfirmation();
 });
 
 const handleSecondInstance = (argv) => {
+  if (state.quitInProgress) return;
   log.info('[electron] second instance requested activation', { pid: process.pid });
   if (process.platform === 'win32' && Array.isArray(argv) && argv.includes('--mark-all-read')) {
     pendingMarkAllRead = true;
@@ -5327,6 +5343,7 @@ const handleSecondInstance = (argv) => {
 };
 
 const handleOpenUrl = (url) => {
+  if (state.quitInProgress) return;
   handleDeepLinks([url]);
   if (!state.mainWindow || state.mainWindow.isDestroyed() || backgroundWindowClose.isClosing(state.mainWindow)) void revealMainWindow();
 };
@@ -5348,6 +5365,7 @@ const replayDeferredAppEvents = () => {
 };
 
 app.on('activate', async () => {
+  if (state.quitInProgress) return;
   const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
   if (windows.length === 0 || backgroundWindowClose.keepsApp() || backgroundWindowClose.isClosing(state.mainWindow)) {
     return revealMainWindow();
@@ -5471,5 +5489,9 @@ app.whenReady().then(async () => {
 }).catch((error) => {
   if (state.quitInProgress || state.updateInstallPending || state.installingUpdate) return;
   log.error('[electron] startup failed:', error);
-  void shutdownBackgroundServices().finally(() => app.exit(1));
+  state.quitInProgress = true;
+  void shutdownBackgroundServices().finally(() => {
+    state.allowWindowClose = true;
+    app.exit(1);
+  });
 });

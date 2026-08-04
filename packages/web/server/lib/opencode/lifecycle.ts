@@ -32,7 +32,7 @@ export interface ManagedOpenCodeProcess {
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
   stderrTail: string;
-  close: (options?: { deadline?: number }) => Promise<void>;
+  close: (options?: { deadline?: number }) => Promise<boolean | void>;
   verifyAlive?: () => Promise<boolean>;
 }
 
@@ -286,6 +286,12 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   let managedPreflight: Promise<boolean> | null = null;
   let managedProcessEnv: ProcessEnvironment | null = null;
   let connectedViaSharedService = false;
+  const ownedServers = new Set<ManagedOpenCodeProcess>();
+
+  const assertNotShuttingDown = () => {
+    if (!state.isShuttingDown) return;
+    throw Object.assign(new Error('OpenCode startup cancelled during shutdown'), { code: 'OPENCHAMBER_SHUTTING_DOWN' });
+  };
 
   const killProcessOnPort = (port: number | null, timeoutMs = 5000) => {
     if (!port || process.platform === 'win32' || managedProcessRegistry?.supportsRecovery) return;
@@ -415,6 +421,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   const closeManagedOpenCodeChild = async (child: ChildProcess, options: { deadline?: number } = {}) => {
     const pid = child?.pid;
     setActiveOpenCodeProxy(null);
+    let graceful = hasChildProcessExited(child);
     const deadline = typeof options.deadline === 'number' && Number.isFinite(options.deadline)
       ? options.deadline
       : Date.now() + MANAGED_SHUTDOWN_TIMEOUT_MS;
@@ -429,7 +436,8 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
           try {
             child.stdin.end();
             const exited = await waitForChildProcessClose(child, Math.max(0, remaining() - MANAGED_FORCE_TERMINATION_RESERVE_MS));
-            if (exited) return;
+            graceful = exited;
+            if (exited) return true;
           } catch (error) {
             console.warn('OpenCode control pipe shutdown failed:', optionalErrorFields(error)?.message ?? error);
           }
@@ -438,6 +446,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       if (!(await terminateChildProcess(child, remaining()))) {
         throw Object.assign(new Error(`OpenCode process ${pid || '(unknown)'} did not exit before the shutdown deadline`), { code: 'OPENCHAMBER_OPENCODE_EXIT_UNCONFIRMED' });
       }
+      return graceful;
     } finally {
       if (Number.isInteger(pid) && hasChildProcessExited(child)) {
         await managedProcessRegistry?.unregisterManagedProcess(pid).catch(() => {
@@ -445,6 +454,42 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         });
       }
     }
+  };
+
+  const getManagedOpenCodeProcessInfo = () => {
+    const managed = !managedProcessRegistry?.supportsRecovery && Boolean(state.openCodeProcess && !env.ENV_SKIP_OPENCODE_START && !state.isExternalOpenCode);
+    return {
+      managed,
+      pid: managed ? state.openCodeProcess?.pid ?? null : null,
+      port: managed && state.isOpenCodeReady ? state.openCodePort ?? null : null,
+    };
+  };
+
+  let managedShutdownPromise: Promise<{ graceful: boolean }> | null = null;
+  const stopManagedOpenCode = (options: { deadline?: number } = {}) => {
+    if (managedShutdownPromise) return managedShutdownPromise;
+    state.isShuttingDown = true;
+    state.isOpenCodeReady = false;
+    state.openCodeNotReadySince = Date.now();
+    syncToHmrState();
+    const owned = new Set(ownedServers);
+    // Include a ready handle inherited through HMR, but never an external server.
+    if (state.openCodeProcess && !env.ENV_SKIP_OPENCODE_START && !state.isExternalOpenCode) owned.add(state.openCodeProcess);
+    if (owned.size === 0) {
+      managedShutdownPromise = Promise.resolve({ graceful: false });
+      return managedShutdownPromise;
+    }
+    // The same handle owns startup, restart cleanup and application shutdown.
+    // Its close promise includes EOF, any force phase and exit confirmation.
+    const deadline = typeof options.deadline === 'number' && Number.isFinite(options.deadline) ? options.deadline : Date.now() + 35_000;
+    managedShutdownPromise = Promise.allSettled([...owned].map((server) => Promise.resolve().then(() => server.close({ deadline })))).then((results) => {
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      if (state.openCodeProcess && owned.has(state.openCodeProcess)) state.openCodeProcess = null;
+      syncToHmrState();
+      return { graceful: results.every((result) => result.status === 'fulfilled' && result.value === true) };
+    });
+    return managedShutdownPromise;
   };
 
   const formatCapturedOutput = ({ stdout, stderr }: { stdout: string; stderr: string }) => {
@@ -461,6 +506,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   const managedServeArgs = (hostname: string, port: number) => ['serve', ...(process.platform === 'win32' ? ['--stdio'] : []), '--hostname', hostname, '--port', String(port)];
 
   const createManagedOpenCodeServerProcess = async ({ resolvedBinary, hostname, port, timeout, cwd, env: processEnv, shellEnvKeysCount = 0, attempt }: ManagedOpenCodeServerOptions) => {
+    assertNotShuttingDown();
     const sourceBinary = (resolvedBinary || process.env.OPENCODE_BINARY || 'opencode').trim() || 'opencode';
     const stdinLease = process.platform === 'win32';
 
@@ -555,7 +601,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       console.warn('[lifecycle] Could not register the managed OpenCode process');
     });
 
-    let closePromise: Promise<void> | null = null;
+    let closePromise: Promise<boolean> | null = null;
     const serverProcess: ManagedOpenCodeProcess = {
       url: null,
       pid: child.pid || null,
@@ -563,10 +609,13 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       get signalCode() { return observedSignalCode ?? child.signalCode; },
       get stderrTail() { return getManagedProcessSnapshot().stderrTail; },
       close(options) {
-        if (!closePromise) closePromise = Promise.resolve(registration).then(() => closeManagedOpenCodeChild(child, options));
+        if (!closePromise) closePromise = Promise.resolve(registration).then(() => closeManagedOpenCodeChild(child, options)).finally(() => {
+          if (hasChildProcessExited(child)) ownedServers.delete(serverProcess);
+        });
         return closePromise;
       },
     };
+    ownedServers.add(serverProcess);
 
     const readiness = new Promise<string | undefined>((resolve, reject) => {
       let stdout = '';
@@ -783,6 +832,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
   const prepareManagedLaunch = async () => {
     await applyOpencodeBinaryFromSettings({ strict: true });
+    assertNotShuttingDown();
     const resolvedBinary = ensureOpencodeCliEnv();
     const launch = resolveManagedOpenCodeLaunchSpec(resolvedBinary);
     const preflight = checkOpenCodeBinary(launch);
@@ -817,13 +867,16 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   };
 
   const startOpenCodeOnce = async (attempt: number) => {
+    assertNotShuttingDown();
     const attemptStartedAt = performance.now();
     let phaseStartedAt = attemptStartedAt;
     recordStartupPerformance('opencode.attempt.start', { attempt });
     const desiredPort = env.ENV_CONFIGURED_OPENCODE_PORT ?? 0;
     const spawnPort = await resolveManagedOpenCodePort(desiredPort, env.ENV_CONFIGURED_OPENCODE_HOSTNAME);
+    assertNotShuttingDown();
     console.log(desiredPort > 0 ? `Starting OpenCode on requested port ${desiredPort}...` : `Starting OpenCode on allocated port ${spawnPort}...`);
     const { resolvedBinary } = await prepareManagedLaunch();
+    assertNotShuttingDown();
     recordStartupPerformance('opencode.binary.ready', {
       attempt,
       durationMs: performance.now() - phaseStartedAt,
@@ -831,7 +884,9 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     });
     phaseStartedAt = performance.now();
     const password = await ensureLocalOpenCodeServerPassword({ rotateManaged: true });
+    assertNotShuttingDown();
     const { processEnv, inheritedEnv, shellEnvKeysCount } = await prepareManagedEnvironment(password);
+    assertNotShuttingDown();
     recordStartupPerformance('opencode.environment.ready', {
       attempt,
       durationMs: performance.now() - phaseStartedAt,
@@ -852,7 +907,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
     let serverInstance;
     try {
-      if (state.isShuttingDown) throw new Error('OpenCode startup cancelled during shutdown');
+      assertNotShuttingDown();
       serverInstance = await createManagedOpenCodeServerProcess({
         resolvedBinary,
         attempt,
@@ -864,6 +919,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         env: processEnv,
       });
 
+      assertNotShuttingDown();
       if (!serverInstance || !serverInstance.url) {
         throw new Error('OpenCode server started but URL is missing');
       }
@@ -879,7 +935,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       const prefix = normalizeApiPrefix(url.pathname);
 
       const ready = await waitForReady(serverInstance.url, 10000);
-      if (state.isShuttingDown) throw new Error('OpenCode startup cancelled during shutdown');
+      assertNotShuttingDown();
       if (ready) {
         state.openCodeBaseUrl = null;
         setOpenCodePort(port);
@@ -942,11 +998,15 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   };
 
   const startOpenCode = async () => {
+    assertNotShuttingDown();
     managedPreflight = null;
     const lastError: LifecycleFailure = { cause: null };
     for (let attempt = 1; attempt <= START_OPEN_CODE_MAX_ATTEMPTS; attempt += 1) {
       try {
-        return await startOpenCodeOnce(attempt);
+        const serverInstance = await startOpenCodeOnce(attempt);
+        assertNotShuttingDown();
+        syncToHmrState();
+        return serverInstance;
       } catch (error) {
         lastError.cause = error;
         if (state.isShuttingDown || isBinaryRejected(error)
@@ -1012,6 +1072,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         const probePort = state.openCodePort ?? env.ENV_EFFECTIVE_PORT ?? 4096;
         const probeOrigin = state.openCodeBaseUrl ?? env.ENV_CONFIGURED_OPENCODE_HOST?.origin;
         const healthy = await probeExternalOpenCode(probePort, probeOrigin);
+        assertNotShuttingDown();
         if (!healthy) {
           diagnosticJournal.record('external unavailable');
           state.lastOpenCodeError = `External OpenCode server on port ${probePort} is not responding`;
@@ -1060,7 +1121,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       }
 
       state.lastOpenCodeError = null;
-      try { state.openCodeProcess = await startOpenCode(); } catch (error) {
+      try { await startOpenCode(); } catch (error) {
         if (prevShared) { await restoreSharedServiceState(sharedService, prevShared, { state, setOpenCodePort, syncToHmrState }); connectedViaSharedService = true; }
         throw error;
       }
@@ -1291,14 +1352,17 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     recordStartupPerformance('opencode.bootstrap.start');
     try {
       syncFromHmrState();
+      assertNotShuttingDown();
       if (skipStartWithoutTarget) throw new Error(missingSkipStartTarget);
 
       const alreadyHealthy = await isOpenCodeProcessHealthy();
       const preferSharedService = !alreadyHealthy && !env.ENV_EFFECTIVE_PORT && Boolean(await sharedService?.isEnabled());
       const recoveryStartedAt = performance.now();
+      assertNotShuttingDown();
       const adopted = !alreadyHealthy && await recoverOpenCodeAtStartup(
         !env.ENV_SKIP_OPENCODE_START && !env.ENV_CONFIGURED_OPENCODE_HOST && !preferSharedService,
       );
+      assertNotShuttingDown();
       recordStartupPerformance('opencode.orphan-reap.ready', {
         durationMs: performance.now() - recoveryStartedAt,
         totalDurationMs: performance.now() - bootstrapStartedAt,
@@ -1318,6 +1382,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       } else if (env.ENV_SKIP_OPENCODE_START && env.ENV_EFFECTIVE_PORT) {
         markExternalConnected(`Using external OpenCode server at ${env.ENV_CONFIGURED_OPENCODE_HOST?.origin ?? `http://localhost:${env.ENV_EFFECTIVE_PORT}`} (skip-start mode)`);
       } else if (env.ENV_EFFECTIVE_PORT && await probeExternalOpenCode(env.ENV_EFFECTIVE_PORT, env.ENV_CONFIGURED_OPENCODE_HOST?.origin)) {
+        assertNotShuttingDown();
         markExternalConnected(`Auto-detected existing OpenCode server at ${env.ENV_CONFIGURED_OPENCODE_HOST?.origin ?? `http://localhost:${env.ENV_EFFECTIVE_PORT}`}`);
       } else if (env.ENV_EFFECTIVE_PORT && (unsupportedExternalVersion = await readUnsupportedExternalOpenCodeVersion(
         env.ENV_EFFECTIVE_PORT,
@@ -1342,7 +1407,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
           syncToHmrState();
         }
 
-        state.openCodeProcess = await startOpenCode();
+        await startOpenCode();
         syncToHmrState();
       }
       if (!adopted) {
@@ -1372,7 +1437,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         outcome: bootstrapError.cause ? 'error' : 'ready',
       },
     );
-    if (!bootstrapError.cause) {
+    if (!bootstrapError.cause && !state.isShuttingDown) {
       startRetry.reset();
       void warmOpenCodeDirectories();
     }
@@ -1421,6 +1486,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
     const warmedPort = state.openCodePort;
     for (const directory of directories.slice(0, WARMUP_DIRECTORY_LIMIT)) {
+      if (state.isShuttingDown) return;
       if (!directory) continue;
       if (!state.isOpenCodeReady || state.openCodePort !== warmedPort) return;
       let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -1571,6 +1637,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   };
 
   const startHealthMonitoring = (healthCheckIntervalMs: number) => {
+    if (state.isShuttingDown) return;
     if (state.healthCheckInterval) {
       clearInterval(state.healthCheckInterval);
     }
@@ -1606,6 +1673,8 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     refreshOpenCodeAfterConfigChange,
     bootstrapOpenCodeAtStartup,
     scheduleBootstrapRetry,
+    getManagedOpenCodeProcessInfo,
+    stopManagedOpenCode,
     startHealthMonitoring,
     triggerHealthCheck,
     waitForPortRelease,

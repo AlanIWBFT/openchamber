@@ -16,11 +16,11 @@ import {
   serviceKeyPath,
 } from './protocol.mjs';
 import { endpointAnswers } from './control-server.mjs';
+import { DESKTOP_SERVER_STOP_MS } from '../server-shutdown.mjs';
 
 const HANDSHAKE_TIMEOUT_MS = 5_000;
 const CONNECT_POLL_MS = 100;
 const SHUTDOWN_REQUEST_TIMEOUT_MS = 5_000;
-const STOP_DEADLINE_MS = 25_000;
 const MAX_REPLACEMENTS = 2;
 const ENDPOINT_RECHECKS = 3;
 
@@ -153,13 +153,13 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
     return session.request(method, params, options);
   };
 
-  const stop = async () => {
+  const stop = async ({ deadline = Date.now() + DESKTOP_SERVER_STOP_MS } = {}) => {
     const pid = info?.pid;
     if (!session || !pid) return;
-    const deadline = Date.now() + STOP_DEADLINE_MS;
-    openCodeProcess = await request('getOpenCodeProcessInfo', null, { timeoutMs: 2_000 }).catch(() => null);
-    await request('shutdown', null, { timeoutMs: SHUTDOWN_REQUEST_TIMEOUT_MS }).catch((error) => log.warn('[service] shutdown request failed:', error?.message || error));
-    while (isAlive(pid) && Date.now() < deadline) await delay(100);
+    const remaining = () => Math.max(0, deadline - Date.now());
+    openCodeProcess = await request('getOpenCodeProcessInfo', null, { timeoutMs: Math.min(2_000, remaining()) }).catch(() => null);
+    await request('shutdown', { deadline }, { timeoutMs: Math.min(SHUTDOWN_REQUEST_TIMEOUT_MS, remaining()) }).catch((error) => log.warn('[service] shutdown request failed:', error?.message || error));
+    while (isAlive(pid) && remaining() > 0) await delay(Math.min(100, remaining()));
     if (isAlive(pid)) {
       log.warn(`[service] the server did not stop in time; killing pid ${pid}`);
       killServiceTree(pid);
@@ -251,7 +251,7 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
     takeSessionsNotifiedWithoutMain: () => request('takeSessionsNotifiedWithoutMain').then((ids) => (Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []), () => []),
     requestShutdown: () => request('shutdown', null, { timeoutMs: SHUTDOWN_REQUEST_TIMEOUT_MS }),
     stop,
-    stopIfRunning: async () => {
+    stopIfRunning: async ({ deadline = Date.now() + DESKTOP_SERVER_STOP_MS } = {}) => {
       let attached = await tryAttach();
       for (let check = 0; !attached && check < ENDPOINT_RECHECKS; check += 1) {
         if (!(await endpointAnswers(controlEndpoint(userDataDir), { timeoutMs: 300 }))) return false;
@@ -262,8 +262,8 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
         throw new Error('an OpenChamber server owns this profile but does not answer; quit it from Activity Monitor or Task Manager and open the app again');
       }
       log.info(`[service] stopping the running server (pid ${info.pid}) before the app runs its own`);
-      if (info.state !== 'stopping') await stop().catch((error) => log.warn('[service] could not stop the running server:', error?.message || error));
-      await waitUntilGone(Date.now() + STOP_DEADLINE_MS);
+      if (info.state !== 'stopping') await stop({ deadline }).catch((error) => log.warn('[service] could not stop the running server:', error?.message || error));
+      await waitUntilGone(deadline);
       if (session || await tryAttach()) {
         session?.socket.destroy();
         session = null;

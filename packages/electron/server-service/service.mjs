@@ -13,6 +13,7 @@ import { launchKeyFor, readServiceLaunch } from './launch.mjs';
 import { backgroundServerBlockedReason, keepServerRunning } from './background.mjs';
 import { createNativeNotifier } from './notifier.mjs';
 import { closeInheritedDescriptors } from './inherited-descriptors.mjs';
+import { DESKTOP_SERVER_STOP_MS } from '../server-shutdown.mjs';
 import { parseJsonFileText } from '@openchamber/web/server/lib/shared/json-values.js';
 
 closeInheritedDescriptors();
@@ -52,6 +53,7 @@ let state = 'starting';
 let port = null;
 let startError = null;
 let handle = null;
+let serverModule = null;
 let control = null;
 let stopping = null;
 let leaseTimer = null;
@@ -92,14 +94,17 @@ const requireHandle = () => {
   return handle;
 };
 
-const stop = (reason) => {
+const stop = (reason, requestedDeadline) => {
   if (stopping) return stopping;
   log.info(`[service] stopping: ${reason}`);
   state = 'stopping';
   publishState();
   stopping = (async () => {
     try {
-      await handle?.stop({ exitProcess: false });
+      const localDeadline = Date.now() + DESKTOP_SERVER_STOP_MS;
+      const deadline = Number.isFinite(requestedDeadline) ? Math.min(requestedDeadline, localDeadline) : localDeadline;
+      const stopBackend = handle?.stop ?? serverModule?.gracefulShutdown;
+      await stopBackend?.({ exitProcess: false, deadline });
     } catch (error) {
       log.warn('[service] server shutdown failed:', error?.message || error);
     }
@@ -140,8 +145,8 @@ const handlers = {
     return sessionIds;
   },
   getServiceStatus: () => ({ pid: process.pid, startedAt }),
-  shutdown: () => {
-    setImmediate(() => void stop('requested by the desktop app'));
+  shutdown: (options) => {
+    setImmediate(() => void stop('requested by the desktop app', options?.deadline));
     return true;
   },
 };
@@ -200,8 +205,9 @@ try {
     opencodeCwd: launch.opencodeCwd || os.homedir(),
   });
   const chosenPort = await chooseLocalServerPort(config.storedPort, config.bindHost);
-  const { startWebUiServer } = await import('@openchamber/web/server/index.js');
-  handle = await startWebUiServer({
+  serverModule = await import('@openchamber/web/server/index.js');
+  if (stopping) throw new Error('service stopped during startup');
+  handle = await serverModule.startWebUiServer({
     port: chosenPort,
     host: config.bindHost,
     uiPassword: config.uiPassword,
@@ -218,6 +224,7 @@ try {
       restart: () => askMain('updater.restart'),
     },
   });
+  if (stopping) throw new Error('service stopped during startup');
   port = handle.getPort();
   state = 'ready';
   publishState();
