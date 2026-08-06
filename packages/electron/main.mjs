@@ -32,13 +32,13 @@ import { attachDevWindowTape } from './dev-window-tape.mjs';
 import { resolveManagedOpenCodeCwd } from './opencode-cwd.mjs';
 import { stopEmbeddedServer } from './server-shutdown.mjs';
 import { launchDetachedOpenCodeKiller } from './opencode-killer.mjs';
-import { createQuitRisk } from './quit-risk.mjs';
+import { createQuitRequest, createQuitRisk } from './quit-risk.mjs';
 import { createDesktopServerService, isServerServiceEnabled, resolveNotifierPath, serverServiceSwitch, serviceAnswers, resolveServiceEntry, serviceBuildId, stopRunningService } from './server-service/desktop.mjs';
 import { createBackgroundServer, createServerServiceCommands } from './server-service/background.mjs';
 import { createMacLoginAgent, reconcileMacLoginItems } from './server-service/login-agent.mjs';
 import { createNativeNotifier, createPermissionRequest, requestPermissionWhilePresent } from './server-service/notifier.mjs';
 import { createNotificationClicks, NOTIFICATION_LINK_TYPE } from './notification-clicks.mjs';
-import { createBackgroundWindowClose, FLUSH_WINDOW_STATE, isLastVisibleMacWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
+import { createBackgroundWindowClose, isLastVisibleMacWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
 import { createBackgroundWindowNotifications } from './background-window-notifications.mjs';
 import { ensureToastActivatorShortcut, resolveStartMenuShortcutPath } from './windows-toast-shortcut.mjs';
 import { serverServiceLabel } from './server-service/locales.mjs';
@@ -159,7 +159,7 @@ import {
 } from './linux-autostart.mjs';
 import { reconcileAppImageDesktopEntry } from './linux-desktop-entry.mjs';
 import { unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
-import { keepSessionCookies } from './browser-panel-cookies.mjs';
+import { flushWindowStorage, RENDERER_STORAGE_FLUSH_TIMEOUT_MS } from './renderer-storage.mjs';
 import {
   applyBrowserPanelUserAgent, browserPanelUserAgentOptions, keepCameraFromAppWindows,
   browserPanelPermissionAuditDetails,
@@ -427,34 +427,7 @@ const shutdownSshSessions = async () => {
   await state.sshShutdownPromise;
 };
 
-const RENDERER_STORAGE_FLUSH_TIMEOUT_MS = 500;
-
-const flushRendererStorage = async () => {
-  const pages = BrowserWindow.getAllWindows()
-    .filter((window) => !window.isDestroyed())
-    .map((window) => window.webContents
-      .executeJavaScript(FLUSH_WINDOW_STATE, true)
-      .catch(() => undefined));
-  const browsingSessions = BROWSING_PARTITIONS.map((partition) => session.fromPartition(partition));
-  const panelCookies = browsingSessions.map((browsingSession) => keepSessionCookies(browsingSession.cookies, {
-    onError: (error) => log.warn('[electron] could not keep a browser panel session cookie:', error?.message || error),
-  })
-    .then(() => browsingSession.cookies.flushStore())
-    .catch((error) => {
-      log.warn('[electron] browser panel cookie flush before quit failed:', error);
-    }));
-  await Promise.race([
-    Promise.all([...pages, ...panelCookies]),
-    new Promise((resolve) => setTimeout(resolve, RENDERER_STORAGE_FLUSH_TIMEOUT_MS)),
-  ]);
-  for (const storageSession of [session.defaultSession, ...browsingSessions]) {
-    try {
-      storageSession.flushStorageData();
-    } catch (error) {
-      log.warn('[electron] storage flush before quit failed:', error);
-    }
-  }
-};
+const flushRendererStorage = () => flushWindowStorage({ BrowserWindow, session, partitions: BROWSING_PARTITIONS, log });
 
 const prepareForQuit = () => {
   void idleUpdateController.stop();
@@ -541,54 +514,10 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   });
 }
 
-const requestQuitWithConfirmation = async ({ stopServer = false } = {}) => {
-  const proceed = () => {
-    if (stopServer) state.stopServerOnQuit = true;
-    return performConfirmedQuit();
-  };
-  const installsUpdate = state.pendingUpdate?.downloaded === true && isDesktopAutoUpdateEnabled();
-  if (!stopServer && !installsUpdate && keepsServerAfterQuit()) return proceed();
-  await quitRisk.refresh();
-
-  if (!quitRisk.requiresConfirmation()) {
-    proceed();
-    return;
-  }
-
-  if (state.quitConfirmationPending) {
-    return;
-  }
-  state.quitConfirmationPending = true;
-
-  const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
-  const visible = windows.find((window) => window.isVisible());
-  if (!visible) {
-    const hidden = windows.find((window) => !window.isVisible());
-    if (hidden) {
-      showWindow(hidden);
-      hidden.focus();
-    }
-  }
-
-  try {
-    const result = await dialog.showMessageBox({
-      type: 'warning',
-      title: 'Quit OpenChamber?',
-      message: 'Quit OpenChamber?',
-      detail: quitRisk.message(),
-      buttons: ['Quit', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    state.quitConfirmationPending = false;
-    if (result.response === 0) {
-      proceed();
-    }
-  } catch (error) {
-    state.quitConfirmationPending = false;
-    log.warn('[electron] quit confirmation dialog failed:', error);
-  }
-};
+const requestQuitWithConfirmation = createQuitRequest({
+  state, quitRisk, keepsServerAfterQuit: () => keepsServerAfterQuit(), isDesktopAutoUpdateEnabled: () => isDesktopAutoUpdateEnabled(),
+  performConfirmedQuit, BrowserWindow, showWindow, dialog, log,
+});
 
 const askLocalMachines = (method, pathname) => {
   const localUrl = state.sidecarUrl;
@@ -2306,6 +2235,11 @@ const createAllowedBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig
         isMain: browserWindow === state.mainWindow, runtime: browserWindow.__ocEffectiveRuntime || browserWindow.__ocRuntimeConfig,
         hideRelayWindow: () => shouldHideMainWindowToQuake(browserWindow) ? hideQuakeWindow(browserWindow, { restoreFullScreen: false }) : hideWindow(browserWindow, process.platform, { restoreFullScreen: false }),
       });
+    }
+    if (process.platform !== 'darwin' && browserWindow === state.mainWindow && !state.quitRequested && !systemShutdown.isActive() && !state.updateInstallPending && !state.installingUpdate) {
+      event.preventDefault();
+      void requestQuitWithConfirmation();
+      return;
     }
     debounceWindowStatePersist(browserWindow, true);
   });
@@ -5219,18 +5153,14 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', (event) => {
-  state.quitRequested = true;
-  closeAllDevTunnels();
-
-  if (state.installingUpdate) {
-    return;
-  }
-
-  if (process.platform === 'darwin' && !state.quitConfirmed) {
+  if (!state.quitConfirmed && !systemShutdown.isActive() && !state.updateInstallPending && !state.installingUpdate) {
     event.preventDefault();
     void requestQuitWithConfirmation();
     return;
   }
+  state.quitRequested = true;
+  closeAllDevTunnels();
+  if (state.installingUpdate) return;
 
   if (!state.backgroundShutdownComplete) {
     event.preventDefault();
