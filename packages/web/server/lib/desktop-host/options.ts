@@ -34,13 +34,21 @@ export const applyDesktopHostOptions = (
   };
 };
 
-export const createDesktopHostControls = <ScheduledTasksStatus>({ isTunnelActive, getScheduledTasksStatus, collectUpdateIdle, countWorkingSessions }: {
+export const createDesktopHostControls = <ScheduledTasksStatus>({ isTunnelActive, getScheduledTasksStatus, collectUpdateIdle, countWorkingSessions, getActiveSessionCount }: {
   isTunnelActive: () => boolean;
   getScheduledTasksStatus: () => ScheduledTasksStatus;
   collectUpdateIdle: () => Promise<DesktopUpdateIdle>;
   countWorkingSessions: () => Promise<number | null>;
+  getActiveSessionCount: () => number;
 }) => ({
-  getQuitRiskStatus: () => ({ tunnel: { active: isTunnelActive() }, scheduledTasks: getScheduledTasksStatus() }),
+  getQuitRiskStatus: async () => {
+    const runningSessionsCount = await countWorkingSessions() ?? getActiveSessionCount();
+    return {
+      tunnel: { active: isTunnelActive() },
+      scheduledTasks: getScheduledTasksStatus(),
+      sessionActivity: { runningSessionsCount, hasRunningSessions: runningSessionsCount > 0 },
+    };
+  },
   getUpdateIdleStatus: collectUpdateIdle,
   getWorkingSessions: countWorkingSessions,
   trustDesktopClientToken: (token: string) => trustDesktopLocalClientToken(token),

@@ -348,6 +348,10 @@ external OpenCode server remains running. During a confirmed quit the desktop
 hides its windows and rejects new IPC work; a stopping service rejects new HTTP
 work and reserves time for exit confirmation.
 
+Before a quit that stops the service, the native prompt reports working sessions,
+active tunnels and scheduled tasks. The session count uses the same reader as
+the relaunch check, falling back to busy sessions if the full count is unavailable.
+
 The Electron workspace package trusts Electron's install script so `bun install` downloads the platform runtime in fresh checkouts and worktrees.
 
 Electron's postinstall (`node install.js`) is run by `bun install` with the system Node. Older Electron releases bundled `extract-zip@2.0.1`, which under Node 24 silently unpacked only the first entry of the Electron zip, leaving `dist/` without the binary and `path.txt` missing. Electron 43+ ships its own fixed extractor (`@electron-internal/extract-zip`), but to keep interrupted or wrong-architecture installs from blocking desktop work:

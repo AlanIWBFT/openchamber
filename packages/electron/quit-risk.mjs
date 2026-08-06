@@ -8,7 +8,12 @@ const scheduledSchema = z.object({
   hasRunningScheduledTasks: z.boolean().catch(false).default(false),
 });
 const tunnelSchema = z.object({ active: z.unknown() });
-const quitRiskStatusSchema = z.object({ scheduledTasks: z.unknown(), tunnel: z.object({ active: z.unknown() }).optional() });
+const sessionActivitySchema = z.record(z.string(), z.object({ type: z.string() }));
+const quitRiskStatusSchema = z.object({
+  scheduledTasks: z.unknown(),
+  tunnel: tunnelSchema.optional(),
+  sessionActivity: z.object({ runningSessionsCount: countSchema }).optional(),
+});
 
 const fetchJson = async (url) => {
   try {
@@ -27,6 +32,7 @@ export const createQuitRisk = ({ getServerHandle, getServerUrl }) => {
     hasEnabledScheduledTasks: false,
     runningScheduledTasksCount: 0,
     enabledScheduledTasksCount: 0,
+    runningSessionsCount: 0,
   };
 
   const applyScheduled = (input) => {
@@ -42,13 +48,16 @@ export const createQuitRisk = ({ getServerHandle, getServerUrl }) => {
   const refreshFromServerRoutes = async () => {
     const base = (getServerUrl() ?? '').trim().replace(/\/$/, '');
     if (!base) return;
-    const [scheduled, tunnel] = await Promise.all([
+    const [scheduled, tunnel, activity] = await Promise.all([
       fetchJson(`${base}/api/openchamber/scheduled-tasks/status`),
       fetchJson(`${base}/api/openchamber/tunnel/status`),
+      fetchJson(`${base}/api/session-activity`),
     ]);
     applyScheduled(scheduled);
     const parsedTunnel = tunnelSchema.safeParse(tunnel);
     if (parsedTunnel.success) risk.hasActiveTunnel = Boolean(parsedTunnel.data.active);
+    const sessions = sessionActivitySchema.safeParse(activity);
+    if (sessions.success) risk.runningSessionsCount = Object.values(sessions.data).filter(({ type }) => type === 'busy').length;
   };
 
   return {
@@ -59,15 +68,19 @@ export const createQuitRisk = ({ getServerHandle, getServerUrl }) => {
           const status = quitRiskStatusSchema.parse(await handle.getQuitRiskStatus());
           applyScheduled(status.scheduledTasks);
           risk.hasActiveTunnel = Boolean(status.tunnel?.active);
+          risk.runningSessionsCount = status.sessionActivity?.runningSessionsCount ?? 0;
           return;
         } catch {
         }
       }
       await refreshFromServerRoutes();
     },
-    requiresConfirmation: () => risk.hasActiveTunnel || risk.hasRunningScheduledTasks || risk.hasEnabledScheduledTasks,
+    requiresConfirmation: () => risk.hasActiveTunnel || risk.hasRunningScheduledTasks || risk.hasEnabledScheduledTasks || risk.runningSessionsCount > 0,
     message: () => {
       const reasons = [];
+      if (risk.runningSessionsCount > 0) {
+        reasons.push(`${risk.runningSessionsCount} working session${risk.runningSessionsCount === 1 ? '' : 's'}`);
+      }
       if (risk.hasActiveTunnel) reasons.push('an active tunnel');
       if (risk.runningScheduledTasksCount > 0) {
         reasons.push(`${risk.runningScheduledTasksCount} running scheduled task${risk.runningScheduledTasksCount === 1 ? '' : 's'}`);
