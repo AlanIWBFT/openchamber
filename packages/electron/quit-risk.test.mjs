@@ -21,3 +21,10 @@ test('nothing to lose asks nothing', async () => {
   assert.equal(risk.requiresConfirmation(), false);
   assert.doesNotMatch(risk.message(), /sidecar/i);
 });
+
+test('working sessions alone require confirmation before stopping the server', async () => {
+  const risk = createQuitRisk({ getServerHandle: () => ({ getQuitRiskStatus: async () => ({ scheduledTasks: {}, sessionActivity: { runningSessionsCount: 2 } }) }), getServerUrl: () => '' });
+  await risk.refresh();
+  assert.equal(risk.requiresConfirmation(), true);
+  assert.match(risk.message(), /2 working sessions/);
+});

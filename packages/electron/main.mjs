@@ -45,7 +45,7 @@ import { createMacLoginAgent, reconcileMacLoginItems } from './server-service/lo
 import { createPermissionRequest, requestPermissionWhilePresent } from './server-service/notifier.mjs';
 import { createHelperNotifications } from './helper-notifications.mjs';
 import { createNotificationClicks, NOTIFICATION_LINK_TYPE } from './notification-clicks.mjs';
-import { createBackgroundWindowClose, FLUSH_WINDOW_STATE, isLastVisibleMacWindow, bootAddressForWindow, bootRuntimeForWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
+import { createBackgroundWindowClose, isLastVisibleMacWindow, bootAddressForWindow, bootRuntimeForWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
 import { createBackgroundWindowNotifications } from './background-window-notifications.mjs';
 import { ensureToastActivatorShortcut, resolveStartMenuShortcutPath } from './windows-toast-shortcut.mjs';
 import { serverServiceLabel } from './server-service/locales.mjs';
@@ -165,7 +165,7 @@ import {
 } from './linux-autostart.mjs';
 import { reconcileAppImageDesktopEntry } from './linux-desktop-entry.mjs';
 import { unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
-import { keepSessionCookies } from './browser-panel-cookies.mjs';
+import { flushWindowStorage, RENDERER_STORAGE_FLUSH_TIMEOUT_MS } from './renderer-storage.mjs';
 import {
   applyBrowserPanelUserAgent, browserPanelUserAgentOptions, keepCameraFromAppWindows,
   browserPanelPermissionAuditDetails, resolveBrowserPanelContents as requireBrowserPanelContents,
@@ -411,31 +411,7 @@ const shutdownSshSessions = async () => {
   await state.sshShutdownPromise;
 };
 
-const RENDERER_STORAGE_FLUSH_TIMEOUT_MS = 500;
-
-const flushRendererStorage = async () => {
-  const pages = BrowserWindow.getAllWindows()
-    .filter((window) => !window.isDestroyed())
-    .map((window) => window.webContents
-      .executeJavaScript(FLUSH_WINDOW_STATE, true)
-      .catch(() => undefined));
-  const browsingSessions = BROWSING_PARTITIONS.map((partition) => session.fromPartition(partition));
-  const panelCookies = browsingSessions.map((browsingSession) => keepSessionCookies(browsingSession.cookies, {
-    onError: (error) => log.warn('[electron] could not keep a browser panel session cookie:', error?.message || error),
-  })
-    .then(() => browsingSession.cookies.flushStore())
-    .catch((error) => {
-      log.warn('[electron] browser panel cookie flush before quit failed:', error);
-    }));
-  await raceWithTimeout(Promise.all([...pages, ...panelCookies]), RENDERER_STORAGE_FLUSH_TIMEOUT_MS);
-  for (const storageSession of [session.defaultSession, ...browsingSessions]) {
-    try {
-      storageSession.flushStorageData();
-    } catch (error) {
-      log.warn('[electron] storage flush before quit failed:', error);
-    }
-  }
-};
+const flushRendererStorage = () => flushWindowStorage({ BrowserWindow, session, partitions: BROWSING_PARTITIONS, log });
 
 const prepareForQuit = () => {
   void idleUpdateController.stop();
@@ -538,6 +514,7 @@ const requestQuitWithConfirmation = async ({ stopServer = false, relaunch = fals
   const candidate = !relaunch && installOnQuit ? quitUpdateCandidate() : null;
   const plan = await planQuitUpdate({ release: candidate, keepRunning: !stopServer && keepsServerAfterQuit(), server: state.serverHandle });
   if (!(await confirmUserExit({ stopServer: stopServer || plan === 'install', checkQuitRisk: !relaunch }))) return false;
+  if (state.quitInProgress || state.updateInstallPending || state.installingUpdate || systemShutdown.isActive()) return false;
   if (stopServer) state.stopServerOnQuit = true;
   state.quitConfirmed = true; state.quitRequested = true; closeAllDevTunnels();
   await performConfirmedQuit({ relaunch, installOnQuit, candidate, deferred: plan === 'defer' });
@@ -2207,6 +2184,11 @@ const createAllowedBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig
         isMain: browserWindow === state.mainWindow, runtime: browserWindow.__ocEffectiveRuntime || browserWindow.__ocRuntimeConfig,
         hideRelayWindow: () => shouldHideMainWindowToQuake(browserWindow) ? hideQuakeWindow(browserWindow, { restoreFullScreen: false }) : hideWindow(browserWindow, process.platform, { restoreFullScreen: false }),
       });
+    }
+    if (process.platform !== 'darwin' && browserWindow === state.mainWindow && !state.quitRequested && !systemShutdown.isActive() && !state.updateInstallPending && !state.installingUpdate) {
+      event.preventDefault();
+      void requestQuitWithConfirmation();
+      return;
     }
     debounceWindowStatePersist(browserWindow, true);
   });
@@ -4949,12 +4931,11 @@ app.on('before-quit', (event) => {
     return;
   }
 
-  if (!state.quitConfirmed && (process.platform === 'darwin' || unsavedPageGuard.hasAny())) {
+  if (!state.quitConfirmed) {
     event.preventDefault();
     void requestQuitWithConfirmation();
     return;
   }
-
   state.quitRequested = true;
   closeAllDevTunnels();
 
