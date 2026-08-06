@@ -3111,11 +3111,15 @@ async function main(options: WebUiServerOptions = {}) {
     getPort: () => tunnelRuntimeContext.getActivePort(),
     getOpenCodePort: () => openCodePort,
     getTunnelUrl: () => tunnelService.getPublicUrl(),
-    getQuitRiskStatus: () => ({
-      tunnel: { active: Boolean(tunnelService.getPublicUrl()) },
-      scheduledTasks: scheduledTasksRuntime.getStatus(),
-    }),
     getUpdateIdleStatus: () => collectDesktopUpdateIdle({ canReadSessions: () => isOpenCodeReady && !isRestartingOpenCode && globalMessageStreamHub.isConnected() ? desktopUpdateSessions.ensureReady() : false, sessionRuntime, readBackgroundJobs: () => createSessionActivityProbe({ buildOpenCodeUrl, getOpenCodeAuthHeaders }).fetchAllRunningBackgroundJobs(), terminalRuntime, messageQueueRuntime, scheduledTasksRuntime, workflowRuntime, sessionGoalRuntime, sessionAssistRuntime, autoReviewRuntime }),
+    getQuitRiskStatus: () => {
+      const runningSessionsCount = sessionRuntime.getActiveSessionCount();
+      return {
+        tunnel: { active: Boolean(tunnelService.getPublicUrl()) },
+        scheduledTasks: scheduledTasksRuntime.getStatus(),
+        sessionActivity: { hasRunningSessions: runningSessionsCount > 0, runningSessionsCount },
+      };
+    },
     isReady: () => isOpenCodeReady,
     getManagedOpenCodePreflight: () => openCodeLifecycleRuntime.getManagedOpenCodePreflight(),
     restartOpenCode: () => restartOpenCode(),
