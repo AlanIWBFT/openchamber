@@ -75,27 +75,34 @@ type SteerSnapshot = {
   context: Array<{ id: string; text: string; metadata?: ContextPartMetadata }>
 }
 
-const pendingContextBefore = (messages: readonly Message[], messageId: string) => {
+export const canResendSteer = (message: Message) => message.metadata?.openchamberRecoveredQuestionAnswer === undefined
+
+export const pendingSteerContext = (messages: readonly Message[], messageId: string, action: PendingSteerAction) => {
+  const target = messages.findIndex((message) => message.id === messageId)
+  if (target < 0 || (action !== "delete" && !canResendSteer(messages[target]))) return null
   const context: SteerSnapshot["context"] = []
-  for (let index = messages.findIndex((message) => message.id === messageId) - 1; index >= 0; index -= 1) {
+  for (let index = target - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message.role !== "synthetic" || !isPendingInboxMessage(message)) break
-    const page = readContextPart({ metadata: message.metadata })
+    const page = readContextPart(message)
+    if (!page && (message.description || Object.keys(message.metadata ?? {}).length > 0)) break
     const metadata = page?.kind === "shared-page" && page.receivedId ? { openchamberContext: page } : undefined
     context.unshift({ id: message.id, text: message.text, metadata })
   }
   return context
 }
 
-async function readSteer(sessionId: string, messageId: string): Promise<SteerSnapshot> {
+async function readSteer(sessionId: string, messageId: string, action: PendingSteerAction): Promise<SteerSnapshot | null> {
   const { store, directory } = dirStoreForSession(sessionId)
   const state = store.getState()
+  const context = pendingSteerContext(state.message[sessionId] ?? [], messageId, action)
+  if (!context) return null
   const parts = state.part[messageId] ?? []
   return {
     directory,
     text: parts.filter((part): part is TextPart => part.type === "text").map((part) => part.text).join("\n").trim(),
     files: await historyFilesForDraft(parts.filter((part): part is FilePart => part.type === "file")),
-    context: pendingContextBefore(state.message[sessionId] ?? [], messageId),
+    context,
   }
 }
 
@@ -134,7 +141,7 @@ export async function runPendingSteerAction(
   t: Translate,
 ): Promise<SteerWithdrawal["outcome"]> {
   const isCurrent = captureRuntimeInstance()
-  const steer = await readSteer(sessionId, messageId).catch((error: unknown) => {
+  const steer = await readSteer(sessionId, messageId, action).catch((error: unknown) => {
     console.warn("[pending-steer] reading the message failed", error)
     toast.error(t("chat.pendingSteer.toast.withdrawFailed"))
     return null
