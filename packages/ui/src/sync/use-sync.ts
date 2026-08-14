@@ -213,6 +213,26 @@ export function useSync() {
     [messageLoader, touch],
   )
 
+  const ensureMessage = useCallback(
+    async (sessionID: string, messageID: string, targetDirectory: string, signal?: AbortSignal) => {
+      touch(sessionID, targetDirectory)
+      return messageLoader.loadUntil(
+        { directory: targetDirectory, sessionID },
+        { kind: "message", messageID },
+        { signal },
+      )
+    },
+    [messageLoader, touch],
+  )
+
+  const loadCompleteHistory = useCallback(
+    async (sessionID: string, targetDirectory: string) => {
+      touch(sessionID, targetDirectory)
+      await messageLoader.loadComplete({ directory: targetDirectory, sessionID })
+    },
+    [messageLoader, touch],
+  )
+
   const prefetchSession = useCallback(
     async (sessionID: string, targetDirectory: string) => {
       if (getRuntimeKey() !== runtimeKey) return
@@ -289,6 +309,8 @@ export function useSync() {
       refreshSessionRecord: refreshRecord,
       prefetchSession,
       loadMore,
+      ensureMessage,
+      loadCompleteHistory,
       hasMore,
       isLoading,
       isComplete,
@@ -300,7 +322,7 @@ export function useSync() {
         admit: optimisticAdmit,
       },
     }),
-    [syncSession, refreshRecord, prefetchSession, loadMore, hasMore, isLoading, isComplete, recoverPendingQuestions, optimisticAdd, optimisticRemove, optimisticConfirm, optimisticAdmit],
+    [syncSession, refreshRecord, prefetchSession, loadMore, ensureMessage, loadCompleteHistory, hasMore, isLoading, isComplete, recoverPendingQuestions, optimisticAdd, optimisticRemove, optimisticConfirm, optimisticAdmit],
   )
 }
 
