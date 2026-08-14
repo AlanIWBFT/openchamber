@@ -1,5 +1,5 @@
 import { asNonEmptyString, isBoolean, isRecord } from '../shared/guards.js';
-import { extractTextMessages, type MessageRecord, type TextMessage } from './session-text-messages.js';
+import type { TextMessage } from './session-text-messages.js';
 import path from 'node:path';
 import nodeFsPromises from 'node:fs/promises';
 import { OpenCode } from '@opencode/client';
@@ -26,6 +26,7 @@ import { isPinnedMetadata, userStatePatch } from '../session-work/state.js';
 import { z } from 'zod';
 import { resolveUploadFiles, UploadRefusedError } from '../browser-control/uploads.js';
 import type { SessionInfo, ModelInfo, PermissionReplyInput, SessionFormCancelInput, FormInfo } from '@opencode/client';
+import { sessionMessages } from './session-message-projection.js';
 import type { ControlClient } from './opencode-client.js';
 import type { FormValues } from './form-answer.js';
 import type { PageAnswerInput } from './render-page.js';
@@ -488,30 +489,6 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     return { sessionId: sessionID, directory, title: asNonEmptyString(session?.title), inWork: state === 'open', changed };
   };
 
-  const MESSAGE_PAGE_LIMIT = 200;
-  const sessionMessages = async (client: ControlClient, sessionID: string, role: string, limit: number | undefined) => {
-    const fetchLimit = limit === undefined ? undefined : Math.min(MESSAGE_PAGE_LIMIT, Math.max(100, limit * 4));
-    const collected: MessageRecord[] = [];
-    const seenCursors = new Set();
-    let cursor;
-    for (;;) {
-      const response = await client.message.list({
-        sessionID,
-        limit: fetchLimit ?? MESSAGE_PAGE_LIMIT,
-        ...(cursor ? { cursor } : fetchLimit ? { order: 'desc' } : {}),
-      });
-      const raw = Array.isArray(response?.data) ? response.data : [];
-      collected.push(...raw);
-      const next = asNonEmptyString(response?.cursor?.next);
-      if (!next || raw.length === 0 || seenCursors.has(next)) break;
-      if (limit !== undefined && extractTextMessages(collected, role).length >= limit) break;
-      seenCursors.add(next);
-      cursor = next;
-    }
-    const messages = extractTextMessages(collected, role);
-    return limit === undefined ? messages : messages.slice(-limit);
-  };
-
   const waitForIdle = async ({ client, sessionID, timeoutMs, requireActivity, baselineMessageID, startedAt, signal }: { client: ControlClient; sessionID: string; directory: string; timeoutMs: number; requireActivity: boolean; baselineMessageID?: string | undefined; startedAt: number; signal: AbortSignal | undefined }) => {
     const deadline = now() + timeoutMs;
     let observedActivity = false;
@@ -524,7 +501,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       } else if (!requireActivity || observedActivity) {
         return status;
       } else {
-        const messages = await sessionMessages(client, sessionID, 'assistant', 1);
+        const messages = await sessionMessages(client, sessionID, 'assistant', 1, signal);
         const message = messages[0];
         if (message?.completedAt && (baselineMessageID ? message.id !== baselineMessageID : message.completedAt >= startedAt)) {
           return status;
@@ -716,6 +693,13 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       const resolvedSessionDirectory = await resolveSessionDirectory(sessionID);
       if (resolvedSessionDirectory) directory = resolvedSessionDirectory;
     }
+    const messageID = asNonEmptyString(input.messageId);
+    if (action === 'session.fork' && messageID?.startsWith('question-answer:')) {
+      throw new OpenChamberControlError('question-answer IDs are synthetic and cannot be used as session.fork messageId', 400);
+    }
+    if (action === 'session.fork' && messageID?.startsWith('page-answer:')) {
+      throw new OpenChamberControlError('page-answer IDs are synthetic and cannot be used as session.fork messageId', 400);
+    }
     const payload: SessionPayload = {};
     if (directory) payload.directory = directory;
     if (hasText(input.projectId)) payload.projectId = input.projectId.trim();
@@ -740,6 +724,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     if (parentSessionID && !(action === 'session.send' && sessionID === parentSessionID)) {
       payload.promptedBySessionId = parentSessionID;
     }
+    if (messageID) payload.messageId = messageID;
     const startedAt = now();
     let result: SessionActionResult;
     if (action === 'session.create') {
@@ -785,7 +770,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       signal,
     });
     if (input.lastAssistant === true) {
-      publicResult.lastAssistantMessage = (await sessionMessages(client, result.sessionId, 'assistant', 1))[0] || null;
+      publicResult.lastAssistantMessage = (await sessionMessages(client, result.sessionId, 'assistant', 1, signal))[0] || null;
     }
     return { ...publicResult, sessionStatus: status };
   };
@@ -1227,7 +1212,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
             ? await waitForIdle({ client, sessionID, directory, timeoutMs: normalizeWaitTimeoutMs(input.timeout), requireActivity: false, startedAt: now(), signal: options.signal })
             : await sessionStatus(client, sessionID);
           const limit = input.all === true ? undefined : (last ? 1 : positiveInteger(input.limit, 10, 'limit'));
-          return { sessionId: sessionID, directory, role, sessionStatus: currentStatus, messages: await sessionMessages(client, sessionID, role, limit) } satisfies SessionMessagesResult;
+          return { sessionId: sessionID, directory, role, sessionStatus: currentStatus, messages: await sessionMessages(client, sessionID, role, limit, options.signal) } satisfies SessionMessagesResult;
         }
       }
       throw new OpenChamberControlError(`Unsupported OpenChamber action: ${action || 'missing'}`, 400);
