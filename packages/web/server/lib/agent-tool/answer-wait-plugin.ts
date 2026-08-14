@@ -24,7 +24,7 @@ export const answerConnectionLost = (note: string) => String.raw`
 export const ANSWER_FETCH_TIMEOUT = String.raw`
             ...(waiting ? { timeout: false } : {}),`;
 
-export const ANSWER_METADATA = String.raw`, ...(result.ok === true && result.data && typeof result.data.answer === "object" && result.data.answer !== null ? { answer: result.data.answer } : {})`;
+export const ANSWER_METADATA = String.raw`, ...(result.ok === true && typeof result.data?.title === "string" ? { title: result.data.title } : {}), ...(result.ok === true && result.data && typeof result.data.answer === "object" && result.data.answer !== null ? { answer: result.data.answer } : {})`;
 
 export const ANSWER_WAIT_RELEASE = String.raw` finally {
           releaseWait()

@@ -51,9 +51,11 @@ const setup = async ({ withProject = true, chatsInProject = false, chatsAvailabl
       list: async ({ directory } = {}) => ({ data: sessions.filter((session) => !directory || session.location.directory === directory) }),
       active: async () => ({}),
     },
-    message: { list: async ({ sessionID }) => ({ data: prompts
-      .filter((prompt) => prompt.sessionID === sessionID)
-      .map((prompt, index) => ({ id: `msg_${index}`, type: 'user', text: prompt.text, time: { created: index + 1 } })) }) },
+    message: { list: async ({ sessionID, order }) => {
+      const data = prompts.filter((prompt) => prompt.sessionID === sessionID)
+        .map((prompt, index) => ({ id: `msg_${index}`, type: 'user', text: prompt.text, time: { created: index + 1 } }));
+      return { data: order === 'asc' ? data : data.reverse() };
+    } },
     command: { list: async () => ({ data: [] }) },
     config: { get: async () => [] },
     plugin: { list: async () => ({ data: [{ state: { status: 'active' } }] }) },
