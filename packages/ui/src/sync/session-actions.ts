@@ -31,7 +31,6 @@ import { computeSubtreeIds } from "./scoped-blocking-requests"
 import { withUserWorkTitle } from "@/lib/sessionWorkTitle"
 import { opencodeClient, type MessagePage, type SyntheticContextInput } from "@/lib/opencode/client"
 import { withSessionMetadata } from "@/lib/opencode/projection"
-import { findMessagePageItem } from "@/lib/opencode/messagePaging"
 import { toJsonRecord } from "@/lib/opencode/json"
 import { ascendingId } from "@/lib/opencode/ids"
 import { mergeSessionDirectoryMetadata, resolveGlobalSessionDirectory, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
@@ -65,7 +64,7 @@ import { getBtwOriginalSessionID, getBtwSessionID, isBtwSession, withoutBtwSessi
 import { type LinkedIssue } from "@/lib/linkedIssues"
 import { type SessionWork } from "@/lib/sessionWorkMetadata"
 import { closesWorkOnPin, withSessionPinChange, withUserWorkState } from "@/lib/pinnedInWork"
-import { getImperativeSessionMessageLoader } from "./session-message-loader"
+import { getImperativeSessionMessageLoader, hasSessionMessageRequirement, type SessionMessageRequirement } from "./session-message-loader"
 import { cleanupPersistedSessionState } from "./session-deletion-cleanup"
 import { requestSessionArchiveBatch, requestSessionLinksUpdate, requestSessionMetadataUpdate, requestSessionUnarchiveBatch, type SessionArchiveStamp } from "./session-archive-batch"
 import { registerBulkArchiveEchoes, releaseBulkArchiveEchoes } from "./bulk-archive-echo"
@@ -93,10 +92,10 @@ import { readDirectoryStatusSnapshot } from "./directory-recovery-snapshots"
 import { applyForkInheritance } from "@/lib/sessionForkInheritance"
 import { getSessionGoal } from "@/lib/sessionGoalMetadata"
 import { fetchGoalObjectiveContent, writeGoalObjectiveFile } from "@/lib/goalObjectiveFiles"
-import { messagesBefore, messagesFrom } from "./message-ordering"
+import { messagesFrom } from "./message-ordering"
 
-const MESSAGE_REFETCH_LIMIT = 100
 const SEND_CONFIRMATION_REFETCH_LIMIT = 30
+const MESSAGE_REFETCH_LIMIT = 100
 const SEND_CONFIRMATION_REFETCH_ATTEMPTS = 3
 const SEND_CONFIRMATION_REFETCH_BASE_RETRY_MS = 250
 const SEND_CONFIRMATION_RECONNECT_TIMEOUT_MS = 3000
@@ -197,6 +196,22 @@ export function dirStoreForSession(sessionId: string): { store: DirectoryStoreAp
     return { store: dirStoreForDirectory(directory), directory }
   }
   return { store: dirStore(), directory: dir() }
+}
+
+export async function ensureSessionMessageRequirement(
+  sessionId: string,
+  requirement: SessionMessageRequirement,
+): Promise<boolean> {
+  const expectedRuntimeKey = getRuntimeKey()
+  const { store, directory } = dirStoreForSession(sessionId)
+  if (hasSessionMessageRequirement(store.getState().message[sessionId] ?? [], requirement)) return true
+  const loader = getImperativeSessionMessageLoader()
+  if (!loader || !directory) return false
+  const found = await loader.loadUntil({ directory, sessionID: sessionId }, requirement)
+  if (isStaleRuntime(expectedRuntimeKey) || _childStores?.getChild(directory) !== store) {
+    throw new Error("Session history lookup was invalidated")
+  }
+  return found
 }
 
 export function getSessionLastAssistantModel(sessionId: string): { providerID: string; modelID: string } | null {
@@ -553,11 +568,6 @@ function firstUserMessageAtOrAfter(messages: Message[], cutoff: number): Message
 async function fetchSessionMessages(sessionId: string, directory?: string | null): Promise<Message[]> {
   const page = await opencodeClient.getSessionMessages(sessionId, undefined, directory)
   return page.items.map(({ info }) => info)
-}
-
-async function findSessionMessageById(sessionId: string, messageId: string, directory?: string | null): Promise<Message | null> {
-  const found = await findMessagePageItem(sessionId, (item) => item.info.id === messageId, {}, directory)
-  return found?.info ?? null
 }
 
 function descendantRevertCutoff(state: { session: readonly Session[] }, target: Message): number {
@@ -1858,12 +1868,43 @@ export async function optimisticSend(input: {
 
   const targetDirectory = input.directory ?? dir()
   const store = targetDirectory ? dirStoreForDirectory(targetDirectory) : dirStore()
+  let stateBeforeSend = store.getState()
+  let sessionBeforeSend = stateBeforeSend.session.find((session) => session.id === input.sessionId)
+  let revertMessageID = sessionBeforeSend?.revert?.messageID
+  let sessionMessages = stateBeforeSend.message[input.sessionId] ?? []
+  let revertBoundary = revertMessageID
+    ? sessionMessages.findIndex((message) => message.id === revertMessageID)
+    : -1
+
+  while (revertMessageID && revertBoundary < 0) {
+    const expectedRevertMessageID = revertMessageID
+    const loader = getImperativeSessionMessageLoader()
+    if (!loader || !targetDirectory) {
+      throw new Error("Reverted session history is not available yet.")
+    }
+    const found = await loader.loadUntil(
+      { directory: targetDirectory, sessionID: input.sessionId },
+      { kind: "message", messageID: expectedRevertMessageID },
+    )
+    assertRuntimeUnchanged()
+
+    stateBeforeSend = store.getState()
+    sessionBeforeSend = stateBeforeSend.session.find((session) => session.id === input.sessionId)
+    revertMessageID = sessionBeforeSend?.revert?.messageID
+    sessionMessages = stateBeforeSend.message[input.sessionId] ?? []
+    revertBoundary = revertMessageID
+      ? sessionMessages.findIndex((message) => message.id === revertMessageID)
+      : -1
+
+    if (revertMessageID === expectedRevertMessageID && (!found || revertBoundary < 0)) {
+      throw new Error("Reverted session history could not be loaded.")
+    }
+  }
+
+  assertRuntimeUnchanged()
   const sdk = opencodeClient.getSdkClient()
-  const stateBeforeSend = store.getState()
   const markedBusyFromIdle = shouldMarkBusyFromIdle(stateBeforeSend.session_status[input.sessionId], input.markBusy)
-  const sessionBeforeSend = stateBeforeSend.session.find((session) => session.id === input.sessionId)
-  const revertMessageID = sessionBeforeSend?.revert?.messageID
-  const messagesBeforeSend = stateBeforeSend.message[input.sessionId] ?? []
+  const messagesBeforeSend = sessionMessages
   const revertedMessages = messagesFrom(messagesBeforeSend, revertMessageID).filter((message) => !isCachedTranscriptRecord(message))
   const revertedParts = new Map(
     revertedMessages.map((message) => [message.id, stateBeforeSend.part[message.id] ?? []] as const),
@@ -1875,7 +1916,7 @@ export async function optimisticSend(input: {
     ))
     const message = {
       ...stateBeforeSend.message,
-      [input.sessionId]: messagesBefore(messagesBeforeSend, revertMessageID),
+      [input.sessionId]: revertBoundary >= 0 ? sessionMessages.slice(0, revertBoundary) : sessionMessages,
     }
     const part = { ...stateBeforeSend.part }
     for (const revertedMessage of revertedMessages) delete part[revertedMessage.id]
@@ -2573,36 +2614,72 @@ export function revertToMessage(sessionId: string, messageId: string, options?: 
 
 async function stageRevertToMessage(sessionId: string, messageId: string): Promise<NonNullable<Session["revert"]>> {
   const isCurrentRuntime = captureRuntimeInstance()
-  const assertRuntime = () => {
-    if (!isCurrentRuntime()) throw new Error("Runtime changed while staging the revert.")
-  }
   if (isRunningSubagentRunMessage(messageId)) throw new Error("Cannot revert a running subagent entry")
+  const expectedRuntimeKey = getRuntimeKey()
   const { store, directory } = dirStoreForSession(sessionId)
-  const state = store.getState()
+  const assertCurrent = () => {
+    if (!isCurrentRuntime() || isStaleRuntime(expectedRuntimeKey) || (directory && _childStores?.getChild(directory) !== store)) {
+      throw new Error("Revert was invalidated by a runtime or directory change")
+    }
+  }
+  const initialState = store.getState()
+  let targetMsg = initialState.message[sessionId]?.find((message) => message.id === messageId)
+  if (!targetMsg) {
+    await ensureSessionMessageRequirement(sessionId, { kind: "message", messageID: messageId })
+    assertCurrent()
+    targetMsg = store.getState().message[sessionId]?.find((message) => message.id === messageId)
+  }
 
-  const localTarget = state.message[sessionId]?.find((message) => message.id === messageId)
-  const targetMessage = localTarget
-    ?? (await findSessionMessageById(sessionId, messageId, directory))
-  assertRuntime()
-  if (!targetMessage || (targetMessage.role !== "user" && !readSubagentRun(targetMessage))) throw new Error(`Cannot revert session: message ${messageId} was not found`)
+  if (!targetMsg || (targetMsg.role !== "user" && !readSubagentRun(targetMsg))) {
+    throw new Error(`Cannot revert session: prompt or subagent report ${messageId} was not found`)
+  }
 
-  const status = state.session_status[sessionId]
+  const status = initialState.session_status[sessionId]
   if (status && status.type !== "idle") {
     try {
       await opencodeClient.abortSession(sessionId, directory)
     } catch {
-      // ignore abort errors
+      // The stage request checks whether the session can be reverted.
     }
   }
-  assertRuntime()
+  assertCurrent()
+  const contextLoaded = targetMsg.role !== "user" || await ensureSessionMessageRequirement(sessionId, { kind: "message-context", messageID: messageId })
+  assertCurrent()
+  if (!contextLoaded) throw new Error("Revert message context could not be loaded")
+  const loadedState = store.getState()
+  targetMsg = loadedState.message[sessionId]?.find((message) => message.id === messageId)
+  if (!targetMsg || (targetMsg.role !== "user" && !readSubagentRun(targetMsg))) {
+    throw new Error(`Revert target ${messageId} disappeared before staging`)
+  }
 
+  let parts = loadedState.part[messageId] ?? []
+  if (targetMsg.role === "user" && !Object.hasOwn(loadedState.part, messageId)) {
+    try {
+      const record = await opencodeClient.getSessionMessage(sessionId, messageId, directory)
+      assertCurrent()
+
+      // Prefer an event that arrived while the exact read was in flight.
+      const refreshed = store.getState()
+      parts = Object.hasOwn(refreshed.part, messageId) ? refreshed.part[messageId] ?? [] : record.parts
+    } catch (error) {
+      assertCurrent()
+      // Missing parts are already an exceptional cache/data state. Keep this
+      // fallback best-effort: one exact read, no pagination or retry loop.
+      console.error("[sync] Failed to load revert target parts", { sessionId, messageId, error })
+    }
+  }
+  const state = store.getState()
+  targetMsg = state.message[sessionId]?.find((message) => message.id === messageId)
+  if (!targetMsg || (targetMsg.role !== "user" && !readSubagentRun(targetMsg))) {
+    throw new Error(`Revert target ${messageId} disappeared before staging`)
+  }
+
+  // Extract message text for prompt restoration.
   const messages = state.message[sessionId] ?? []
-  const targetMsg = messages.find((m) => m.id === messageId)
   let messageText = ""
   let submittedFileParts: FilePart[] = []
   let submittedContextParts: readonly ContextCarrierPart[] = []
   if (targetMsg && targetMsg.role === "user") {
-    const parts = state.part[messageId] ?? []
     messageText = parts
       .filter((part): part is TextPart => part.type === "text")
       .map((part) => part.text)
@@ -2646,10 +2723,11 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
   let stagedParent: NonNullable<Session["revert"]>
   try {
     if (!(await loadSessionChildren([sessionId]))) throw new Error("Could not load the session's subsessions")
-    assertRuntime()
-    failures = await cascadeRevertToDescendants(getDescendantSessions(sessionId), descendantRevertCutoff(state, targetMessage), assertRuntime)
-    const { session: revertedSession, staged } = await stageAndReadRevert(sessionId, revertMessageID, directory, assertRuntime)
-    const updated = [...store.getState().session]
+    assertCurrent()
+    failures = await cascadeRevertToDescendants(getDescendantSessions(sessionId), descendantRevertCutoff(state, targetMsg), assertCurrent)
+    const { session: revertedSession, staged } = await stageAndReadRevert(sessionId, revertMessageID, directory, assertCurrent)
+    const current = store.getState()
+    const updated = [...current.session]
     const idx = updated.findIndex((s) => s.id === sessionId)
     if (idx >= 0) {
       updated[idx] = revertedSession
@@ -2661,7 +2739,7 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
     }
     stagedParent = staged
   } catch (err) {
-    if (!isCurrentRuntime()) throw err
+    assertCurrent()
     const current = store.getState()
     const rollback = [...current.session]
     const idx = rollback.findIndex((s) => s.id === sessionId)
