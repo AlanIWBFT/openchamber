@@ -32,6 +32,8 @@ origin. The transcript owns the row, its position and its lifetime.
   Send after the current reply and Delete first in its More menu and sheet;
   they call `sync/pending-steer-actions.ts` with the composer that takes text
   back from this transcript (`composerTarget`). History actions stay locked.
+  A recovered question answer offers only Delete among these actions: editing
+  or queueing it would discard the link to its original question.
 - The origin title follows the newest live source session across directories,
   with the title carried by the prompt as a fallback. The row subscribes only
   while it shows an origin and unsubscribes when that origin changes or leaves.

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { OpencodeApiError } from "@/lib/opencode/client"
-import { withdrawFromInbox } from "./pending-steer-actions"
+import type { Metadata, SyntheticMessage, UserMessage } from "@/lib/opencode/model"
+import { pendingSteerContext, withdrawFromInbox } from "./pending-steer-actions"
 
 type Step = "ok" | number
 
@@ -25,6 +26,40 @@ const inbox = (cancel: Step, read: Step) => {
     },
   }
 }
+
+describe("pending steer withdrawal", () => {
+  const prompt: UserMessage = { role: "user", id: "prompt", sessionID: "s", time: { created: 4 }, pending: true, steer: true }
+  const context = (id: string, metadata?: Metadata): SyntheticMessage =>
+    ({ role: "synthetic", id, text: id, metadata, sessionID: "s", time: { created: 1 }, pending: true })
+
+  test("a recovered answer can be deleted but cannot be resubmitted as plain text", () => {
+    const answer = { ...prompt, metadata: { openchamberRecoveredQuestionAnswer: { messageId: "q", toolId: "tool", questions: [], answers: [["Yes"]] } } }
+    expect(pendingSteerContext([answer], prompt.id, "edit")).toBeNull()
+    expect(pendingSteerContext([answer], prompt.id, "queue")).toBeNull()
+    expect(pendingSteerContext([answer], prompt.id, "delete")).toEqual([])
+  })
+
+  test("withdrawal takes only plain and attached context after an independent answer or job result", () => {
+    const independent = [
+      context("card", { openchamberUiBlockAnswer: { block: "card" } }),
+      context("page", { source: "openchamber-page-answer" }),
+      context("share", { source: "openchamber-share-answer" }),
+      context("lead", { openchamberLeadAnswer: { answers: [{ id: "q", at: 1 }] } }),
+      context("shell", { source: "shell", shellID: "sh_1", state: "completed" }),
+      context("script", { source: "codemode", jobID: "job_1", state: "completed" }),
+      context("agent", { source: "subagent", childID: "child", state: "completed" }),
+      { ...context("notice"), description: "Plugin notification" },
+    ]
+    const quote = context("quote", { openchamberContext: { kind: "file-quote", fileLabel: "file.ts", quote: "value", text: "Explain" } })
+    const comment = context("comment", { opencodeComment: { path: "file.ts", comment: "Fix" } })
+    for (const boundary of independent) {
+      const messages = [context("earlier"), boundary, context("plain"), quote, comment, prompt]
+      for (const action of ["edit", "queue", "delete"] as const) {
+        expect(pendingSteerContext(messages, prompt.id, action)).toEqual([{ id: "plain", text: "plain" }, { id: "quote", text: "quote" }, { id: "comment", text: "comment" }])
+      }
+    }
+  })
+})
 
 describe("withdrawFromInbox", () => {
   test("a message gone after the cancel was withdrawn before the agent took it", async () => {

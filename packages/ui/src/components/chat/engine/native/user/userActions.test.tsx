@@ -16,7 +16,7 @@ test('a steer waiting in the inbox offers to edit, defer or delete it; an unecho
     const { createOptimisticItem } = await import('@/sync/optimistic');
     const harness = new ParityHarness();
     const context = await harness.render();
-    const message = (waiting: Pick<UserMessage, 'pending' | 'steer'>) => ({
+    const message = (waiting: Pick<UserMessage, 'pending' | 'steer' | 'metadata'>) => ({
         info: { role: 'user', id: 'msg_steer', sessionID: harness.sessionId, time: { created: 123 }, ...waiting } satisfies UserMessage,
         parts: [{ type: 'text', id: 'part_steer', sessionID: harness.sessionId, messageID: 'msg_steer', text: 'Also run the tests.' }] satisfies Part[],
     });
@@ -36,6 +36,11 @@ test('a steer waiting in the inbox offers to edit, defer or delete it; an unecho
         const held = await menuItems(message({ pending: true, steer: true }));
         expect(held.slice(0, 3)).toEqual(STEER_ACTIONS);
         expect(held).not.toContain('Fork from here');
+
+        const recovered = await menuItems(message({ pending: true, steer: true, metadata: {
+            openchamberRecoveredQuestionAnswer: { messageId: 'msg_q', toolId: 'tool_q', questions: [], answers: [['Yes']] },
+        } }));
+        expect(recovered.filter((label) => STEER_ACTIONS.includes(label ?? ''))).toEqual(['Delete']);
 
         const unechoed = message({ pending: true, steer: true });
         createOptimisticItem(unechoed.info, unechoed.parts);

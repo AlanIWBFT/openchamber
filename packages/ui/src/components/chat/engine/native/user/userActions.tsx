@@ -11,7 +11,7 @@ import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useMessageSelectionStore } from '@/stores/useMessageSelectionStore';
 import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { isUnechoedOptimistic } from '@/sync/optimistic';
-import { runPendingSteerAction, type PendingSteerAction } from '@/sync/pending-steer-actions';
+import { canResendSteer, runPendingSteerAction, type PendingSteerAction } from '@/sync/pending-steer-actions';
 import { setContextObligatoryMessage } from '@/sync/session-actions';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { formatTimestampForDisplay } from '../../../message/timeFormat';
@@ -123,11 +123,11 @@ export function createUserActions(shell: HTMLElement) {
                 void runPendingSteerAction(action, { sessionId: sessionID, messageId: id, composerTarget: context.user?.composerTarget ?? null }, t)
                     .finally(() => { if (atStart === generation) withdrawPending = false; });
             };
-            actions.push(
+            if (canResendSteer(message.info)) actions.push(
                 { id: 'steer-edit', label: t('chat.pendingSteer.action.edit'), icon: 'edit', disabled: withdrawPending, run: steerAction('edit') },
                 { id: 'steer-queue', label: t('chat.pendingSteer.action.sendAfterReply'), icon: 'time', disabled: withdrawPending, run: steerAction('queue') },
-                { id: 'steer-delete', label: t('chat.pendingSteer.action.delete'), icon: 'delete-bin', disabled: withdrawPending, run: steerAction('delete') },
             );
+            actions.push({ id: 'steer-delete', label: t('chat.pendingSteer.action.delete'), icon: 'delete-bin', disabled: withdrawPending, run: steerAction('delete') });
         }
         if (text) {
             if (sheet) actions.push({ id: 'copy', label: t('chat.messageBody.actions.copyMessage'), icon: 'file-copy', run: () => {
