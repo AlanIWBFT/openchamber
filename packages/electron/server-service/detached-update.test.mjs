@@ -3,10 +3,7 @@ import assert from 'node:assert/strict';
 
 import { checkDetachedDesktopUpdate } from './detached-update.mjs';
 
-const STABLE_MIRROR = 'https://downloads.openchamber.dev/desktop/stable/';
-const CANARY_MIRROR = 'https://downloads.openchamber.dev/desktop/canary/';
-const STABLE_GITHUB = 'https://github.com/openchamber/openchamber/releases/latest/download/';
-const CANARY_GITHUB = 'https://github.com/openchamber/openchamber/releases/download/canary/';
+const STABLE_GITHUB = 'https://github.com/AlanIWBFT/openchamber/releases/latest/download/';
 
 afterEach(() => mock.restore());
 
@@ -26,7 +23,7 @@ const serve = (manifests) => {
 const linux = { platform: 'linux', architecture: 'x64' };
 
 test('offers the desktop release without asking npm or reporting usage', async () => {
-  const requests = serve({ [`${STABLE_MIRROR}latest-linux.yml`]: '2.10.0' });
+  const requests = serve({ [`${STABLE_GITHUB}latest-linux.yml`]: '2.10.0' });
   assert.deepEqual(await checkDetachedDesktopUpdate({ ...linux, currentVersion: '2.9.1' }), {
     available: true,
     currentVersion: '2.9.1',
@@ -39,16 +36,12 @@ test('offers the desktop release without asking npm or reporting usage', async (
   assert.equal(requests.every(({ method, body }) => method === 'GET' && body === undefined), true);
 });
 
-test('follows the saved desktop channel, or the channel of the installed build', async () => {
-  serve({
-    [`${STABLE_MIRROR}latest-linux.yml`]: '2.10.0',
-    [`${CANARY_MIRROR}latest-linux.yml`]: '2.10.1-canary.20261219.64',
-  });
+test('uses fork Stable even for old canary settings and installations', async () => {
+  serve({ [`${STABLE_GITHUB}latest-linux.yml`]: '2.10.0' });
   const offered = async (currentVersion, savedChannel) => (await checkDetachedDesktopUpdate({ ...linux, currentVersion, savedChannel })).version;
-  assert.equal(await offered('2.10.0', 'canary'), '2.10.1-canary.20261219.64');
+  assert.equal(await offered('2.10.0', 'canary'), null);
   assert.equal(await offered('2.10.0', 'stable'), null);
-  assert.equal(await offered('2.10.1-canary.20261218.63'), '2.10.1-canary.20261219.64');
-  assert.equal(await offered('2.10.1-canary.20261219.64'), null);
+  assert.equal(await offered('2.10.1-canary.20261218.63'), '2.10.0');
   assert.equal(await offered('2.10.1-canary.20261219.64', 'stable'), '2.10.0');
   assert.equal(await offered('2.11.0', 'stable'), null);
 });
@@ -64,14 +57,12 @@ test('reads the manifest of the installed platform and architecture', async () =
   ]) {
     requests.length = 0;
     await assert.rejects(checkDetachedDesktopUpdate({ platform, architecture, currentVersion: '2.9.1' }));
-    assert.deepEqual(requests.map(({ url }) => url), [`${STABLE_MIRROR}${manifest}`, `${STABLE_GITHUB}${manifest}`]);
+    assert.deepEqual(requests.map(({ url }) => url), [`${STABLE_GITHUB}${manifest}`]);
   }
 });
 
-test('falls back to GitHub, and fails when neither source has a release', async () => {
-  serve({ [`${CANARY_GITHUB}latest-linux.yml`]: '2.10.1-canary.20261219.64' });
-  const canary = await checkDetachedDesktopUpdate({ ...linux, currentVersion: '2.10.0', savedChannel: 'canary' });
-  assert.equal(canary.version, '2.10.1-canary.20261219.64');
+test('reports a missing fork release', async () => {
+  serve({});
   await assert.rejects(
     checkDetachedDesktopUpdate({ ...linux, currentVersion: '2.10.0', savedChannel: 'stable' }),
     /^Error: Unable to check for updates \(HTTP 404\)$/,

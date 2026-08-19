@@ -191,7 +191,6 @@ stopWithoutMainLater();
 const askMain = (method, withoutMain) => (control.hasMain() ? control.requestMain(method, null, { timeoutMs: 10 * 60_000 }) : withoutMain());
 const checkWithoutMain = () => checkDetachedDesktopUpdate({
   currentVersion: launch.appVersion,
-  savedChannel: readSettings().desktopUpdateChannel,
 });
 
 try {

@@ -2,7 +2,7 @@ import { fetchUpdateNotes } from '@openchamber/web/server/lib/changelog/update-n
 import { fetchWithOutboundProxy } from '@openchamber/web/server/lib/outbound-proxy.js';
 import { compareVersions } from '@openchamber/web/server/lib/version-order.js';
 import { resolveUpdaterChannel } from '../updater-channel.mjs';
-import { isCanaryVersion, normalizeUpdateChannel, resolveUpdaterFeed } from '../updater-feed.mjs';
+import { isCanaryVersion, PRODUCTION_UPDATER_FEED } from '../updater-feed.mjs';
 
 const MANIFEST_TIMEOUT_MS = 10_000;
 const MANIFEST_VERSION_RE = /^version:\s*['"]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)['"]?\s*$/m;
@@ -15,10 +15,6 @@ const manifestName = (platform, architecture) => {
   return `${channel}.yml`;
 };
 
-const feedUrl = (feed) => (feed.provider === 'github'
-  ? `https://github.com/${feed.owner}/${feed.repo}/releases/latest/download/`
-  : feed.url);
-
 const readRelease = async (url) => {
   const response = await fetchWithOutboundProxy(url, { signal: AbortSignal.timeout(MANIFEST_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -30,21 +26,19 @@ const readRelease = async (url) => {
 
 export const checkDetachedDesktopUpdate = async ({
   currentVersion,
-  savedChannel,
   platform = process.platform,
   architecture = process.arch,
 }) => {
-  const channel = normalizeUpdateChannel(savedChannel, currentVersion);
   const manifest = manifestName(platform, architecture);
-  const readFrom = (source) => readRelease(new URL(manifest, feedUrl(resolveUpdaterFeed({ channel, source }))).href);
+  const { owner, repo } = PRODUCTION_UPDATER_FEED;
   let release;
   try {
-    release = await readFrom('mirror').catch(() => readFrom('github'));
+    release = await readRelease(`https://github.com/${owner}/${repo}/releases/latest/download/${manifest}`);
   } catch (error) {
     throw new Error(`Unable to check for updates (${error instanceof Error ? error.message : String(error)})`, { cause: error });
   }
   const order = compareVersions(release.version, currentVersion);
-  const available = order > 0 || (order < 0 && channel === 'stable' && isCanaryVersion(currentVersion));
+  const available = order > 0 || (order < 0 && isCanaryVersion(currentVersion));
   return {
     available,
     currentVersion,
