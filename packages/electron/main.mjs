@@ -134,10 +134,7 @@ import { createCopyMenuAction } from './menu-copy-action.mjs';
 import { createFileDownloadSink } from './file-download-sink.mjs';
 import { replaceFileWithRetry } from './windows-file-replace.mjs';
 import {
-  CANARY_MIRROR_UPDATER_FEED,
-  CANARY_UPDATER_FEED,
   PRODUCTION_UPDATER_FEED,
-  STABLE_MIRROR_UPDATER_FEED,
   isCanaryVersion,
   isUpdateChannel,
   normalizeUpdateChannel,
@@ -2962,13 +2959,14 @@ const maybeDownloadUpdateInBackground = () => {
 };
 
 const applyUpdaterChannel = (channel, source = pickUpdaterSource({ mirrorFailedAt: state.updaterMirrorFailedAt })) => {
+  channel = normalizeUpdateChannel(channel);
   if (state.updaterChannel === channel && state.updaterSource === source) return;
   if (state.updaterChannel !== null && state.updaterChannel !== channel) {
     state.pendingUpdate = null;
     void idleUpdateController.noteRelease(null);
   }
   const feed = resolveUpdaterFeed({ testBuild: UPDATER_E2E_BUILD, channel, source });
-  const updaterChannel = [PRODUCTION_UPDATER_FEED, CANARY_UPDATER_FEED, STABLE_MIRROR_UPDATER_FEED, CANARY_MIRROR_UPDATER_FEED].includes(feed)
+  const updaterChannel = feed === PRODUCTION_UPDATER_FEED
     ? resolveUpdaterChannel({ platform: process.platform, architecture: process.arch })
     : null;
   if (updaterChannel) {
@@ -2997,6 +2995,10 @@ const setupAutoUpdater = () => {
   autoUpdater.fullChangelog = true;
   autoUpdater.disableWebInstaller = false;
   autoUpdater.logger = log;
+  if (readSettingsRoot().desktopUpdateChannel !== 'stable') {
+    void mutateSettingsRoot((root) => { root.desktopUpdateChannel = 'stable'; })
+      .catch((error) => log.warn('[electron] could not persist Stable update channel', error));
+  }
   applyUpdaterChannel(readUpdateChannel());
 
   autoUpdater.on('download-progress', (progress) => {

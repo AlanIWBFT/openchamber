@@ -316,7 +316,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     }
     void update.checkForUpdates();
   };
-  const updateChannelControl = updateChannel && (
+  const updateChannelControl = !isDesktopApp && updateChannel && (
     <SettingsChipGroup
       value={updateChannel}
       onChange={(channel) => void chooseUpdateChannel(channel)}
