@@ -70,6 +70,11 @@ export const verifyOpenCodeServer = (dir, { platform, arch, version, runtime }) 
   if (manifest.platform !== platform || manifest.arch !== arch) {
     throw new Error(`Bundled OpenCode server was staged for ${manifest.platform}-${manifest.arch}, expected ${platform}-${arch}`);
   }
+  if (manifest.fork && platform === 'win32') {
+    if (!manifest.recycleHelper || !fs.statSync(path.join(dir, 'assets', manifest.recycleHelper), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('Bundled OpenCode server is missing its recycleHelper');
+    }
+  }
   for (const key of ['nodePty', 'photonWasm']) {
     const file = path.join(dir, 'assets', manifest[key]);
     if (!fs.existsSync(file)) throw new Error(`Bundled OpenCode server is missing ${key}: ${file}`);
