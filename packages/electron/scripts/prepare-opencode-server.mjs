@@ -55,6 +55,7 @@ const nativeTargets = (coreDir, platform, arch) => {
 const main = async () => {
   const platform = process.env.OPENCHAMBER_OPENCODE_SERVER_PLATFORM || process.platform;
   const { node: arch } = resolveTargetArchitecture();
+  if (!(platform === 'win32' || (platform === 'linux' && arch === 'x64'))) throw new Error(`Unsupported local OpenCode target: ${platform}-${arch}`);
   const extra = [];
   const { source, inputs, coreDir, serverVersion, assetsDir, photonWasm, photonFile } = await bundleOpenCodeServer({
     packageRoot: electronRoot,
