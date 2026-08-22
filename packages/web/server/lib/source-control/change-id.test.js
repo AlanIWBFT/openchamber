@@ -166,4 +166,3 @@ describe('readBranchTip', () => {
     await expect(readBranchTip(directory, '--all')).resolves.toBeNull();
   });
 });
-
