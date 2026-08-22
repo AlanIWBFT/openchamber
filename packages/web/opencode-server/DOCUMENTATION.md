@@ -102,7 +102,7 @@ The server reads `.claude` directories only for skills, so either `OPENCODE_DISA
 
 ### Why worker threads are bundled alongside chunks
 
-OpenCode spawns `photon-worker` for image resizing and `claude-folder-worker` for Claude Agent folder operations via `new URL("./<name>.js", import.meta.url)` from modules that land inside `chunks/`. `prepare-opencode-server.mjs` rewrites those specifiers to `.mjs` and bundles both worker entrypoints into `chunks/`, while `photon_rs.js` also falls back to `process.env.OPENCODE_PHOTON_WASM_PATH` because worker threads do not inherit `globalThis.__OPENCODE_PHOTON_WASM_PATH`. Bundling fails if either specifier or entrypoint disappears.
+OpenCode spawns `photon-worker` for image resizing and `claude-folder-worker` for Claude Agent folder operations via `new URL("./<name>.js", import.meta.url)` from modules that land inside `chunks/`. `prepare-opencode-server.mjs` rewrites those specifiers to `.mjs` and bundles both worker entrypoints into `chunks/`, while the fork initializes the worker WASM path from `OPENCODE_PHOTON_WASM_PATH` before importing Photon. Bundling fails if either specifier or entrypoint disappears.
 
 ### Why remote MCPs and chat local MCPs pool by default
 
@@ -117,3 +117,5 @@ Private fallback after a legacy negotiation or refused shared handshake keeps
 the original chat directory. Explicit `cwd`, including relative paths, keeps
 its configured meaning. Paths on macOS retain case so separate directories on
 case-sensitive volumes cannot opt a project into the Chats defaults.
+
+- Set `OPENCHAMBER_OPENCODE_BUN_RUNTIME` to choose the Bun executable that makes the service package. An invalid path fails before preparation. A change to the selected executable invalidates an automatically prepared fork bundle. The packaged server still runs on Electron's Node runtime.
