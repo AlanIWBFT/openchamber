@@ -65,6 +65,7 @@ import {
 import { runGitReadWorkerTask as dispatchGitReadWorkerTask } from './git-read-worker-client.js';
 import type { GitReadInputs, ReadEnvironment, ReadOperation } from './git-read-protocol.js';
 import { runSharedGitReadTask } from './git-read-shared.js';
+import { getProcessBrokerSpawn } from './process-broker.js';
 
 const fsp = fs.promises;
 const _require = createRequire(import.meta.url);
@@ -429,6 +430,9 @@ const createGit = async (directory: string, options: GitOptions = {}) => {
     allowEnvironment,
     ...(timeout ? { timeout } : {}),
   };
+  if (!process.versions.bun && getProcessBrokerSpawn()) {
+    gitOptions.completion = { onClose: true, onExit: false };
+  }
   if (signal) {
     gitOptions.abort = signal;
   }
@@ -2453,11 +2457,15 @@ const listUntrackedFilesBounded = async (repoRoot: string, dirPath: string, limi
     let stallTimer: ReturnType<typeof setTimeout> | null = null;
     let childError: Error | null = null;
     let cancellationError: Error | null = null;
+    const terminate = () => {
+      if (getProcessBrokerSpawn()) child.kill();
+      else killProcessTree(child);
+    };
     const onAbort = () => {
       cancellationError = options.signal?.reason instanceof Error
         ? options.signal.reason
         : Object.assign(new Error('Git read cancelled'), { code: 'ABORT_ERR' });
-      child.kill();
+      terminate();
     };
     const finish = (error?: Error | null) => {
       if (settled) return;
@@ -2473,14 +2481,14 @@ const listUntrackedFilesBounded = async (repoRoot: string, dirPath: string, limi
     const armStallTimer = () => {
       if (stallTimer) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
-        killProcessTree(child);
-        finish(new Error(`git ls-files produced no output for ${GIT_UNTRACKED_LISTING_STALL_TIMEOUT_MS}ms in ${dirPath}`));
+        childError = new Error(`git ls-files produced no output for ${GIT_UNTRACKED_LISTING_STALL_TIMEOUT_MS}ms in ${dirPath}`);
+        terminate();
       }, GIT_UNTRACKED_LISTING_STALL_TIMEOUT_MS);
     };
     armStallTimer();
     child.stdout?.on('data', (chunk) => {
+      if (truncated || childError || cancellationError) return;
       armStallTimer();
-      if (truncated) return;
       pending += chunk.toString('utf8');
       const records = pending.split('\0');
       pending = records.pop() ?? '';
@@ -2489,7 +2497,8 @@ const listUntrackedFilesBounded = async (repoRoot: string, dirPath: string, limi
         paths.push(record);
         if (paths.length > limit) {
           truncated = true;
-          killProcessTree(child);
+          clearTimeout(stallTimer);
+          terminate();
           return;
         }
       }

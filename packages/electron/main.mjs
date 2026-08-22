@@ -174,6 +174,8 @@ import { applyConnectAttemptTimeout } from '@openchamber/web/server/lib/network-
 import { isNetworkAccessBlocked } from '@openchamber/web/server/lib/enterprise-mode.js';
 import { createDesktopLocalClientToken } from '@openchamber/web/server/lib/client-auth/desktop-local-token.js';
 import { createLocalRuntimePreflight, desktopManagedProcessRegistryId } from './local-runtime-preflight.mjs';
+import { resolveDesktopGitBroker } from './desktop-git-broker.mjs';
+import { assignInjectedEnv } from '@openchamber/web/server/lib/injected-env.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1401,6 +1403,11 @@ const spawnLocalServer = async () => {
   } else if (!serverServiceEnabled() && await serviceAnswers(app.getPath('userData'))) {
     attachedToRunningService = true;
     applyApplicationMenu();
+  }
+  if (process.platform === 'win32') {
+    const processBroker = resolveDesktopGitBroker(resourceRoot(), isDev, process.env);
+    if (processBroker) assignInjectedEnv(process.env, { OPENCHAMBER_PROCESS_BROKER_PATH: processBroker });
+    else delete process.env.OPENCHAMBER_PROCESS_BROKER_PATH;
   }
   const handle = serverServiceEnabled() ? await startServerService(config) : await startEmbeddedServer(config);
   reconcileMacLoginItem();

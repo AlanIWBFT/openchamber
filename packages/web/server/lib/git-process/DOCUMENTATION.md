@@ -32,6 +32,12 @@ What git runs and in which folder stays with `../git`: callers still pass the
 binary, `-C <project>` and the environment, and still check that the folder
 answers (`../directory-reachability`) before starting git.
 
+On Windows a configured native broker handles fully qualified executables with
+a fully qualified working directory (or the server's default). A caller that
+passes `git`, `git.exe` or a relative path keeps Node's normal executable lookup
+and its own environment. Sending those names to the broker would disconnect
+its client: the broker protocol accepts only fully qualified paths.
+
 ## Invariants
 
 - `execGit` answers the way `util.promisify(execFile)` does: the same `stdout`

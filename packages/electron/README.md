@@ -12,6 +12,8 @@ Either way the server is `startWebUiServer()` from `@openchamber/web/server/inde
 
 On Windows that server uses four persistent Node Worker Threads for latency-sensitive Git reads (status, pull-request context and file diffs). The threads belong to whichever process hosts the server.
 
+The desktop service and its workers share the NativeAOT `OpenCode.ProcessBroker.exe` from the prepared desktop resources. Choosing a different OpenCode CLI in HMR does not change the Git broker. Node routes `simple-git` through the same launcher as direct Git calls; a standalone Bun web server keeps Bun's normal `simple-git` launch behavior.
+
 Electron loads `entry.mjs`, not `main.mjs`. Electron holds `ready` until the
 entry module's import graph has evaluated, and importing the server module
 graph blocks the main thread for a few hundred milliseconds, so the entry
@@ -357,7 +359,8 @@ the relaunch check, falling back to busy sessions if the full count is unavailab
 On Windows the fork service stages `OpenCode.Windows.RecycleBin.dll` for
 PowerShell Recycle Bin operations and `OpenCode.ProcessBroker.exe` for Git/rg
 process jobs under `resources/opencode-server/assets`. Staged and packaged
-verification requires both assets. The out-of-process broker is x64 on both
+verification requires both assets and checks the broker's GUI subsystem,
+protocol version 2 and NativeAOT identity. The out-of-process broker is x64 on both
 Windows architectures; native Node bindings match the Electron architecture.
 Packaged Windows verification checks the PE subsystem of `OpenChamber.exe`,
 the host that runs `serve.mjs`, before attempting the server version probe.

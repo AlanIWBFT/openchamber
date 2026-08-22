@@ -2,9 +2,11 @@ import { execFile as execFileInServer, spawn as spawnInServer } from 'node:child
 import type { ChildProcess, ExecFileOptions, Serializable, StdioOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
+import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { z } from 'zod';
 import { PROCESS_TITLES, processTitleArgs, titledExecutable } from '../process-title.js';
+import { execFileWithProcessBroker, getProcessBrokerSpawn } from '../git/process-broker.js';
 
 const IDLE_STOP_MS = 60_000;
 
@@ -444,6 +446,10 @@ const forksTheServer = !process.versions.bun;
 
 const gitProcesses = new GitProcessHost();
 
+const fullyQualifiedWindowsPath = (value: string) => path.win32.isAbsolute(value) && path.win32.parse(value).root.length > 1;
+const hasBrokerPaths = (file: string, cwd?: string) => process.platform === 'win32'
+  && fullyQualifiedWindowsPath(file) && (cwd === undefined || fullyQualifiedWindowsPath(cwd));
+
 const execInServer = (file: string, args: string[], { input, ...options }: GitExecOptions) => (
   new Promise<GitOutput>((resolve, reject) => {
     const child = execFileInServer(file, args, { ...options, windowsHide: true }, (error, stdout, stderr) => (
@@ -460,9 +466,26 @@ export function execGit(file: string, args: string[], options?: GitExecOptions &
 export function execGit(file: string, args: string[], options?: GitExecOptions): Promise<GitOutput>;
 export async function execGit(file: string, args: string[], options: GitExecOptions = {}) {
   const withEncoding = { encoding: 'utf8' as const, ...options };
+  if (hasBrokerPaths(file, options.cwd)) {
+    const broker = execFileWithProcessBroker(file, args, {
+      cwd: options.cwd, env: options.env, encoding: withEncoding.encoding, signal: options.signal,
+      ...(options.input !== undefined && { input: options.input }),
+      ...(options.timeout !== undefined && { timeout: options.timeout }),
+      ...(options.maxBuffer !== undefined && { maxBuffer: options.maxBuffer }),
+    });
+    if (broker) return broker;
+  }
   return forksTheServer ? gitProcesses.execFile(file, args, withEncoding) : execInServer(file, args, withEncoding);
 }
 
-export const spawnGit: StartGit = (file, args, options = {}) => (
-  forksTheServer ? gitProcesses.spawn(file, args, options) : spawnInServer(file, args, { ...options, windowsHide: true })
-);
+export const spawnGit: StartGit = (file, args, options = {}) => {
+  const spawn = hasBrokerPaths(file, options.cwd) ? getProcessBrokerSpawn() : null;
+  if (spawn) {
+    const child = spawn(file, args, { cwd: options.cwd, env: options.env });
+    if (!pipedAt(options.stdio, 0)) child.stdin.end();
+    if (!pipedAt(options.stdio, 1)) child.stdout.resume();
+    if (!pipedAt(options.stdio, 2)) child.stderr.resume();
+    return child;
+  }
+  return forksTheServer ? gitProcesses.spawn(file, args, options) : spawnInServer(file, args, { ...options, windowsHide: true });
+};
