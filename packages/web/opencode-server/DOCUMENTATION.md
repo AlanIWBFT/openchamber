@@ -191,7 +191,7 @@ The server reads `.claude` directories only for skills, so either `OPENCODE_DISA
 
 ### Why worker threads are bundled alongside chunks
 
-OpenCode spawns `photon-worker` for image resizing and `claude-folder-worker` for Claude Agent folder operations via `new URL("./<name>.js", import.meta.url)` from modules that land inside `chunks/`. `prepare-opencode-server.mjs` rewrites those specifiers to `.mjs` and bundles both worker entrypoints into `chunks/`, while `photon_rs.js` also falls back to `process.env.OPENCODE_PHOTON_WASM_PATH` because worker threads do not inherit `globalThis.__OPENCODE_PHOTON_WASM_PATH`. Bundling fails if either specifier or entrypoint disappears.
+OpenCode spawns `photon-worker` for image resizing and `claude-folder-worker` for Claude Agent folder operations via `new URL("./<name>.js", import.meta.url)` from modules that land inside `chunks/`. `prepare-opencode-server.mjs` rewrites those specifiers to `.mjs` and bundles both worker entrypoints into `chunks/`, while the fork initializes the worker WASM path from `OPENCODE_PHOTON_WASM_PATH` before importing Photon. Bundling fails if either specifier or entrypoint disappears.
 
 ### Why chat local MCPs pool by default
 
@@ -214,6 +214,11 @@ Before a shell command runs, OpenCode checks it against the permission pattern i
 ### Why the bundle has its own undici pin and not OpenCode's
 
 `@opencode/core` pins `undici` exactly, and its releases move that pin later than undici publishes security fixes. Two copies in the bundle would leave OpenCode's client-certificate requests on the old one. A Bun override scoped to `@opencode/core` gives one copy too, but it moves `bun.lock` to another format version, and an unscoped override would force undici 8 on `node-gyp` and `@electron/get`, which need 6 and 7. Resolving the import while bundling leaves the lockfile alone. OpenCode uses only `Agent` and `fetch` from it, and `@effect/platform-node` accepts any 8.x from 8.12.2.
+### Bundling from the local OpenCode fork
+
+Set `OPENCHAMBER_OPENCODE_BUN_RUNTIME` to choose the Bun executable that makes the service package. An invalid path fails before preparation. A change to the selected executable invalidates an automatically prepared fork bundle. The packaged server still runs on Electron's Node runtime.
+
+The fork checkout already applies `patches/pacote@21.5.1.patch`, including the Git fallback for private repositories. The bundler consumes that patched dependency directly.
 
 ### Why outbound requests stay on HTTP/1.1
 
