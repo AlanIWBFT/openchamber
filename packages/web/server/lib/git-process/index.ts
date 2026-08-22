@@ -85,6 +85,7 @@ export type GitExecOptions = Pick<ExecFileOptions, 'env' | 'windowsHide' | 'maxB
   cwd?: string | undefined;
   encoding?: BufferEncoding | 'buffer';
   input?: string;
+  signal?: AbortSignal | undefined;
 };
 
 export type GitSpawnOptions = Pick<ExecFileOptions, 'env' | 'windowsHide'> & {
@@ -269,11 +270,19 @@ export class GitProcessHost {
   }
 
   execFile(file: string, args: string[], options: GitExecOptions = {}) {
+    const { signal, ...execOptions } = options;
+    let abort: (() => void) | undefined;
     return new Promise<GitOutput>((resolve, reject) => {
+      signal?.throwIfAborted();
       const id = this.begin();
       this.execs.set(id, { resolve, reject });
-      this.send({ kind: 'exec', id, file, args, options: plainOptions(options) });
-    });
+      this.send({ kind: 'exec', id, file, args, options: plainOptions(execOptions) });
+      if (signal) {
+        abort = () => { if (this.execs.has(id)) this.send({ kind: 'kill', id, signal: execOptions.killSignal ?? 'SIGTERM' }); };
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+      }
+    }).finally(() => { if (abort) signal?.removeEventListener('abort', abort); });
   }
 
   spawn(file: string, args: readonly string[], options: GitSpawnOptions = {}) {

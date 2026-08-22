@@ -367,7 +367,7 @@ export const ContextPanelRail: React.FC = () => {
   const changedFilesCount = showsGitBadge ? countChangedFiles(repositories) : 0;
   const { gitDirectory } = repositories;
   const { git } = useRuntimeAPIs();
-  const ensureGitStatus = useGitStore((state) => state.ensureStatus);
+  const ensureGitStatus = useGitStore((state) => state.ensurePassiveStatus);
   const fetchGitStatus = useGitStore((state) => state.fetchStatus);
   React.useEffect(() => {
     if (showsGitBadge || !git || !gitRoot || !gitDirectory || gitDirectory === gitRoot) return;

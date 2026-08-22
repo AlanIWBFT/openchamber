@@ -17,7 +17,7 @@ import {
 import { sessionEvents } from '@/lib/sessionEvents';
 import { selectNestedReposCompleteness } from '@/stores/nestedRepoDiscovery';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useGitStore } from '@/stores/useGitStore';
+import { useGitStore, withPassiveStatusReader } from '@/stores/useGitStore';
 
 const NO_DIRECTORIES: ReadonlySet<string> = new Set();
 const READS_OF_A_SUPERSEDED_STATUS = 3;
@@ -133,7 +133,7 @@ export const useProjectRepositories = (
     const hasTurn = () => ledger.running.get(directory) === turn;
     const ask = (forced: boolean, light: boolean) => fetchStatus(
       directory,
-      git,
+      forced ? git : withPassiveStatusReader(git),
       light ? { silent: true, throwOnError: true, force: forced, mode: 'light' } : { silent: true, throwOnError: true, force: forced },
     ).then(() => true, () => false);
     ledger.running.set(directory, turn);

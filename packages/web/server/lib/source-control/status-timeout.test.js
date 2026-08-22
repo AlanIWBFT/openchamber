@@ -7,20 +7,20 @@ describe('change request status timeout', () => {
   it('returns the provider result and clears the deadline', async () => {
     vi.useFakeTimers();
     const status = { branch: 'feature', changeRequest: null };
-    expect(await withStatusTimeout(Promise.resolve(status), 'GitHub change request status')).toBe(status);
+    expect(await withStatusTimeout(async () => status, 'GitHub change request status')).toBe(status);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('preserves the provider failure and clears the deadline', async () => {
     vi.useFakeTimers();
     const failure = Object.assign(new Error('provider unavailable'), { status: 503 });
-    await expect(withStatusTimeout(Promise.reject(failure), 'GitHub change request status')).rejects.toBe(failure);
+    await expect(withStatusTimeout(async () => { throw failure; }, 'GitHub change request status')).rejects.toBe(failure);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('rejects an unanswered status read at 12 seconds with the provider label', async () => {
     vi.useFakeTimers();
-    const pending = withStatusTimeout(new Promise(() => {}), 'GitLab change request status');
+    const pending = withStatusTimeout(() => new Promise(() => {}), 'GitLab change request status');
     const rejected = expect(pending).rejects.toMatchObject({
       message: 'GitLab change request status timed out after 12000ms',
       code: 'ETIMEDOUT',

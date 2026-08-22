@@ -10,6 +10,8 @@ Packaged builds run the OpenChamber web server as its own long-lived process, st
 
 Either way the server is `startWebUiServer()` from `@openchamber/web/server/index.js`: the service process calls it, or `main.mjs` does when the server stays in main. The Electron window then loads the UI from the local server in development, or from packaged `resources/web-dist` assets in packaged builds.
 
+On Windows that server uses four persistent Node Worker Threads for latency-sensitive Git reads (status, pull-request context and file diffs). The threads belong to whichever process hosts the server.
+
 Electron loads `entry.mjs`, not `main.mjs`. Electron holds `ready` until the
 entry module's import graph has evaluated, and importing the server module
 graph blocks the main thread for a few hundred milliseconds, so the entry
