@@ -111,7 +111,7 @@ The server reads `.claude` directories only for skills, so either `OPENCODE_DISA
 
 ### Why worker threads are bundled alongside chunks
 
-OpenCode spawns `photon-worker` for image resizing and `claude-folder-worker` for Claude Agent folder operations via `new URL("./<name>.js", import.meta.url)` from modules that land inside `chunks/`. `prepare-opencode-server.mjs` rewrites those specifiers to `.mjs` and bundles both worker entrypoints into `chunks/`, while `photon_rs.js` also falls back to `process.env.OPENCODE_PHOTON_WASM_PATH` because worker threads do not inherit `globalThis.__OPENCODE_PHOTON_WASM_PATH`. Bundling fails if either specifier or entrypoint disappears.
+OpenCode spawns `photon-worker` for image resizing and `claude-folder-worker` for Claude Agent folder operations via `new URL("./<name>.js", import.meta.url)` from modules that land inside `chunks/`. `prepare-opencode-server.mjs` rewrites those specifiers to `.mjs` and bundles both worker entrypoints into `chunks/`, while the fork initializes the worker WASM path from `OPENCODE_PHOTON_WASM_PATH` before importing Photon. Bundling fails if either specifier or entrypoint disappears.
 
 ### Why remote MCPs and chat local MCPs pool by default
 
@@ -127,9 +127,11 @@ the original chat directory. Explicit `cwd`, including relative paths, keeps
 its configured meaning. Paths on macOS retain case so separate directories on
 case-sensitive volumes cannot opt a project into the Chats defaults.
 
-### Why pacote's git fallback is rewritten during bundling
+### Bundling from the local OpenCode fork
 
-A plugin installed from a private Git repository first downloads the hosted tarball, which `codeload.github.com` answers with 404, and pacote then falls back to `git clone` with the user's Git credentials. pacote 21.5.1 picks that fallback by testing `er.constructor.name` against `/^Http/`, and minification renames the error class (`HttpErrorGeneral` became `V_`), so the 404 was rethrown and the plugin never installed or updated (#7966). OpenCode carries a fix in its own repository (`patches/pacote@21.5.1.patch`) that tests `statusCode >= 400` or a `TAR_` error code instead; Bun applies it only inside that repository, and the npm packages this server is built from get the unpatched pacote. `pacoteGitFallbackPlugin` in `prepare-opencode-server.mjs` ports that guard to `lib/git.js`; the patch's other hunks, for plugins in a repository subdirectory (`::path:`), are not ported. Bun's `keepNames` would keep the class name in general, but Bun 1.4.4 ignores it (the CLI flag and both `Bun.build` forms give a renamed class), and turning identifier minification off costs 3.5 MB of bundle. Bundling fails when the guard's text is gone: drop the rewrite if pacote fixed the check, or port it.
+Set `OPENCHAMBER_OPENCODE_BUN_RUNTIME` to choose the Bun executable that makes the service package. An invalid path fails before preparation. A change to the selected executable invalidates an automatically prepared fork bundle. The packaged server still runs on Electron's Node runtime.
+
+The fork checkout already applies `patches/pacote@21.5.1.patch`, including the Git fallback for private repositories. The bundler consumes that patched dependency directly.
 
 ### Why outbound requests stay on HTTP/1.1
 
