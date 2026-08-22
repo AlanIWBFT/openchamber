@@ -364,6 +364,8 @@ export function registerProviderRoutes(app: Router, {
     };
 
     const isTransientFailure = (impl: RegisteredProvider, cause: unknown) => {
+      const code = routeError(cause)?.code;
+      if (code === 'ETIMEDOUT' || code === 'GIT_READ_WORKER_UNAVAILABLE') return true;
       const upstreamStatus = upstreamStatusOf(cause);
       if (upstreamStatus === 429 || (isInteger(upstreamStatus) && upstreamStatus >= 500)) return true;
       if (Number.isInteger(upstreamStatus)) return false;
@@ -660,7 +662,7 @@ export function registerProviderRoutes(app: Router, {
       const started = statusCache.begin();
       try {
         const status = await withTimeout(
-          impl.resources.changeRequestStatus({ session, context: trustedContext, directory, branch, remote, force }),
+          (signal) => impl.resources.changeRequestStatus({ session, context: trustedContext, directory, branch, remote, force }, { signal }),
           STATUS_RESOLVE_TIMEOUT_MS,
           `${label} change request status`,
         );
