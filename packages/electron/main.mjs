@@ -93,6 +93,7 @@ import {
   buildWindowChromeOptions, linuxWindowBlur, takeOverQuitSignal,
   wasEarlyWindowClosed,
 } from './early-startup.mjs';
+import { createStartupSingleFlight } from './startup-single-flight.mjs';
 import { sanitizeRuntimeRequestHeaders } from './runtime-request-headers.mjs';
 import {
   LOCAL_HOST_ID,
@@ -205,6 +206,7 @@ const ELECTRON_STARTUP_PERF_PHASES = new Set([
   'electron.app.ready',
   'electron.window.created',
   'electron.main.loaded',
+  'electron.shell-env.ready',
   'electron.server.start',
   'electron.server.ready',
   'electron.navigation.start',
@@ -1200,10 +1202,7 @@ const inheritUserShellEnv = async () => {
   applyLoginShellEnvironment(process.env, shellEnv);
 };
 
-const shouldSkipLocalServer = async () => {
-  await inheritUserShellEnv();
-  return process.env.OPENCHAMBER_SKIP_LOCAL_SERVER === '1';
-};
+const isLocalServerSkipped = () => process.env.OPENCHAMBER_SKIP_LOCAL_SERVER === '1';
 
 const localDesktopUpdater = {
   check: async () => {
@@ -1306,7 +1305,7 @@ const takeBootStatusSnapshot = () => {
   return snapshot;
 };
 
-const spawnLocalServer = async () => {
+const startLocalServer = async () => {
   const serverStartedAt = performance.now();
   recordElectronStartupPerformance('electron.server.start');
   await inheritUserShellEnv();
@@ -1339,6 +1338,7 @@ const spawnLocalServer = async () => {
 };
 
 const keepsServerAfterQuit = () => backgroundServer.keepsRunning() && !state.stopServerOnQuit && !state.updateInstallPending;
+const spawnLocalServer = createStartupSingleFlight(startLocalServer);
 
 const STARTING_SERVER_STOP_LIMIT_MS = 15_000;
 
@@ -2248,6 +2248,15 @@ const createAllowedBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig
     if (initScript) {
       void browserWindow.webContents.executeJavaScript(initScript).catch(() => {});
     }
+    if (
+      process.platform === 'win32' && browserWindow.__ocLabel === 'main' &&
+      !state.startupResolved && !state.quitInProgress &&
+      classifyStartupDocument(browserWindow.webContents.getURL()) === 'splash' &&
+      !browserWindow.isVisible()
+    ) {
+      browserWindow.show();
+      browserWindow.focus();
+    }
   });
 
   browserWindow.webContents.on('did-finish-load', () => {
@@ -2744,27 +2753,22 @@ const isPlainLocalBoot = () => {
 };
 
 const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
+  await inheritUserShellEnv();
+  const skipLocalServer = isLocalServerSkipped();
   const hmrUiPort = process.env.OPENCHAMBER_HMR_UI_PORT || '5173';
   const hmrUiUrl = `http://127.0.0.1:${hmrUiPort}`;
   const usePackagedUi = shouldUsePackagedUi();
-  if (onPlainLocalBoot && usePackagedUi && process.env.OPENCHAMBER_SKIP_LOCAL_SERVER !== '1' && isPlainLocalBoot()) {
+  if (onPlainLocalBoot && usePackagedUi && !skipLocalServer && isPlainLocalBoot()) {
     onPlainLocalBoot(buildPackagedUiUrl('/index.html'));
   }
-  const skipLocalServer = await shouldSkipLocalServer();
   for (const line of describeStartupEnvironmentOverrides({
     skipLocalServer,
     serverUrl: process.env.OPENCHAMBER_SERVER_URL,
   })) {
     log.warn(`[startup] ${line}`);
   }
-  const startupProbePlan = resolveStartupUrlProbePlan({
-    development: isDev,
-    packagedUi: usePackagedUi,
-    skipLocalServer,
-  });
-  const localUrl = skipLocalServer
-    ? null
-    : await spawnLocalServer();
+  const startupProbePlan = resolveStartupUrlProbePlan({ development: isDev, packagedUi: usePackagedUi });
+  const localUrl = skipLocalServer ? null : await spawnLocalServer();
 
   const localUiUrl = usePackagedUi
     ? buildPackagedUiUrl('/index.html')
@@ -4573,28 +4577,7 @@ const isLocalSender = (webContents) => {
     if (url.protocol === `${UI_PROTOCOL}:` && url.hostname === 'app') return true;
     if (isDev && url.origin === `http://127.0.0.1:${process.env.OPENCHAMBER_HMR_UI_PORT || '5173'}`) return true;
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-    if (state.localOrigin) {
-      try {
-        const allowed = new URL(state.localOrigin);
-        if (allowed.origin === url.origin) return true;
-      } catch {
-      }
-    }
-    if (state.sidecarUrl) {
-      try {
-        const allowed = new URL(state.sidecarUrl);
-        if (allowed.origin === url.origin) return true;
-      } catch {
-      }
-    }
-    if (state.localUiUrl) {
-      try {
-        const allowed = new URL(state.localUiUrl);
-        if (allowed.origin === url.origin) return true;
-      } catch {
-      }
-    }
-    return false;
+    return [state.localOrigin, state.sidecarUrl, state.localUiUrl].some((allowed) => sameOrigin(raw, allowed));
   } catch {
     return false;
   }
@@ -5073,7 +5056,7 @@ app.whenReady().then(async () => {
     const { localOrigin, bootOutcome, apiBaseUrl, clientToken, requestHeaders } = await resolveInitialUrl();
     Object.assign(state, { localOrigin, apiBaseUrl, clientToken, bootOutcome: bootOutcome ?? null, requestHeaders: sanitizeRuntimeRequestHeaders(requestHeaders || {}) });
     state.runtimeKey = !isLocalRuntimeUrl(apiBaseUrl) && bootOutcome?.hostId ? `host:${bootOutcome.hostId}` : '';
-    state.startupResolved = !(await shouldSkipLocalServer());
+    state.startupResolved = !isLocalServerSkipped();
     state.initScript = buildInitScript(localOrigin, state.bootOutcome, apiBaseUrl, clientToken, state.requestHeaders);
     log.info('[electron] started in background without window');
     initialStartup.resolve();
