@@ -104,13 +104,19 @@ app.on('child-process-gone', (_event, details) => {
 
 deferAppEventsUntilMainLoads();
 
+const measureShellEnvironmentProbe = async () => {
+  const startedAt = performance.now();
+  await startShellEnvironmentProbe();
+  recordEarlyStartupMark('electron.shell-env.ready', { durationMs: performance.now() - startedAt });
+};
+
 app.whenReady().then(async () => {
   recordEarlyStartupMark('electron.app.ready');
-  if (!shellEnvironmentProbeDelaysWindow) void startShellEnvironmentProbe().catch(() => {});
+  if (!shellEnvironmentProbeDelaysWindow) void measureShellEnvironmentProbe().catch(() => {});
   if (!shouldStartInBackground()) {
     await createEarlyWindow().whenShown;
   }
-  if (shellEnvironmentProbeDelaysWindow) void startShellEnvironmentProbe().catch(() => {});
+  if (shellEnvironmentProbeDelaysWindow) void measureShellEnvironmentProbe().catch(() => {});
   const hmrStartFile = process.env.OPENCHAMBER_ELECTRON_HMR_START_FILE;
   if (!app.isPackaged && hmrStartFile) {
     const deadline = Date.now() + 75_000;

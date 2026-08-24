@@ -538,6 +538,7 @@ const loadWindowsEnv = async () => {
     path.join(appData, 'npm'),
   ];
   return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'path')),
     PATH: [...registryPaths, process.env.PATH, ...commonPaths]
       .filter(Boolean)
       .map(expandWindowsEnvReferences)
