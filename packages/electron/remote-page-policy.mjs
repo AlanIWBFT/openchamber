@@ -15,6 +15,7 @@ export const parseTrayLocale = (value) => (
 );
 
 export const COMMANDS_SAFE_FOR_REMOTE = new Set([
+  'desktop_navigation_ready',
   'desktop_hosts_get',
   'desktop_host_probe',
   'desktop_switch_to_local',
