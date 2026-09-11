@@ -13,6 +13,16 @@ module.exports = async (context) => {
     : path.join(context.appOutDir, 'resources');
   const { readBinaryArchitecture } = await import('./binary-architecture.mjs');
   verifyPackagedAppContents(resourcesPath, { platform: context.electronPlatformName, arch: Arch[context.arch] }, readBinaryArchitecture);
+  if (context.electronPlatformName === 'win32') {
+    const { detectExecutableArch } = await import('./ensure-electron.mjs');
+    const nativePath = path.join(resourcesPath, 'native', 'openchamber_shell.node');
+    const executablePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`);
+    const nativeArch = detectExecutableArch(nativePath);
+    if (!nativeArch || nativeArch !== detectExecutableArch(executablePath)) {
+      throw new Error(`Missing or wrong-architecture Windows shell module at ${nativePath}`);
+    }
+    return;
+  }
   if (context.electronPlatformName !== 'darwin') return;
 
   const executablePath = path.join(contentsPath, 'MacOS', appInfo.productFilename);
