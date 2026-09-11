@@ -171,13 +171,13 @@ import {
 } from './browser-panel-security.mjs';
 import { browserPanelKeyAction, browserPanelMouseAction, runBrowserPanelAction } from './browser-panel-navigation.mjs';
 import { isSpaceId, spaceIdOfPreviewPartition, spacePreviewPartition, spacePreviewProxyConfig } from './space-preview.mjs';
+import { loadWindowsShell } from './windows-shell.mjs';
 import { attachWindowNavigationGuards, findSavedHostForUrl, onlyHostAt, opensHostWindow, savedServerId } from './window-navigation-guards.mjs';
 import { createRelayDevTunnelBridge, tunnelTargetOf } from './relay-dev-tunnel.mjs';
 import { connectDeepLinkPrompt, parsePairingDeepLink } from './pairing-deep-link.mjs';
 import { INSTALL_LINK_TYPES, installLinkEvent, installLinkUrl, takePendingInstalls } from './install-links.mjs';
 import { attachRendererRecovery, takeSafeStart } from './renderer-recovery.mjs';
 import { initializeMainProcessLog } from './main-process-log.mjs';
-import { openWindowsFolder } from '@openchamber/web/server/lib/fs/windows-shell-open.js';
 import { fetchUpdateNotes } from '@openchamber/web/server/lib/changelog/update-notes.js';
 import { compareVersions } from '@openchamber/web/server/lib/version-order.js';
 import { applyConnectAttemptTimeout } from '@openchamber/web/server/lib/network-defaults.js';
@@ -3084,6 +3084,15 @@ const buildPlatformInstalledApps = async (apps) => {
   return buildInstalledApps(apps);
 };
 
+const openValidatedPath = async (validated) => {
+  if (process.platform === 'win32' && validated.stats.isDirectory()) {
+    await loadWindowsShell({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }).openDirectory(validated.path);
+    return;
+  }
+  const errorMessage = await shell.openPath(validated.path);
+  if (errorMessage) throw new Error(`Failed to open path: ${errorMessage}`);
+};
+
 const JETBRAINS_APP_IDS = new Set([
   'pycharm',
   'intellij',
@@ -3737,10 +3746,7 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
       if (appName && process.platform !== 'linux' && process.platform !== 'win32') {
         throw new Error(unsupportedAppSpecificOpenError('paths'));
       }
-      const errorMessage = await shell.openPath(validated.path);
-      if (errorMessage) {
-        throw new Error(`Failed to open path: ${errorMessage}`);
-      }
+      await openValidatedPath(validated);
       return null;
     }
 
@@ -3763,10 +3769,7 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
     case 'desktop_reveal_path': {
       const validated = await validateLocalPath(typeof args.path === 'string' ? args.path.trim() : '');
       if (validated.stats.isDirectory()) {
-        const errorMessage = await shell.openPath(validated.path);
-        if (errorMessage) {
-          throw new Error(`Failed to reveal path: ${errorMessage}`);
-        }
+        await openValidatedPath(validated);
         return null;
       }
 
@@ -3784,7 +3787,7 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
       const validated = await validateLocalPath(projectPath, 'Project path');
       if (process.platform === 'win32') {
         if (appId === 'finder') {
-          await openWindowsFolder(spawn, validated.path);
+          await openValidatedPath(validated);
           return null;
         }
         await runSpecChain(await buildWindowsOpenProjectSpecs({ projectPath: validated.path, appId, appName }), appName);
@@ -3828,7 +3831,11 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
       const validated = await validateLocalPath(filePath, 'File path');
       if (process.platform === 'win32') {
         if (appId === 'finder') {
-          shell.showItemInFolder(validated.path);
+          if (validated.stats.isDirectory()) {
+            await openValidatedPath(validated);
+          } else {
+            shell.showItemInFolder(validated.path);
+          }
           return null;
         }
         await runSpecChain(await buildWindowsOpenFileSpecs({ filePath: validated.path, appId, appName }), appName);
