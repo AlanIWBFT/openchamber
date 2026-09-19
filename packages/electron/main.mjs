@@ -13,7 +13,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import updaterPkg from 'electron-updater';
 import { createDesktopIdleUpdate } from './idle-update-window.mjs';
-import { installDownloadedDesktopUpdate } from './update-install.mjs';
 import { z } from 'zod';
 import { ElectronSshManager } from './ssh-manager.mjs';
 import { collectLocalFileDiagnostics, collectSshBufferDiagnostics } from '@openchamber/web/server/lib/diagnostics/local-files.js';
@@ -22,6 +21,7 @@ import { persistMainWindowState } from './window-state.mjs';
 import { createContextWindowController } from './context-window-controller.mjs';
 import { createWindowGeometryState } from './window-geometry-state.mjs';
 import { attachWindowEvents, isNativeWindowVisible } from './window-events.mjs';
+import { createUpdateInstaller, getUpdateFailureDialogCopy } from './updater-install.mjs';
 import { createTrayController, createTrayLocaleRouter } from './tray.mjs';
 import { buildDockMenuTemplate, buildUnreadJumpList, isJumpListSessionId } from './dock-menu.mjs';
 import { createSessionLinkGate } from './session-link-gate.mjs';
@@ -3295,6 +3295,24 @@ const assertDownloadedUpdateReady = () => {
   }
 };
 
+const installWithOwner = createUpdateInstaller({
+  state,
+  autoUpdater,
+  shutdown: shutdownBackgroundServices,
+  flushStorage: flushRendererStorage,
+  showFailure: () => {
+    const copy = getUpdateFailureDialogCopy(app.getLocale());
+    return dialog.showMessageBox({ type: 'error', title: copy.title, message: copy.detail, buttons: [copy.restart], defaultId: 0, cancelId: 0 });
+  },
+  installPackage: isLinuxPackageInstall() ? () => installLinuxPackage({
+    packageType: readLinuxPackageType(),
+    file: state.pendingUpdate?.downloadedFile,
+    downgrade: state.pendingUpdate?.downgrade === true,
+  }) : undefined,
+  restart: () => { relaunchApp(); app.exit(0); },
+  log,
+});
+
 const installDownloadedUpdate = () => {
   assertDownloadedUpdateReady();
   if (state.updateInstallPending || state.installingUpdate) return null;
@@ -3304,16 +3322,7 @@ const installDownloadedUpdate = () => {
     } catch {
     }
   }
-  return installDownloadedDesktopUpdate({
-    state,
-    autoUpdater,
-    log,
-    shutdownBackgroundServices: () => Promise.all([flushRendererStorage(), shutdownBackgroundServices()]),
-    isLinuxPackageInstall,
-    installLinuxPackage,
-    readLinuxPackageType,
-    performConfirmedQuit,
-  });
+  return installWithOwner();
 };
 
 const idleUpdateController = createDesktopIdleUpdate({

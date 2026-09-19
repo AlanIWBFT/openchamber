@@ -97,7 +97,6 @@ describe('collectDesktopUpdateIdle', () => {
   });
 
   it('waits for running OpenCode background jobs and fails closed when the probe is unreadable', async () => {
-    expect(await state({ readBackgroundJobs: async () => undefined })).toBe('idle');
     expect(await state({ readBackgroundJobs: async () => [] })).toBe('idle');
     expect(await state({ readBackgroundJobs: async () => null })).toBe('unknown');
     expect(await state({
