@@ -331,3 +331,24 @@ export const readHostBlockingRequestsSnapshot = async (
     pageSnapshotObservers.delete(observe);
   }
 };
+
+export const applyGlobalBlockingRequestSnapshot = (
+  rawDirectory: string,
+  snapshot: { kind: 'permissions'; groups: Record<string, PermissionRequest[]> } | { kind: 'forms'; groups: Record<string, FormRequest[]> },
+  sessionIDs?: readonly string[],
+): void => {
+  const directory = normalizeDirectory(rawDirectory);
+  const state = useGlobalBlockingRequestsStore.getState();
+  const reducer = new Reducer(state);
+  const ids = new Set(sessionIDs ?? Object.keys(snapshot.groups));
+  if (!sessionIDs) for (const [id, entry] of state.bySession) if (entry.directory === directory) ids.add(id);
+  for (const id of ids) {
+    const existing = reducer.current(id) ?? { directory, permissions: EMPTY, forms: EMPTY, pages: EMPTY };
+    if (snapshot.kind === 'permissions') {
+      reducer.write(id, { ...existing, directory, permissions: snapshot.groups[id]?.map(toBlockingPermission) ?? EMPTY });
+    } else {
+      reducer.write(id, { ...existing, directory, forms: snapshot.groups[id]?.map(toBlockingForm) ?? EMPTY });
+    }
+  }
+  reducer.publish();
+};
