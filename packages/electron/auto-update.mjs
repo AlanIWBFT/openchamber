@@ -1,6 +1,5 @@
 import { downloadPendingDesktopUpdate } from './updater-check.mjs';
 
-const QUIT_INSTALL_FALLBACK_MS = 5_000;
 const QUERY_SESSION_END_GRACE_MS = 60_000;
 
 export const createSystemShutdownTracker = ({
@@ -107,12 +106,13 @@ export const startBackgroundDesktopUpdateDownload = ({
   if (state.updateDownloadPromise) {
     if (state.updateDownloadVersion !== state.pendingUpdate.version && !state.backgroundDownloadRecheckQueued) {
       state.backgroundDownloadRecheckQueued = true;
-      state.updateDownloadPromise.finally(() => {
+      const recheck = () => {
         state.backgroundDownloadRecheckQueued = false;
         void startBackgroundDesktopUpdateDownload({
           app, autoUpdater, state, log, readAutoUpdateEnabled: isEnabled, isLinuxPackageInstall, platform,
         });
-      });
+      };
+      void state.updateDownloadPromise.then(recheck, recheck);
     }
     return state.updateDownloadPromise;
   }
@@ -125,51 +125,9 @@ export const startBackgroundDesktopUpdateDownload = ({
   });
 };
 
-export const tryInstallUpdateOnQuit = ({
-  app,
-  autoUpdater,
-  state,
-  log,
-  readAutoUpdateEnabled: isEnabled,
-  isLinuxPackageInstall,
-  onFallbackExit,
-  platform = process.platform,
-  fallbackMs = QUIT_INSTALL_FALLBACK_MS,
-}) => {
-  if (!isAutoUpdateSupported({ app, isLinuxPackageInstall, platform })) return false;
-  if (!isEnabled()) return false;
-  if (!state.pendingUpdate?.downloaded) return false;
-
-  let finished = false;
-  let timer;
-  const fallback = (error) => {
-    if (finished) return;
-    finished = true;
-    clearTimeout(timer);
-    autoUpdater.off?.('error', fallback);
-    state.installingUpdate = false;
-    if (error) log.error('[electron] failed to install downloaded update on quit', error);
-    else log.warn('[electron] quit-and-install timed out without exiting; exiting normally');
-    onFallbackExit?.();
-  };
-
-  autoUpdater.once?.('error', fallback);
-  try {
-    state.installingUpdate = true;
-    autoUpdater.autoRunAppAfterInstall = false;
-    log.info(`[electron] installing downloaded update on quit version=${state.pendingUpdate.version}`);
-    autoUpdater.quitAndInstall(true, false);
-    timer = setTimeout(() => fallback(null), fallbackMs);
-    timer.unref?.();
-    return true;
-  } catch (error) {
-    clearTimeout(timer);
-    autoUpdater.off?.('error', fallback);
-    state.installingUpdate = false;
-    log.error('[electron] failed to install downloaded update on quit', error);
-    return false;
-  }
-};
+export const shouldInstallUpdateOnQuit = ({ app, state, readAutoUpdateEnabled, isLinuxPackageInstall, platform = process.platform }) => (
+  isAutoUpdateSupported({ app, isLinuxPackageInstall, platform }) && readAutoUpdateEnabled() && state.pendingUpdate?.downloaded === true
+);
 
 export const downloadDesktopUpdateWithProgress = async ({
   app,

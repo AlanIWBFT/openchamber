@@ -6,7 +6,7 @@ import {
   createSystemShutdownTracker,
   readAutoUpdateEnabled,
   startBackgroundDesktopUpdateDownload,
-  tryInstallUpdateOnQuit,
+  shouldInstallUpdateOnQuit,
 } from './auto-update.mjs';
 
 const noopLog = { info: () => {}, warn: () => {}, error: () => {} };
@@ -68,38 +68,12 @@ test('startBackgroundDesktopUpdateDownload skips when disabled, ineligible, or L
   assert.equal(state.pendingUpdate.downloaded, true);
 });
 
-test('tryInstallUpdateOnQuit disables macOS relaunch and falls back to plain exit on updater error', () => {
-  const calls = [];
-  const emitter = new EventEmitter();
-  const autoUpdater = Object.assign(emitter, {
-    autoRunAppAfterInstall: true,
-    quitAndInstall: (silent, forceRunAfter) => calls.push([silent, forceRunAfter]),
-  });
-  const app = { isPackaged: true, isInApplicationsFolder: () => true };
-  const state = { pendingUpdate: { version: '2.9.0', downloaded: true }, installingUpdate: false };
-
-  // Skips on Linux deb/rpm and when disabled
-  assert.equal(tryInstallUpdateOnQuit({
-    app, autoUpdater, state, log: noopLog, readAutoUpdateEnabled: () => false, isLinuxPackageInstall: () => false, platform: 'darwin',
-  }), false);
-  assert.equal(tryInstallUpdateOnQuit({
-    app, autoUpdater, state, log: noopLog, readAutoUpdateEnabled: () => true, isLinuxPackageInstall: () => true, platform: 'linux',
-  }), false);
-  assert.equal(calls.length, 0);
-
-  // Sets autoRunAppAfterInstall = false and falls back on async updater error
-  let fallbackExits = 0;
-  assert.equal(tryInstallUpdateOnQuit({
-    app, autoUpdater, state, log: noopLog, readAutoUpdateEnabled: () => true, isLinuxPackageInstall: () => false,
-    onFallbackExit: () => { fallbackExits += 1; }, platform: 'darwin', fallbackMs: 60_000,
-  }), true);
-  assert.equal(autoUpdater.autoRunAppAfterInstall, false);
-  assert.deepEqual(calls, [[true, false]]);
-  assert.equal(state.installingUpdate, true);
-
-  emitter.emit('error', new Error('installer missing'));
-  assert.equal(fallbackExits, 1);
-  assert.equal(state.installingUpdate, false);
+test('only eligible downloaded updates can take over normal quit', () => {
+  const options = { app: { isPackaged: true }, state: { pendingUpdate: { downloaded: true } }, readAutoUpdateEnabled: () => true, platform: 'linux' };
+  assert.equal(shouldInstallUpdateOnQuit(options), true);
+  assert.equal(shouldInstallUpdateOnQuit({ ...options, state: {} }), false);
+  assert.equal(shouldInstallUpdateOnQuit({ ...options, isLinuxPackageInstall: () => true }), false);
+  assert.equal(shouldInstallUpdateOnQuit({ ...options, readAutoUpdateEnabled: () => false }), false);
 });
 
 test('createSystemShutdownTracker handles Windows query-session-end grace window and permanent session-end across early and new windows', () => {

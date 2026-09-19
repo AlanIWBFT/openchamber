@@ -2,7 +2,7 @@
 
 ## Ownership
 
-Electron owns native windows, privileged IPC, desktop host credentials, browser-panel sessions, SSH and tunnel lifecycle, the in-process server's startup and shutdown, and staging the target-architecture OpenCode server ([../web/opencode-server/DOCUMENTATION.md](../web/opencode-server/DOCUMENTATION.md)), which the in-process server starts. Shared UI and runtime selection belong to `packages/ui`; the server and relay tunnel client belong to `packages/web`. Build and release constraints live in [scripts/DOCUMENTATION.md](scripts/DOCUMENTATION.md). Commands and platform setup live in [README.md](README.md).
+Electron owns native windows, privileged IPC, desktop host credentials, browser-panel sessions, SSH and tunnel lifecycle, and the connection to the [local OpenChamber service](server-service/DOCUMENTATION.md). The desktop package stages the [target-architecture OpenCode server](../web/opencode-server/DOCUMENTATION.md); OpenChamber starts it. Shared UI and runtime selection belong to `packages/ui`; the server and relay tunnel client belong to `packages/web`. Build and release constraints live in [scripts/DOCUMENTATION.md](scripts/DOCUMENTATION.md). Commands and platform setup live in [README.md](README.md).
 
 ## Invariants
 
@@ -86,7 +86,7 @@ Electron owns native windows, privileged IPC, desktop host credentials, browser-
 - Every exit path flushes renderer caches, session cookies, and Chromium storage before `app.exit()`, which skips unload handlers. Signals use the same backend teardown as confirmed quit so managed children are not orphaned.
 - A main window that used to hide on Close releases its renderer after a bounded storage flush. The app and server stay available to activation and notifications. A direct remote runtime keeps a native notification stream across window recreation. A private-relay window hides on Close so its renderer can keep the tunnel connected. Mini chats retain their own close lifecycle, and detached context windows close with their owner.
 - The tray and Dock keep their latest renderer snapshot while no main window is present. Native notifications continue independently. The snapshot refreshes when the main window returns.
-- The in-process server gets its bounded stop before the detached OpenCode killer is considered. It owns terminals and other services too; external OpenCode remains externally owned. Update installation bounds all cleanup, including SSH, while preserving the backend's own grace period.
+- When quit stops the local server, Electron asks its owner to shut down. The OpenChamber server owns terminals and managed OpenCode; an external OpenCode stays running. Update installation bounds all cleanup, including SSH, while preserving the server's own grace period.
 - One pending update installation owns exit until handoff or failure. Duplicate restart clicks join it. Quit/install flags are set only after backend shutdown succeeds, so closing a window cannot bypass unfinished installation. The IPC result remains pending until quit or an installer error; failure after shutdown relaunches the current version because the embedded server cannot restart in place.
 - The installer error grace period starts after cleanup. Linux package installation detaches the updater error listener because an unrelated check failure during an administrator prompt must not relaunch beneath the running install. Ordinary relaunch defers until its IPC reply can flush; the dev launcher owns dev relaunches and keeps HMR alive.
 - Checks preserve downloaded state for the same version and preserve pending state on feed failure. Only authoritative no-update clears it. The pending record is assigned before fetching notes because download completion can arrive during that await. Cached download completion is authoritative even without an event; an older download never marks a newer record ready.
@@ -202,7 +202,7 @@ Tray image changes cost CPU in both the main process and WindowServer throughout
 
 ### Why a downloaded update waits in the desktop process
 
-The countdown and the installer handoff exist only in the desktop app. The embedded server is the place that already sees every client's sessions, terminals, and scheduled work, so it answers whether this process is idle and the desktop process keeps the queue. The queue stays in memory for the current app run and downloaded release. Quit drops the idle queue; when automatic updates are enabled, `performConfirmedQuit()` hands a downloaded update to `quitAndInstall(true, false)` after `prepareForQuit()`, while `electron-updater`'s raw `autoInstallOnAppQuit` stays off.
+The countdown and the installer handoff exist only in the desktop app. The embedded server is the place that already sees every client's sessions, terminals, and scheduled work, so it answers whether this process is idle and the desktop process keeps the queue. The queue stays in memory for the current app run and downloaded release. Quit drops the idle queue; when automatic updates are enabled, `performConfirmedQuit()` hands a downloaded update to `quitAndInstall(true, false)` through the same installer used by explicit and idle installs, while `electron-updater`'s raw `autoInstallOnAppQuit` stays off.
 
 ### Why the countdown is its own window
 
