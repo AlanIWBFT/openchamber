@@ -1,9 +1,9 @@
 import type { StoreApi } from "zustand"
-import type { FormRequest, PermissionRequest } from "@/lib/opencode/model"
+import { readDirectoryFormSnapshot, readDirectoryPermissionSnapshot } from "./directory-recovery-snapshots"
+import { settleAbsentBlockingRequests, useGlobalBlockingRequestsStore } from "./global-blocking-requests"
 import { isVSCodeRuntime } from "@/lib/desktop"
 import { ChildStoreManager, type DirectoryStore } from "./child-store"
-import { settleAbsentBlockingRequests, useGlobalBlockingRequestsStore } from "./global-blocking-requests"
-import { noteQuestionFormSnapshot, readLiveForms } from "./recoverable-questions"
+import { noteQuestionFormSnapshot } from "./recoverable-questions"
 import { opencodeClient } from "@/lib/opencode/client"
 import { processVSCodeReconciledPermissionAutoAccept } from "./vscode-permission-auto-accept"
 import { toast } from "@/components/ui"
@@ -12,23 +12,16 @@ import { captureRuntimeInstance } from "@/lib/runtime-switch"
 import { isViewedInCurrentSession } from "./viewed-sessions"
 import { getFormToastKey, pendingFormToastIds, FORM_TOAST_DESCRIPTION, formToastAction, pendingPermissionToastIds, openRequestFromToast } from "./sync-request-notifications"
 
-const requestSignature = (items: Array<{ id: string }> | undefined): string => {
-  if (!items || items.length === 0) return ""
-  return items
-    .map((item) => item.id)
-    .sort(cmp)
-    .join("|")
-}
-
-const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
-
 export async function resyncBlockingRequestsForDirectory(
   directory: string,
   store: StoreApi<DirectoryStore>,
   candidateSessionIds?: string[],
-  options?: { includePermissions?: boolean },
+  options?: { includePermissions?: boolean; isStale?: () => boolean },
 ) {
   const isCurrentRuntime = captureRuntimeInstance()
+  const sdk = opencodeClient.getSdkClient()
+  const isStale = () => !isCurrentRuntime() || sdk !== opencodeClient.getSdkClient() || options?.isStale?.() === true
+  if (isStale()) return false
   const before = store.getState()
   const indexedBefore = useGlobalBlockingRequestsStore.getState().bySession
   const candidateIds = new Set<string>(candidateSessionIds ?? [
@@ -42,105 +35,67 @@ export async function resyncBlockingRequestsForDirectory(
   const candidates = Array.from(candidateIds)
   let succeeded = true
 
+  // Re-fetch pending forms that may have been asked during an SSE gap,
+  // reconnect window, or directory materialization gap.
   try {
-    const beforeSignatures = new Map(
-      candidates.map((sessionId) => [sessionId, requestSignature(before.form[sessionId])]),
-    )
-    const applied = await readLiveForms(() => opencodeClient.listPendingForms({ directories: [directory] }), (liveForms) => {
-      if (!isCurrentRuntime()) return false
-      noteQuestionFormSnapshot(directory, liveForms)
-      const grouped: Record<string, FormRequest[]> = {}
-      for (const form of liveForms) {
-        if (!form?.id || !form.sessionID) continue
-        if (!candidateIds.has(form.sessionID)) continue
-        const list = grouped[form.sessionID]
-        if (list) list.push(form)
-        else grouped[form.sessionID] = [form]
-      }
-      for (const sessionId of Object.keys(grouped)) {
-        grouped[sessionId].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      }
-
-      for (const [sessionId, forms] of Object.entries(grouped)) {
-        const knownIds = new Set((before.form[sessionId] ?? []).map((item) => item.id))
-        const isViewed = isViewedInCurrentSession(directory, sessionId)
-        if (isViewed) continue
-        for (const form of forms) {
-          if (knownIds.has(form.id)) continue
-          const toastKey = getFormToastKey(sessionId, form.id)
-          if (!toastKey || pendingFormToastIds.has(toastKey)) continue
-          pendingFormToastIds.add(toastKey)
-          toast.info(form.title, {
-            id: `form-${toastKey}`,
-            description: FORM_TOAST_DESCRIPTION,
-            action: formToastAction(sessionId, directory, form.id),
-          })
-        }
-      }
-
-      store.setState((state: DirectoryStore) => {
-        const merged = { ...state.form }
-        for (const [sessionId, forms] of Object.entries(grouped)) {
-          merged[sessionId] = forms
-        }
-        for (const sessionId of candidates) {
-          if (grouped[sessionId]) continue
-          const beforeSignature = beforeSignatures.get(sessionId) ?? ""
-          const currentSignature = requestSignature(state.form[sessionId])
-          if (currentSignature !== beforeSignature) continue
-          delete merged[sessionId]
-        }
-        return { form: merged }
-      })
-      settleAbsentBlockingRequests(directory, "forms", candidates, indexedBefore, grouped)
-      return true
+    const grouped = await readDirectoryFormSnapshot(store, () => opencodeClient.listPendingForms({ directories: [directory] }), {
+      sessionIDs: candidates,
+      isStale,
+      commit: (form) => {
+        store.setState({ form })
+        settleAbsentBlockingRequests(directory, "forms", candidates, indexedBefore, form)
+        noteQuestionFormSnapshot(directory, Object.values(form).flat())
+      },
     })
-    if (!applied) return false
+    if (isStale()) return false
+
+    for (const [sessionId, forms] of Object.entries(grouped)) {
+      if (!candidateIds.has(sessionId)) continue
+      const knownIds = new Set((before.form[sessionId] ?? []).map((item) => item.id))
+      const isViewed = isViewedInCurrentSession(directory, sessionId)
+      if (isViewed) continue
+      for (const form of forms) {
+        if (knownIds.has(form.id)) continue
+        const toastKey = getFormToastKey(sessionId, form.id)
+        if (!toastKey || pendingFormToastIds.has(toastKey)) continue
+        pendingFormToastIds.add(toastKey)
+        toast.info(form.title, {
+          id: `form-${toastKey}`,
+          description: FORM_TOAST_DESCRIPTION,
+          action: formToastAction(sessionId, directory, form.id),
+        })
+      }
+    }
+
   } catch {
+    // Non-fatal: form resync best-effort
     succeeded = false
   }
 
+  if (isStale()) return false
   if (options?.includePermissions === false) return succeeded
 
+  // Re-fetch pending permissions — same rationale as forms.
   try {
-    const beforeSignatures = new Map(
-      candidates.map((sessionId) => [sessionId, requestSignature(before.permission[sessionId])]),
-    )
-    const pendingPermissions = await opencodeClient.listPendingPermissions({ directories: [directory] })
-    if (!isCurrentRuntime()) return false
-    const grouped: Record<string, PermissionRequest[]> = {}
-    for (const permission of pendingPermissions) {
-      if (!permission?.id || !permission.sessionID) continue
-      if (!candidateIds.has(permission.sessionID)) continue
-      const list = grouped[permission.sessionID]
-      if (list) list.push(permission)
-      else grouped[permission.sessionID] = [permission]
-    }
-    for (const sessionId of Object.keys(grouped)) {
-      grouped[sessionId].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    }
-
-    if (isVSCodeRuntime()) {
-      const acceptedIdsBySession = new Map<string, Set<string>>()
-      await Promise.all(Object.entries(grouped).flatMap(([sessionId, permissions]) =>
-        permissions.map(async (permission) => {
-          if (!(await processVSCodeReconciledPermissionAutoAccept(permission, directory))) return
-          const accepted = acceptedIdsBySession.get(sessionId) ?? new Set<string>()
-          accepted.add(permission.id)
-          acceptedIdsBySession.set(sessionId, accepted)
-        }),
-      ))
-
-      for (const sessionId of Object.keys(grouped)) {
-        const acceptedIds = acceptedIdsBySession.get(sessionId)
-        if (!acceptedIds) continue
-        const remaining = (grouped[sessionId] ?? []).filter((permission) => !acceptedIds.has(permission.id))
-        if (remaining.length > 0) grouped[sessionId] = remaining
-        else delete grouped[sessionId]
-      }
-    }
+    const grouped = await readDirectoryPermissionSnapshot(store, () => opencodeClient.listPendingPermissions({ directories: [directory] }), {
+      sessionIDs: candidates,
+      isStale,
+      settle: isVSCodeRuntime() ? async (permissions) => {
+        const accepted = new Set<string>()
+        await Promise.all(permissions.filter((permission) => candidateIds.has(permission.sessionID)).map(async (permission) => {
+          if (await processVSCodeReconciledPermissionAutoAccept(permission, directory)) accepted.add(permission.id)
+        }))
+        return accepted
+      } : undefined,
+      commit: (permission) => {
+        store.setState({ permission })
+        settleAbsentBlockingRequests(directory, "permissions", candidates, indexedBefore, permission)
+      },
+    })
+    if (isStale()) return false
 
     for (const [sessionId, permissions] of Object.entries(grouped)) {
+      if (!candidateIds.has(sessionId)) continue
       const knownIds = new Set((before.permission[sessionId] ?? []).map((item) => item.id))
       const isViewed = isViewedInCurrentSession(directory, sessionId)
       if (isViewed) continue
@@ -157,22 +112,8 @@ export async function resyncBlockingRequestsForDirectory(
       }
     }
 
-    store.setState((state: DirectoryStore) => {
-      const merged = { ...state.permission }
-      for (const [sessionId, permissions] of Object.entries(grouped)) {
-        merged[sessionId] = permissions
-      }
-      for (const sessionId of candidates) {
-        if (grouped[sessionId]) continue
-        const beforeSignature = beforeSignatures.get(sessionId) ?? ""
-        const currentSignature = requestSignature(state.permission[sessionId])
-        if (currentSignature !== beforeSignature) continue
-        delete merged[sessionId]
-      }
-      return { permission: merged }
-    })
-    settleAbsentBlockingRequests(directory, "permissions", candidates, indexedBefore, grouped)
   } catch {
+    // Non-fatal: permission resync best-effort
     succeeded = false
   }
   return succeeded
@@ -184,5 +125,5 @@ export async function resyncBlockingRequestsForActiveDirectory(
 ) {
   const store = childStores.getChild(directory)
   if (!store) return
-  await resyncBlockingRequestsForDirectory(directory, store)
+  await resyncBlockingRequestsForDirectory(directory, store, undefined, { isStale: () => childStores.getChild(directory) !== store })
 }

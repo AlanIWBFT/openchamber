@@ -1,5 +1,6 @@
 import { resetGlobalBlockingRequests, useGlobalBlockingRequestsStore } from "../global-blocking-requests"
-import { describe, expect, test, afterEach, beforeEach, jest, mock } from "bun:test"
+import { describe, expect, test, afterEach, beforeEach, jest, mock, spyOn } from "bun:test"
+import { OpenCode } from "@opencode/client"
 import { create, type StoreApi } from "zustand"
 import type { SyncEvent, ToolTransition } from "@/lib/opencode/events"
 import type { FormRequest, PermissionRequest, ToolInput } from "@/lib/opencode/model"
@@ -11,6 +12,7 @@ let pendingFormsInFlight: Promise<FormRequest[]> | undefined
 let pendingPermissionsResponse: PermissionRequest[] = []
 let pendingFormsShouldThrow = false
 let pendingPermissionsShouldThrow = false
+const sdkEpoch = OpenCode.make({ baseUrl: "http://recovery.test" })
 
 mock.module("@/lib/opencode/client", () => ({
   opencodeClient: {
@@ -27,6 +29,7 @@ mock.module("@/lib/opencode/client", () => ({
     getDirectory: () => "/repo",
     getSession: async (id: string) => ({ id, directory: "/repo", title: id, time: { created: 1, updated: 1 } }),
     cancelForm: async () => true,
+    getSdkClient: () => sdkEpoch,
     getScopedSdkClient: () => ({}),
     setDirectory: () => undefined,
   },
@@ -121,6 +124,9 @@ import { cancelForm, deferQuestionsAfterSend, setActionRefs } from "../session-a
 import { getRuntimeKey } from "@/lib/runtime-switch"
 import { sessionEvents } from "@/lib/sessionEvents"
 import { subscribeFileTreeChanges, type FileTreeChange } from "@/lib/fileTreeChanges"
+import * as desktop from "@/lib/desktop"
+import * as permissionAutoAccept from "../vscode-permission-auto-accept"
+import { readDirectoryFormSnapshot, recordDirectoryRecoveryEvent } from "../directory-recovery-snapshots"
 const {
   createEventRoutingIndex,
   handleEvent,
@@ -161,6 +167,49 @@ function createDirectoryStore(initial: Partial<State>): StoreApi<DirectoryStore>
 }
 
 describe("resyncBlockingRequestsForDirectory", () => {
+  test("session-only recovery does not suppress an overlapping full-directory form recovery", async () => {
+    const store = createDirectoryStore({})
+    const form = buildForm()
+    let release!: (forms: FormRequest[]) => void
+    const full = readDirectoryFormSnapshot(store, () => new Promise((resolve) => { release = resolve }), {
+      commit: (form) => store.setState({ form }),
+    })
+    pendingFormsResponse = [form]
+    await resyncBlockingRequestsForDirectory("/repo", store, ["ses_b"], { includePermissions: false })
+    release([form])
+    await full
+    expect(store.getState().form.ses_a).toEqual([form])
+  })
+
+  test("VS Code auto-accept preserves a new permission in another candidate session", async () => {
+    const store = createDirectoryStore({})
+    const incoming = buildPermission({ id: "perm_new", sessionID: "ses_b" })
+    pendingPermissionsResponse = [buildPermission()]
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => { markEntered = resolve })
+    let release!: (accepted: boolean) => void
+    const approval = new Promise<boolean>((resolve) => { release = resolve })
+    const runtime = spyOn(desktop, "isVSCodeRuntime")
+    runtime.mockReturnValue(true)
+    const approve = spyOn(permissionAutoAccept, "processVSCodeReconciledPermissionAutoAccept").mockImplementation(async () => {
+      markEntered()
+      return approval
+    })
+    try {
+      const recovery = resyncBlockingRequestsForDirectory("/repo", store, ["ses_a", "ses_b"])
+      await entered
+      recordDirectoryRecoveryEvent(store, { type: "permission.asked", properties: incoming })
+      store.setState({ permission: { ses_b: [incoming] } })
+      release(true)
+      await recovery
+      expect(store.getState().permission).toEqual({ ses_b: [incoming] })
+    } finally {
+      release(false)
+      approve.mockRestore()
+      runtime.mockRestore()
+    }
+  })
+
   beforeEach(() => {
     listPendingFormsCalls.length = 0
     listPendingPermissionsCalls.length = 0
