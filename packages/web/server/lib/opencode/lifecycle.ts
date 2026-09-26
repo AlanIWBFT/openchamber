@@ -933,7 +933,8 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     await applyOpencodeBinaryFromSettings({ strict: true });
     assertNotShuttingDown();
     const resolvedBinary = ensureOpencodeCliEnv();
-    const preflight = checkOpenCodeBinary(resolveManagedOpenCodeLaunchSpec(resolvedBinary));
+    const launch = resolveManagedOpenCodeLaunchSpec(resolvedBinary);
+    const preflight = checkOpenCodeBinary(launch);
     managedPreflight = preflight.then(() => true, () => false);
     await preflight;
     assertNotShuttingDown();
@@ -965,13 +966,15 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
     const inheritedEnv = overlayEnvironment({ ...shellEnv, ...process.env, PATH: envPath }, getUserEnvironment());
 
-    try {
-      const topUp = topUpV1SessionMigration({ env: inheritedEnv });
-      if (topUp && topUp.status !== 'skipped') {
-        console.log('[OpenCode] V1 session migration top-up:', topUp);
+    if (process.env.OPENCHAMBER_RUNTIME !== 'desktop' && launch?.wrapperType !== 'bundled-server') {
+      try {
+        const topUp = topUpV1SessionMigration({ env: inheritedEnv });
+        if (topUp && topUp.status !== 'skipped') {
+          console.log('[OpenCode] V1 session migration top-up:', topUp);
+        }
+      } catch (error) {
+        console.warn('[OpenCode] V1 session migration top-up failed:', error instanceof Error ? error.message : error);
       }
-    } catch (error) {
-      console.warn('[OpenCode] V1 session migration top-up failed:', error instanceof Error ? error.message : error);
     }
 
     const processEnv = stripAppImageLauncherEnv(stripAppImageArgv0Leak(prepareManagedOpenCodeEnv(assignInjectedEnv(
