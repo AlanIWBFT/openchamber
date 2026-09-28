@@ -3,13 +3,12 @@ import { app, BrowserWindow, nativeTheme, protocol, screen } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawnSync } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { readWindowsEnvironmentSnapshot } from './windows-shell.mjs';
 import { createShellEnvironmentLoader } from './shell-environment.mjs';
 import { isSplashColor } from './remote-page-policy.mjs';
 import { clearAppImageArgv0FromProcessEnv } from '@openchamber/web/server/lib/inherited-env.js';
-import { WINDOWS_REGISTRY_PATH_KEYS, expandWindowsEnvReferences, parseWindowsRegistryPath, windowsRegistryPathQuery } from '@openchamber/web/server/lib/opencode/windows-registry-path.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const isDev = process.env.OPENCHAMBER_ELECTRON_DEV === '1' || !app.isPackaged;
@@ -470,25 +469,7 @@ export const takeDeferredAppEvents = () => {
   return deferredAppEvents.splice(0);
 };
 
-const execFileAsync = promisify(execFile);
-
-const readWindowsRegistryPath = async (key) => {
-  const { command, args } = windowsRegistryPathQuery(key);
-  try {
-    const { stdout } = await execFileAsync(command, args, {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 10_000,
-      signal: shellEnvironmentAbort.signal,
-    });
-    return parseWindowsRegistryPath(stdout).value;
-  } catch {
-    return '';
-  }
-};
-
 const loadWindowsEnv = async () => {
-  const registryPaths = await Promise.all(WINDOWS_REGISTRY_PATH_KEYS.map(readWindowsRegistryPath));
   const homeDir = os.homedir();
   const localAppData = process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
   const appData = process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
@@ -500,13 +481,12 @@ const loadWindowsEnv = async () => {
     path.join(localAppData, 'Programs', 'Cursor', 'resources', 'app', 'bin'),
     path.join(appData, 'npm'),
   ];
-  return {
-    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'path')),
-    PATH: [...registryPaths, process.env.PATH, ...commonPaths]
-      .filter(Boolean)
-      .map(expandWindowsEnvReferences)
-      .join(path.delimiter),
-  };
+  return readWindowsEnvironmentSnapshot({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    commonPaths,
+  });
 };
 
 export const shellEnvironmentAbort = new AbortController();
