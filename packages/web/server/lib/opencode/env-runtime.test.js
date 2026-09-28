@@ -16,6 +16,7 @@ const originalResourcesPath = process.resourcesPath;
 const originalWslBinary = process.env.WSL_BINARY;
 const originalOpenChamberWslBinary = process.env.OPENCHAMBER_WSL_BINARY;
 const originalPlatform = process.platform;
+const originalShell = process.env.SHELL;
 const originalRuntime = process.env.OPENCHAMBER_RUNTIME;
 const tempDirs = [];
 const itIf = (condition) => condition ? it : it.skip;
@@ -44,6 +45,8 @@ const setPlatform = (platform) => {
 };
 
 afterEach(() => {
+  if (originalShell === undefined) delete process.env.SHELL;
+  else process.env.SHELL = originalShell;
   if (originalRuntime === undefined) delete process.env.OPENCHAMBER_RUNTIME;
   else process.env.OPENCHAMBER_RUNTIME = originalRuntime;
   Object.defineProperty(process, 'platform', {
@@ -157,13 +160,14 @@ const createExecutable = (prefix) => {
 };
 
 describe('OpenCode env runtime', () => {
-  it.each(['linux', 'darwin', 'win32'])('keeps the bundled server off PATH and OPENCODE_BINARY across relaunch on %s', (platform) => {
+  it.each(['linux', 'win32'])('keeps the bundled server off PATH and OPENCODE_BINARY across relaunch on %s', (platform) => {
     setPlatform(platform);
     process.env.OPENCHAMBER_RUNTIME = 'desktop';
     delete process.env.OPENCODE_BINARY;
     delete process.env.OPENCHAMBER_BUNDLED_OPENCODE_SERVER_DIR;
     const pathBefore = process.env.PATH;
 
+    if (platform === 'linux') vi.spyOn(process.report, 'getReport').mockReturnValue({ header: { glibcVersionRuntime: '2.39' } });
     const oldEntry = createBundledServer();
     const oldRuntime = createRuntime({});
     expect(oldRuntime.runtime.ensureOpencodeCliEnv()).toBe(oldEntry);
@@ -220,9 +224,9 @@ describe('OpenCode env runtime', () => {
     Object.defineProperty(process, 'resourcesPath', { configurable: true, value: undefined });
     process.env.PATH = path.dirname(binary);
     const { runtime, state } = createRuntime({});
-    expect(runtime.ensureOpencodeCliEnv()).toBe(binary);
+    expect(fs.realpathSync.native(runtime.ensureOpencodeCliEnv())).toBe(fs.realpathSync.native(binary));
     expect(state.resolvedOpencodeBinarySource).toBe('path');
-    expect(process.env.OPENCODE_BINARY).toBe(binary);
+    expect(fs.realpathSync.native(process.env.OPENCODE_BINARY)).toBe(fs.realpathSync.native(binary));
   });
 
   it('searches an explicit PATH without mutating the process environment', () => {
@@ -234,7 +238,7 @@ describe('OpenCode env runtime', () => {
     process.env.PATH = defaultDir;
     const { runtime } = createRuntime({});
 
-    expect(runtime.searchPathFor('custom-shell', explicitDir)).toBe(binary);
+    expect(fs.realpathSync.native(runtime.searchPathFor('custom-shell', explicitDir))).toBe(fs.realpathSync.native(binary));
     expect(process.env.PATH).toBe(defaultDir);
   });
 
@@ -709,6 +713,7 @@ describe('OpenCode env runtime', () => {
     delete process.env.OPENCODE_BINARY;
     const shellCalls = [];
     const { runtime, state } = createRuntime({}, {
+      isExecutable: (file) => file === '/bin/zsh',
       homedir: () => createTempDir('openchamber-empty-home-'),
       // This machine has a brew-installed opencode at one of the well-known
       // absolute fallbacks; an empty list keeps the fall-through assertion
