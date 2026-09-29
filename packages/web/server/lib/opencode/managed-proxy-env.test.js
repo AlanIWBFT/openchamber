@@ -12,8 +12,8 @@ const listen = async (handler) => {
   return server;
 };
 
-const runChild = async (env, program) => {
-  const child = spawn(process.execPath, ['-e', program], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+const runChild = async (env, program, nodeArgs = []) => {
+  const child = spawn(process.execPath, [...nodeArgs, '-e', program], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -65,12 +65,12 @@ describe('the managed OpenCode child behind a proxy', () => {
 
   it.skipIf(!nodeHonorsProxyEnv(process.versions.node))('sends its outbound requests through the proxy and keeps loopback direct', async () => {
     const stand = await startStand();
-    const { env } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, {
+    const { env, nodeArgs } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, {
       wrapperType: 'bundled-server',
       nodeVersion: process.versions.node,
       env: { ELECTRON_RUN_AS_NODE: '1' },
     });
-    const result = await runChild(env, stand.program);
+    const result = await runChild(env, stand.program, nodeArgs);
     expect(result.code, result.stderr).toBe(0);
     const tunnels = Number(process.versions.undici.split('.')[0]) < 8;
     const path = tunnels ? '/v1/chat' : 'http://models.proxy-test.invalid/v1/chat';
@@ -81,11 +81,10 @@ describe('the managed OpenCode child behind a proxy', () => {
 
   it('the same child without the flag would bypass the proxy', async () => {
     const stand = await startStand();
-    const { env } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, { wrapperType: 'bundled-server', nodeVersion: process.versions.node });
-    expect(env.NODE_USE_ENV_PROXY).toBe('1');
-    const unflagged = { ...env };
-    delete unflagged.NODE_USE_ENV_PROXY;
-    const result = await runChild(unflagged, stand.program);
+    const { env, nodeArgs } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, { wrapperType: 'bundled-server', nodeVersion: '24.5.0' });
+    expect(nodeArgs).toEqual(['--use-env-proxy']);
+    expect(env.NODE_USE_ENV_PROXY).toBeUndefined();
+    const result = await runChild(env, stand.program);
     expect(JSON.parse(result.stdout).outbound).toMatch(/^failed/);
     expect(stand.proxied).toEqual([]);
   });

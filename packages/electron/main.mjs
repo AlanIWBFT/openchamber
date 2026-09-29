@@ -165,7 +165,7 @@ import {
 } from './browser-panel-security.mjs';
 import { browserPanelKeyAction, browserPanelMouseAction, runBrowserPanelAction } from './browser-panel-navigation.mjs';
 import { isSpaceId, spaceIdOfPreviewPartition, spacePreviewPartition, spacePreviewProxyConfig } from './space-preview.mjs';
-import { loadWindowsShell } from './windows-shell.mjs';
+import { createInjectedProxyEnvironment, loadWindowsShell } from './windows-shell.mjs';
 import { attachWindowNavigationGuards, findSavedHostForUrl, opensHostWindow } from './window-navigation-guards.mjs';
 import { createRelayDevTunnelBridge, tunnelTargetOf } from './relay-dev-tunnel.mjs';
 import { connectDeepLinkPrompt, parsePairingDeepLink } from './pairing-deep-link.mjs';
@@ -471,9 +471,12 @@ const isLinuxPackageInstall = () => process.platform === 'linux'
   && app.isPackaged
   && ['deb', 'rpm'].includes(readLinuxPackageType());
 
+const injectedProxyEnvironment = createInjectedProxyEnvironment(process.env);
+
 const devRelaunchExitCode = Number(process.env.OPENCHAMBER_ELECTRON_DEV_RELAUNCH_EXIT_CODE) || null;
 
 const relaunchApp = () => {
+  injectedProxyEnvironment.clear();
   if (devRelaunchExitCode) return devRelaunchExitCode;
   if (isLinuxPackageInstall()) relaunchAfterExit();
   else app.relaunch();
@@ -501,6 +504,7 @@ const performConfirmedQuit = async ({ relaunch = false, installOnQuit = true } =
   } catch (error) {
     log.warn('[electron] background shutdown failed:', error);
   } finally {
+    if (installAfterQuit && !systemShutdown.isActive()) injectedProxyEnvironment.clear();
     if (installAfterQuit && !systemShutdown.isActive() && tryInstallUpdateOnQuit({ app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall, onFallbackExit: () => app.exit(0) })) return;
     app.exit(relaunch ? relaunchApp() : 0);
   }
@@ -1212,6 +1216,11 @@ import { provideLoginShellEnvSnapshot } from '@openchamber/web/server/lib/openco
 const inheritUserShellEnv = async () => {
   const shellEnv = await startShellEnvironmentProbe();
   provideLoginShellEnvSnapshot(shellEnv);
+  if (process.platform === 'win32' && shellEnv) {
+    for (const [key, value] of Object.entries(shellEnv)) {
+      if (process.env[key] === undefined) injectedProxyEnvironment.remember(key, value);
+    }
+  }
   applyLoginShellEnvironment(process.env, shellEnv);
 };
 
@@ -3063,6 +3072,7 @@ const installDownloadedUpdate = () => {
     } catch {
     }
   }
+  injectedProxyEnvironment.clear();
   return installDownloadedDesktopUpdate({
     state,
     autoUpdater,
