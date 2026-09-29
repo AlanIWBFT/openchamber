@@ -11,6 +11,11 @@ const MIN_BUNDLED_NODE_MINOR_FOR_22 = 16;
 const MIN_BUNDLED_NODE_MAJOR_AFTER_22 = 24;
 const nodeCompatibilityCache = new Map<string, boolean>();
 
+export const bundledNodeProxyArgs = (env: NodeJS.ProcessEnv): string[] => {
+  if (env.NODE_USE_ENV_PROXY !== undefined || /(?:^|\s)--(?:no-)?use-env-proxy(?:\s|$)/.test(env.NODE_OPTIONS ?? '')) return [];
+  return env.http_proxy || env.HTTP_PROXY || env.https_proxy || env.HTTPS_PROXY ? ['--use-env-proxy'] : [];
+};
+
 export type BundledOpenCodeServerLaunch = {
   binary: string;
   args: string[];

@@ -12,6 +12,7 @@ import { overlayEnvironment } from '../environment/variables.js';
 import { recordStartupPerformance } from '../diagnostics/startup-performance.js';
 import { topUpV1Migration } from './v1-migration-topup.js';
 import { attachSharedService, restoreSharedServiceState, type SharedOpenCodeServiceConnector } from './shared-service.js';
+import { bundledNodeProxyArgs } from './bundled-opencode-server.js';
 import { serverDiagnosticJournal } from '../diagnostics/server-journal.js';
 import type { ChildProcess } from 'node:child_process';
 import type { Application } from '../shared/http-contracts.js';
@@ -592,6 +593,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       launchWrapperType = launchSpec.wrapperType || null;
       binary = launchSpec.binary;
       args = [...(Array.isArray(launchSpec.args) ? launchSpec.args : []), ...args];
+      if (launchWrapperType === 'bundled-server') args.unshift(...bundledNodeProxyArgs(processEnv));
     }
 
     const pathValue = processEnv?.PATH ?? '';
