@@ -1,12 +1,13 @@
 import { keepSessionCookies } from './browser-panel-cookies.mjs';
+import { FLUSH_WINDOW_STATE } from './background-window-close.mjs';
 
-const RENDERER_STORAGE_FLUSH_TIMEOUT_MS = 500;
+export const RENDERER_STORAGE_FLUSH_TIMEOUT_MS = 500;
 
 export const flushDesktopStorage = async ({ BrowserWindow, session, partitions, log }) => {
   const pages = BrowserWindow.getAllWindows()
     .filter((window) => !window.isDestroyed())
     .map((window) => window.webContents
-      .executeJavaScript("window.dispatchEvent(new Event('openchamber:flush-persisted-state'))", true)
+      .executeJavaScript(FLUSH_WINDOW_STATE, true)
       .catch(() => undefined));
   const browsingSessions = partitions.map((partition) => session.fromPartition(partition));
   const panelCookies = browsingSessions.map((browsingSession) => keepSessionCookies(browsingSession.cookies, {

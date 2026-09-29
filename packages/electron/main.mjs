@@ -36,7 +36,7 @@ import { createBackgroundServer, createServerServiceCommands } from './server-se
 import { createMacLoginAgent, reconcileMacLoginItems } from './server-service/login-agent.mjs';
 import { createNativeNotifier, createPermissionRequest, requestPermissionWhilePresent } from './server-service/notifier.mjs';
 import { createNotificationClicks, NOTIFICATION_LINK_TYPE } from './notification-clicks.mjs';
-import { createBackgroundWindowClose, FLUSH_WINDOW_STATE, isLastVisibleMacWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
+import { createBackgroundWindowClose, isLastVisibleMacWindow, requiresDesktopTrayListener, retainWindowRuntimes, targetForWindowReopen, updateWindowRuntime } from './background-window-close.mjs';
 import { createBackgroundWindowNotifications } from './background-window-notifications.mjs';
 import { ensureToastActivatorShortcut, resolveStartMenuShortcutPath } from './windows-toast-shortcut.mjs';
 import { serverServiceLabel } from './server-service/locales.mjs';
@@ -113,7 +113,7 @@ import { assertUpdaterCapability, enableMacosDirectContentsUpdates, readLinuxPac
 import { relaunchAfterExit } from './linux-relaunch.mjs';
 import { installLinuxPackage } from './linux-package-install.mjs';
 import { checkForDesktopUpdate, markDesktopUpdateDownloaded } from './updater-check.mjs';
-import { createSystemShutdownTracker, downloadDesktopUpdateWithProgress, handleDesktopUpdatePreferenceCommand, isAutoUpdateSupported, readAutoUpdateEnabled, startBackgroundDesktopUpdateDownload, tryInstallUpdateOnQuit } from './auto-update.mjs';
+import { createSystemShutdownTracker, downloadDesktopUpdateWithProgress, handleDesktopUpdatePreferenceCommand, isAutoUpdateSupported, readAutoUpdateEnabled, startBackgroundDesktopUpdateDownload, shouldInstallUpdateOnQuit } from './auto-update.mjs';
 import { resolveUpdaterChannel } from './updater-channel.mjs';
 import { convertShortcutComboToAccelerator, MINI_CHAT_GLOBAL_SHORTCUT_SETTING_KEY, normalizeStoredShortcutCombo, selectMiniChatGlobalShortcutAction } from './mini-chat-global-shortcut.mjs';
 import {
@@ -154,7 +154,7 @@ import {
 } from './linux-autostart.mjs';
 import { reconcileAppImageDesktopEntry } from './linux-desktop-entry.mjs';
 import { unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
-import { keepSessionCookies } from './browser-panel-cookies.mjs';
+import { prepareDesktopQuit, flushDesktopStorage, RENDERER_STORAGE_FLUSH_TIMEOUT_MS } from './desktop-quit.mjs';
 import {
   applyBrowserPanelUserAgent, keepCameraFromAppWindows,
   browserPanelPermissionAuditDetails,
@@ -163,7 +163,7 @@ import {
 import { browserPanelKeyAction, browserPanelMouseAction, runBrowserPanelAction } from './browser-panel-navigation.mjs';
 import { isSpaceId, spaceIdOfPreviewPartition, spacePreviewPartition, spacePreviewProxyConfig } from './space-preview.mjs';
 import { attachWindowNavigationGuards } from './window-navigation-guards.mjs';
-import { loadWindowsShell } from './windows-shell.mjs';
+import { createInjectedProxyEnvironment, loadWindowsShell } from './windows-shell.mjs';
 import { createRelayDevTunnelBridge } from './relay-dev-tunnel.mjs';
 import { parsePairingDeepLink } from './pairing-deep-link.mjs';
 import { INSTALL_LINK_TYPES, installLinkEvent, installLinkUrl, takePendingInstalls } from './install-links.mjs';
@@ -420,88 +420,21 @@ const shutdownBackgroundServices = () => {
   return state.backgroundShutdownPromise;
 };
 
-const RENDERER_STORAGE_FLUSH_TIMEOUT_MS = 500;
-
-const flushRendererStorage = async () => {
-  const pages = BrowserWindow.getAllWindows()
-    .filter((window) => !window.isDestroyed())
-    .map((window) => window.webContents
-      .executeJavaScript(FLUSH_WINDOW_STATE, true)
-      .catch(() => undefined));
-  const browsingSessions = BROWSING_PARTITIONS.map((partition) => session.fromPartition(partition));
-  const panelCookies = browsingSessions.map((browsingSession) => keepSessionCookies(browsingSession.cookies, {
-    onError: (error) => log.warn('[electron] could not keep a browser panel session cookie:', error?.message || error),
-  })
-    .then(() => browsingSession.cookies.flushStore())
-    .catch((error) => {
-      log.warn('[electron] browser panel cookie flush before quit failed:', error);
-    }));
-  await Promise.race([
-    Promise.all([...pages, ...panelCookies]),
-    new Promise((resolve) => setTimeout(resolve, RENDERER_STORAGE_FLUSH_TIMEOUT_MS)),
-  ]);
-  for (const storageSession of [session.defaultSession, ...browsingSessions]) {
-    try {
-      storageSession.flushStorageData();
-    } catch (error) {
-      log.warn('[electron] storage flush before quit failed:', error);
-    }
-  }
-};
-
-const prepareForQuit = ({ installingUpdate = false } = {}) => {
-  if (state.quitPrepared) return;
-  state.quitPrepared = true;
-  void idleUpdateController.stop();
-  state.quitInProgress = true;
-  state.quitRequested = true;
-  state.quitConfirmed = true;
-  state.installingUpdate = installingUpdate;
-  state.quitConfirmationPending = false;
-
-  if (state.trayController) {
-    try {
-      state.trayController.destroy();
-    } catch {
-    }
-    state.trayController = null;
-  }
-  if (state.trayFocusListener) {
-    app.removeListener('browser-window-focus', state.trayFocusListener);
-    state.trayFocusListener = null;
-  }
-  try {
-    globalShortcut.unregisterAll();
-  } catch {
-  }
-  if (state.miniChatFocusListener) {
-    app.removeListener('browser-window-focus', state.miniChatFocusListener);
-    state.miniChatFocusListener = null;
-  }
-
-  if (state.mainWindow && !state.mainWindow.isDestroyed()) {
-    try {
-      debounceWindowStatePersist(state.mainWindow, true);
-    } catch {
-    }
-  }
-
-  for (const browserWindow of BrowserWindow.getAllWindows()) {
-    if (!browserWindow.isDestroyed()) browserWindow.hide();
-  }
-
-  setDesktopKeepAwakeActive(false);
-
-  return Promise.all([flushRendererStorage(), shutdownBackgroundServices(), windowGeometryState.settled()]);
-};
+const flushRendererStorage = () => Promise.all([
+  flushDesktopStorage({ BrowserWindow, session, partitions: BROWSING_PARTITIONS, log }),
+  windowGeometryState.settled(),
+]);
 
 const isLinuxPackageInstall = () => process.platform === 'linux'
   && app.isPackaged
   && ['deb', 'rpm'].includes(readLinuxPackageType());
 
+const injectedProxyEnvironment = createInjectedProxyEnvironment(process.env);
+
 const devRelaunchExitCode = Number(process.env.OPENCHAMBER_ELECTRON_DEV_RELAUNCH_EXIT_CODE) || null;
 
 const relaunchApp = () => {
+  injectedProxyEnvironment.clear();
   if (devRelaunchExitCode) return devRelaunchExitCode;
   if (isLinuxPackageInstall()) relaunchAfterExit();
   else app.relaunch();
@@ -516,20 +449,18 @@ const performConfirmedQuit = async ({ relaunch = false, installOnQuit = true } =
     return;
   }
   if (state.quitInProgress) return;
-  state.quitInProgress = true;
   backgroundWindowNotifications.stop();
-  const osShuttingDown = systemShutdown.isActive();
-  const effectiveInstallOnQuit = installOnQuit && !osShuttingDown;
-  log.info('[electron] quit started', { pid: process.pid, relaunch, installOnQuit: effectiveInstallOnQuit, systemShutdown: osShuttingDown });
-  const installAfterQuit = !relaunch && effectiveInstallOnQuit && state.pendingUpdate?.downloaded === true && isDesktopAutoUpdateEnabled();
-  if (installAfterQuit) state.stopServerOnQuit = true;
-
+  log.info('[electron] quit started', { pid: process.pid, relaunch, installOnQuit });
+  prepareDesktopQuit({ state, idleUpdateController, app, BrowserWindow, globalShortcut, debounceWindowStatePersist, setDesktopKeepAwakeActive });
+  if (!relaunch && installOnQuit && !systemShutdown.isActive() && shouldInstallUpdateOnQuit({ app, state, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall })) {
+    await installWithOwner({ onQuit: true });
+    return;
+  }
   try {
-    await prepareForQuit();
+    await Promise.all([flushRendererStorage(), shutdownBackgroundServices()]);
   } catch (error) {
     log.warn('[electron] background shutdown failed:', error);
   } finally {
-    if (installAfterQuit && !systemShutdown.isActive() && tryInstallUpdateOnQuit({ app, autoUpdater, state, log, readAutoUpdateEnabled: isDesktopAutoUpdateEnabled, isLinuxPackageInstall, onFallbackExit: () => app.exit(0) })) return;
     state.allowWindowClose = true;
     app.exit(relaunch ? relaunchApp() : 0);
   }
@@ -592,6 +523,10 @@ const requestQuitWithConfirmation = async ({ stopServer = false } = {}) => {
 const sshManager = new ElectronSshManager({
   settingsFilePath: settingsFilePath(),
   appVersion: APP_VERSION,
+  chooseForkWebPackage: async () => {
+    const result = await dialog.showOpenDialog({ title: 'Select the OpenChamber fork Web package for the SSH host', properties: ['openFile'], filters: [{ name: 'Web package', extensions: ['tgz'] }] });
+    return result.canceled ? null : result.filePaths[0];
+  },
   emit: (event, detail) => emitToAllWindows(event, detail),
 });
 
@@ -1273,6 +1208,11 @@ import { provideLoginShellEnvSnapshot } from '@openchamber/web/server/lib/openco
 const inheritUserShellEnv = async () => {
   const shellEnv = await startShellEnvironmentProbe();
   provideLoginShellEnvSnapshot(shellEnv);
+  if (process.platform === 'win32' && shellEnv) {
+    for (const [key, value] of Object.entries(shellEnv)) {
+      if (process.env[key] === undefined) injectedProxyEnvironment.remember(key, value);
+    }
+  }
   applyLoginShellEnvironment(process.env, shellEnv);
 };
 
@@ -3189,6 +3129,8 @@ const installWithOwner = createUpdateInstaller({
   autoUpdater,
   shutdown: shutdownBackgroundServices,
   flushStorage: flushRendererStorage,
+  beforeInstall: () => injectedProxyEnvironment.clear(),
+  exit: () => app.exit(0),
   showFailure: () => {
     const copy = getUpdateFailureDialogCopy(app.getLocale());
     return dialog.showMessageBox({ type: 'error', title: copy.title, message: copy.detail, buttons: [copy.restart], defaultId: 0, cancelId: 0 });

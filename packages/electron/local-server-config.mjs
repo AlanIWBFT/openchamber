@@ -78,7 +78,7 @@ export const applyLocalServerEnv = (env, config, { distDir, registryId, opencode
     OPENCHAMBER_DESKTOP_NOTIFY: 'true',
     OPENCHAMBER_UI_PASSWORD: config.uiPassword ?? undefined,
     OPENCHAMBER_SKIP_API_COMPRESSION: env.OPENCHAMBER_SKIP_API_COMPRESSION || 'true',
-    NO_PROXY: env.NO_PROXY || 'localhost,127.0.0.1',
-    no_proxy: env.no_proxy || 'localhost,127.0.0.1',
+    NO_PROXY: env.NO_PROXY ?? env.no_proxy ?? 'localhost,127.0.0.1,::1',
+    no_proxy: env.no_proxy ?? env.NO_PROXY ?? 'localhost,127.0.0.1,::1',
   });
 };

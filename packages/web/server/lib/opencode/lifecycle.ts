@@ -521,7 +521,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     const binary = launchSpec?.binary || sourceBinary;
     const launchWrapperType = launchSpec?.binary && launchSpec.wrapperType || null;
     const prefixArgs = launchSpec?.binary && Array.isArray(launchSpec.args) ? launchSpec.args : [];
-    const args = [...prefixArgs, ...managedServeArgs(hostname, port)];
+    const args = [...spawnEnv.nodeArgs, ...prefixArgs, ...managedServeArgs(hostname, port)];
     if (launchWrapperType) console.log(`Launching OpenCode via ${launchWrapperType}: ${binary}`);
 
     const pathValue = processEnv?.PATH ?? '';
@@ -986,7 +986,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         const { processEnv } = await prepareManagedEnvironment();
         const spawnEnv = managedOpenCodeSpawnEnv(processEnv, launch);
         adoptedProxy = spawnEnv.proxy;
-        return { launch, version, env: spawnEnv.env };
+        return { launch: { ...launch, args: [...spawnEnv.nodeArgs, ...launch.args] }, version, env: spawnEnv.env };
       },
     });
     try {
