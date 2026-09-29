@@ -1,4 +1,5 @@
 import { BRACKETED_IPV6_LOOPBACK, resolveOutboundProxyEnv } from '../outbound-proxy.js';
+import { bundledNodeProxyArgs } from './bundled-opencode-server.js';
 import type { ProcessEnvironment } from '../environment/variables.js';
 
 export type ManagedOpenCodeProxy =
@@ -38,7 +39,8 @@ export const managedOpenCodeProxyEnv = (env: NodeJS.ProcessEnv, runtime: Managed
   }
   const wrapper = runtime.wrapperType ?? null;
   if (!wrapper || !NODE_WRAPPERS.has(wrapper)) return { env: vars, proxy: { state: 'env' } };
-  if (bypassesAll || wrapper !== 'bundled-server' || nodeHonorsProxyEnv(runtime.nodeVersion)) return { env: { ...vars, NODE_USE_ENV_PROXY: '1' }, proxy: { state: 'env' } };
+  if (wrapper !== 'bundled-server') return { env: { ...vars, NODE_USE_ENV_PROXY: '1' }, proxy: { state: 'env' } };
+  if (bypassesAll || nodeHonorsProxyEnv(runtime.nodeVersion)) return { env: vars, proxy: { state: 'env' } };
   return { env: vars, proxy: { state: 'unsupported-node', nodeVersion: runtime.nodeVersion ?? null } };
 };
 
@@ -58,8 +60,13 @@ export const managedOpenCodeSpawnEnv = (processEnv: ProcessEnvironment | undefin
   if (proxy.state === 'unsupported-node') {
     console.warn(`[OpenCode] HTTP_PROXY/HTTPS_PROXY is set, but OpenCode runs on Node ${proxy.nodeVersion ?? '(unknown version)'}, which cannot send requests through a proxy (Node 22.21+ or 24.5+ can). Model calls, web fetches and remote MCP servers will go direct.`);
   }
-  const preload = env.NODE_USE_ENV_PROXY && env.NO_PROXY !== '*' && NODE_WRAPPERS_WITHOUT_OWN_DISPATCHER.has(launch?.wrapperType ?? '');
-  return { env: { ...base, ...env }, args: [...(preload ? [NODE_IPV6_LOOPBACK_PRELOAD] : []), ...(launch?.args ?? [])], proxy };
+  const childEnv = { ...base, ...env };
+  const nodeArgs = launch?.wrapperType === 'bundled-server' && proxy.state === 'env' && childEnv.NO_PROXY !== '*'
+    ? bundledNodeProxyArgs(childEnv) : [];
+  if (env.NODE_USE_ENV_PROXY && env.NO_PROXY !== '*' && NODE_WRAPPERS_WITHOUT_OWN_DISPATCHER.has(launch?.wrapperType ?? '')) {
+    nodeArgs.push(NODE_IPV6_LOOPBACK_PRELOAD);
+  }
+  return { env: childEnv, proxy, args: [...nodeArgs, ...(launch?.args ?? [])] };
 };
 
 export const MANAGED_PROXY_KEYS = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'NODE_USE_ENV_PROXY'];

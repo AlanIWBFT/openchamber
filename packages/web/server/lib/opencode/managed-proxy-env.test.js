@@ -68,14 +68,14 @@ describe('the managed OpenCode child behind a proxy', () => {
 
   it.skipIf(!nodeHonorsProxyEnv(process.versions.node))('sends its outbound requests through the proxy and keeps loopback direct', async () => {
     const stand = await startStand();
-    const { env } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, {
+    const { env, args } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, {
       wrapperType: 'bundled-server',
       nodeVersion: process.versions.node,
       env: { ELECTRON_RUN_AS_NODE: '1' },
     });
     // The bundled server replaces Node's dispatcher before its first request.
     const http1Fetch = new URL('../../../opencode-server/http1-fetch.mjs', import.meta.url).href;
-    const result = await runChild(env, ['-e', `import(${JSON.stringify(http1Fetch)}).then((module) => module.useHttp1ForFetch()).then(() => ${stand.program})`]);
+    const result = await runChild(env, [...args, '-e', `import(${JSON.stringify(http1Fetch)}).then((module) => module.useHttp1ForFetch()).then(() => ${stand.program})`]);
     expect(result.code, result.stderr).toBe(0);
     const tunnels = Number(process.versions.undici.split('.')[0]) < 8;
     const path = tunnels ? '/v1/chat' : 'http://models.proxy-test.invalid/v1/chat';
@@ -113,18 +113,18 @@ describe('the managed OpenCode child behind a proxy', () => {
     const args = (env, wrapperType) => managedOpenCodeSpawnEnv(env, { wrapperType, nodeVersion: '24.22.1', args: ['opencode'] }).args;
     const proxied = { HTTP_PROXY: 'http://corp:3128' };
     expect(args(proxied, 'node-launcher')).toEqual([expect.stringMatching(/^--import=data:/), 'opencode']);
-    for (const wrapperType of ['bundled-server', 'native-wrapper', 'bun-shebang', 'cmd-wrapper', null]) expect(args(proxied, wrapperType)).toEqual(['opencode']);
+    expect(args(proxied, 'bundled-server')).toEqual(['--use-env-proxy', 'opencode']);
+    for (const wrapperType of ['native-wrapper', 'bun-shebang', 'cmd-wrapper', null]) expect(args(proxied, wrapperType)).toEqual(['opencode']);
     expect(args({}, 'node-launcher')).toEqual(['opencode']);
     expect(args({ ...proxied, NO_PROXY: '*' }, 'node-launcher')).toEqual(['opencode']);
   });
 
   it('the same child without the flag would bypass the proxy', async () => {
     const stand = await startStand();
-    const { env } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, { wrapperType: 'bundled-server', nodeVersion: process.versions.node });
-    expect(env.NODE_USE_ENV_PROXY).toBe('1');
-    const unflagged = { ...env };
-    delete unflagged.NODE_USE_ENV_PROXY;
-    const result = await runChild(unflagged, ['-e', stand.program]);
+    const { env, args } = managedOpenCodeSpawnEnv({ PATH: process.env.PATH, http_proxy: stand.proxyUrl }, { wrapperType: 'bundled-server', nodeVersion: '24.5.0' });
+    expect(args).toEqual(['--use-env-proxy']);
+    expect(env.NODE_USE_ENV_PROXY).toBeUndefined();
+    const result = await runChild(env, ['-e', stand.program]);
     expect(JSON.parse(result.stdout).outbound).toMatch(/^failed/);
     expect(stand.proxied).toEqual([]);
   });
