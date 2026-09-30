@@ -94,6 +94,7 @@ export const dict = {
   'quota.window.monthlyByok': 'BYOK חודשי',
   'mobile.connect.headers.hint': 'חל רק על כתובת זו. הכותרת Authorization שמורה לאסימון הלקוח.',
   'mobile.connect.headers.error': 'לא ניתן לקרוא או לשמור את כותרות החיבור. יש לנסות שוב.',
+  'settings.openchamber.visual.fontDiscoveryFailed': 'לא ניתן לטעון את גופני המערכת. יש לפתוח שוב את רשימת הגופנים כדי לנסות מחדש.',
   'chat.toolPart.readDirectory': 'קריאת תיקייה',
   'chat.providerError.rateLimited': 'הושגה מגבלת קצב הבקשות של המודל הזה.',
   'chat.providerError.retryScheduled': 'OpenCode תזמן ניסיון חוזר אוטומטי.',

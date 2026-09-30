@@ -95,6 +95,7 @@ export const dict: Record<I18nKey, string> = {
   'quota.window.monthlyByok': 'BYOK الشهري',
   'mobile.connect.headers.hint': 'تنطبق على هذا العنوان فقط. ترويسة Authorization محجوزة لرمز العميل.',
   'mobile.connect.headers.error': 'تعذرت قراءة ترويسات الاتصال أو حفظها. حاول مرة أخرى.',
+  'settings.openchamber.visual.fontDiscoveryFailed': 'تعذر تحميل خطوط النظام. أعد فتح قائمة الخطوط للمحاولة مجددًا.',
   'chat.toolPart.readDirectory': 'قراءة مجلد',
   'chat.providerError.rateLimited': 'تم بلوغ حد معدل الطلبات لهذا النموذج.',
   'chat.providerError.retryScheduled': 'جدول OpenCode إعادة محاولة تلقائية.',

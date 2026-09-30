@@ -1,4 +1,4 @@
-import { CODE_FONT_OPTION_MAP, UI_FONT_OPTION_MAP, type FontFaceSource, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
+import { getMonoFontDefinition, UI_FONT_OPTION_MAP, type FontFaceSource, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
 import { isVSCodeRuntime } from './desktop';
 import { fetchBypassingRuntimeBridge } from './runtime-fetch';
 import { waitAtMost } from './timing/waitAtMost';
@@ -116,7 +116,7 @@ const loadSource = (source: FontFaceSource | undefined) => {
 
 export const loadUiFont = (font: UiFontOption) => loadSource(UI_FONT_OPTION_MAP[font]?.source);
 
-export const loadMonoFont = (font: MonoFontOption) => loadSource(CODE_FONT_OPTION_MAP[font]?.source);
+export const loadMonoFont = (font: MonoFontOption) => loadSource(getMonoFontDefinition(font).source);
 
 export const loadedAppFontCSS = async (stacks: readonly string[]): Promise<string> => {
   const families = new Set(stacks.flatMap((stack) =>
