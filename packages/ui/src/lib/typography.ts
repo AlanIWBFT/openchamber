@@ -49,6 +49,10 @@ export function getScaledTypographyStyle(
   return Object.fromEntries(entries.map(([key, size]) => [getTypographyVariable(key), `calc(${size} * ${scale})`]));
 }
 
+export function pixelFontSize(size: string): string {
+  return `calc(round(up, (${size}) * var(--font-pixel-ratio, 1) - 0.0001px, 1px) / var(--font-pixel-ratio, 1) * var(--font-pixel-align, 1) + (${size}) * (1 - var(--font-pixel-align, 1)))`;
+}
+
 export const typography = {
   tool: {
 
@@ -68,6 +72,8 @@ export const typography = {
 
   },
 };
+
+for (const style of Object.values(typography.tool)) style.fontSize = pixelFontSize(style.fontSize);
 
 export const toolDisplayStyles = {
 

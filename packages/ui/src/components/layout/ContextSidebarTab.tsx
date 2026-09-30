@@ -1,6 +1,7 @@
 import React from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { shownRowsOf } from '@/lib/measure-shown-row';
+import { pixelFontSize } from '@/lib/typography';
 import type { Message, Part } from '@/lib/opencode/model';
 import { HighlightedCode } from '@/components/code/HighlightedCode';
 
@@ -411,7 +412,7 @@ const RawMessageRow = React.memo(function RawMessageRow({
                 margin: 0,
                 padding: '0.75rem',
                 background: 'transparent',
-                fontSize: 'var(--text-micro)',
+                fontSize: pixelFontSize('var(--text-micro)'),
                 lineHeight: '1.35',
               }}
             />

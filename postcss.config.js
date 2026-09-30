@@ -1,3 +1,4 @@
+import pixelFonts from "./scripts/postcss-pixel-fonts.mjs"
 import tailwindcss from "@tailwindcss/postcss"
 
 const opaqueTextBackdrop = {
@@ -12,5 +13,5 @@ const opaqueTextBackdrop = {
 }
 
 export default {
-  plugins: [tailwindcss(), opaqueTextBackdrop],
+  plugins: [tailwindcss(), opaqueTextBackdrop, pixelFonts()],
 }
