@@ -7,6 +7,26 @@ import { useUIStore } from '@/stores/useUIStore';
 export function useAppFontEffects() {
   const { uiFont, monoFont, customUiFont, customMonoFont } = useFontPreferences();
   const uiFontWeight = useUIStore((state) => state.uiFontWeight);
+  const fontPixelAlignment = useUIStore(state => state.fontPixelAlignment);
+
+  React.useLayoutEffect(() => {
+    const window = globalThis.window;
+    const root = globalThis.document?.documentElement;
+    if (!window || !root) return;
+    let resolution: MediaQueryList | undefined;
+    const updatePixelSize = () => {
+      resolution?.removeEventListener('change', updatePixelSize);
+      const ratio = window.devicePixelRatio || 1;
+      // Chromium zoom can report values such as 1.24999997 for a 1.25 scale.
+      const pixelRatio = Math.round(ratio * 1_000_000) / 1_000_000;
+      root.style.setProperty('--font-pixel-ratio', String(pixelRatio));
+      root.style.setProperty('--code-grid-pixel', `${1 / pixelRatio}px`);
+      resolution = window.matchMedia(`(resolution: ${ratio}dppx)`);
+      resolution.addEventListener('change', updatePixelSize);
+    };
+    updatePixelSize();
+    return () => resolution?.removeEventListener('change', updatePixelSize);
+  }, []);
 
   React.useLayoutEffect(() => {
     if (typeof document === 'undefined') {
@@ -14,6 +34,7 @@ export function useAppFontEffects() {
     }
 
     const root = document.documentElement;
+    root.style.setProperty('--font-pixel-align', fontPixelAlignment ? '1' : '0');
     const defaultUiStack = UI_FONT_OPTION_MAP[DEFAULT_UI_FONT].stack;
     const uiStack = uiFont === CUSTOM_FONT_ID
       ? customFontStack(customUiFont, defaultUiStack)
@@ -32,5 +53,5 @@ export function useAppFontEffects() {
     if (document.body) {
       document.body.style.fontFamily = uiStack;
     }
-  }, [uiFont, monoFont, customUiFont, customMonoFont, uiFontWeight]);
+  }, [uiFont, monoFont, customUiFont, customMonoFont, uiFontWeight, fontPixelAlignment]);
 }

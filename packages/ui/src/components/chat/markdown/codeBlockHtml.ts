@@ -1,4 +1,5 @@
 import type { HighlightToken } from 'streamdown';
+import { splitCodeCellRuns } from './codeCellSpacing';
 
 export const CODE_LINE_CLASS = 'block before:content-[counter(line)] before:[counter-increment:line]';
 
@@ -15,7 +16,11 @@ const tokenHtml = (token: HighlightToken): string => {
     .filter(([, value]) => value !== undefined && value !== null)
     .map(([name, value]) => ` ${attributeName(name)}="${escapeAttribute(String(value))}"`);
   const style = declarations.length > 0 ? ` style="${escapeAttribute(declarations.join(' '))}"` : '';
-  return `<span${style}${attributes.join('')}>${escapeHtml(token.content)}</span>`;
+  const runs = splitCodeCellRuns(token.content);
+  const content = typeof runs === 'string' ? escapeHtml(runs) : runs.map(({ wide, text }) => (
+    wide ? `<span data-md-code-wide="">${escapeHtml(text)}</span>` : escapeHtml(text)
+  )).join('');
+  return `<span${style}${attributes.join('')}>${content}</span>`;
 };
 
 export const codeLineInnerHtml = (tokens: HighlightToken[]): string => {
@@ -35,4 +40,3 @@ export const codeBlockHtml = (lines: HighlightToken[][]): { __html: string } => 
   }
   return html;
 };
-
