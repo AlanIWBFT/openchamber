@@ -124,6 +124,8 @@ export const dict = {
   'quota.window.monthlyByok': "BYOK mensile",
   'mobile.connect.headers.hint': "Si applica solo a questo indirizzo. L’autorizzazione è riservata al token client.",
   'mobile.connect.headers.error': "Impossibile leggere o salvare le intestazioni di connessione. Riprova.",
+  "settings.openchamber.visual.field.fontPixelAlignment": "Allinea ai pixel dello schermo",
+  "settings.openchamber.visual.field.fontPixelAlignmentHint": "Arrotonda per eccesso le dimensioni dei caratteri visualizzati a pixel interi alla scala attuale dello schermo. Alcuni testi potrebbero apparire leggermente più grandi. Le dimensioni configurate non cambiano.",
   "settings.openchamber.visual.fontDiscoveryFailed": "Impossibile caricare i caratteri di sistema. Riapri l’elenco dei caratteri per riprovare.",
   "chat.toolPart.readDirectory": "Leggi cartella",
   'opencodeCompatibility.bundled': "OpenCode è incluso in OpenChamber. Aggiorna OpenChamber per ottenere OpenCode v2.",

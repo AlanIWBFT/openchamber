@@ -60,4 +60,9 @@ describe('codeBlockHtml', () => {
     const lines: HighlightToken[][] = [[{ content: 'x', offset: 0 }]];
     expect(codeBlockHtml(lines)).toBe(codeBlockHtml(lines));
   });
+
+  test('aligns wide runs in a settled block without interpreting neighboring text as HTML', () => {
+    const html = codeBlockHtml([[{ content: '<a>中文&', offset: 0 }]]).__html;
+    expect(html).toContain('&lt;a&gt;<span data-md-code-wide="">中文</span>&amp;');
+  });
 });

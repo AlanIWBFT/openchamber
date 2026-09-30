@@ -43,6 +43,27 @@ Installs by link (`openchamber://themes/install?url=`, desktop) are downloaded b
 ### Why theme fonts are files and not `@font-face`
 
 A theme names up to two font files in `fontFiles` (`ui`, `code`). The server serves them from the themes folder the way it serves the background image (`theme-assets.ts`: name pattern, size cap, signature sniffing, `O_NOFOLLOW`), and `themeFonts.ts` registers each as a `FontFace` with a fixed family name and sets `--theme-font-ui` or `--theme-font-code` to it. `useAppFontEffects` puts the variable in front of the default font stacks, so a theme font applies on its own while the user's font setting is the default, and a font the user picked keeps winning. A theme's `config.fonts` never reaches the screen: the font setting writes the same variables inline on the root, which outranks the theme's stylesheet. Fonts are files the server serves and not `@font-face` rules because a theme has no way to load anything else, and a `url()` would reopen a network path. The variable is set before the file arrives so the font stack falls back to the next family meanwhile instead of turning invalid.
+## Physical-pixel font sizes
+
+The UI rounds final font sizes upward to whole device pixels by default. The
+Density & type setting `fontPixelAlignment` can disable rounding immediately,
+without changing the configured sizes. It is saved per surface. The shared CSS
+variable `--font-pixel-align` selects rounded or original sizes for both stylesheet
+and runtime declarations; code-cell tracking remains independent. `useAppFontEffects`
+updates `--font-pixel-ratio` on display-scale and browser-zoom changes. Integer
+physical sizes stay unchanged. The root rem size and semantic tokens stay raw so
+interface scaling and expressions such as a label's `0.85` multiplier round only
+once, at the final font-size declaration.
+
+`scripts/postcss-pixel-fonts.mjs` runs after Tailwind on the shared UI `index.css`
+entry, covering generated utilities as well as authored rules. Runtime React and
+CodeMirror styles, and Pierre's shadow styles, use `pixelFontSize` from
+`lib/typography.ts`. CSS inheritance keywords and zero/near-zero hidden text keep
+their original behavior. Separate third-party layout stylesheets such as KaTeX,
+embedded external pages and canvas renderers own their own metrics.
+
+## Theme definitions
+
 
 Keep authored definitions separate from runtime colors. Optional values are meaningful defaults, not missing rendering data. `compactTheme` removes semantic defaults; the maintainer script checks resolved-color equality before replacing JSON files. Existing custom files are read without rewriting them.
 

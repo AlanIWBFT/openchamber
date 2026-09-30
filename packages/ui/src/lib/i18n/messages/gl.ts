@@ -125,6 +125,8 @@ export const dict: LocaleDictionary = {
   "quota.window.monthlyByok": "BYOK mensual",
   "mobile.connect.headers.hint": "Só se aplica a este enderezo. Authorization está reservado para o token do cliente.",
   "mobile.connect.headers.error": "Non se puideron ler nin gardar as cabeceiras da conexión. Téntao de novo.",
+  "settings.openchamber.visual.field.fontPixelAlignment": "Aliñar cos píxeles da pantalla",
+  "settings.openchamber.visual.field.fontPixelAlignmentHint": "Redondea cara arriba o tamaño das fontes a píxeles enteiros coa escala actual da pantalla. Algúns textos poden verse algo máis grandes. Os tamaños configurados non cambian.",
   "settings.openchamber.visual.fontDiscoveryFailed": "Non se puideron cargar as fontes do sistema. Volve abrir a lista de fontes para tentalo de novo.",
   "chat.toolPart.readDirectory": "Ler directorio",
   "opencodeCompatibility.bundled": "OpenCode vén incluído en OpenChamber. Actualiza OpenChamber para obter OpenCode v2.",
