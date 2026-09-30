@@ -26,6 +26,7 @@ import { useSettledCodeLines } from '@/hooks/useSettledCodeLines';
 import { useExportMarkdownCode, useMarkdownCodeHighlight } from '@/hooks/useMarkdownCodeHighlight';
 import { useMarkdownCopyFeedback } from '@/hooks/useMarkdownCopyFeedback';
 import { canRenderMarkdownSvg, useReplyCommandCode } from './markdownCodeSource';
+import { splitCodeCellRuns } from './codeCellSpacing';
 
 const CodeLine = React.memo(function CodeLine({ tokens }: { tokens: HighlightToken[] }) {
   const empty = tokens.length === 0 || (tokens.length === 1 && tokens[0].content === '');
@@ -37,7 +38,10 @@ const CodeLine = React.memo(function CodeLine({ tokens }: { tokens: HighlightTok
           color: token.color,
           backgroundColor: token.bgColor,
         };
-        return <span key={index} style={style} {...token.htmlAttrs}>{token.content}</span>;
+        const runs = splitCodeCellRuns(token.content);
+        return <span key={index} style={style} {...token.htmlAttrs}>{typeof runs === 'string' ? runs : runs.map((run, runIndex) => (
+          run.wide ? <span key={runIndex} data-md-code-wide="">{run.text}</span> : run.text
+        ))}</span>;
       })}
     </span>
   );

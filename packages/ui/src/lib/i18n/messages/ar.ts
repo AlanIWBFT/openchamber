@@ -104,6 +104,8 @@ export const dict: Record<I18nKey, string> = {
   'quota.window.monthlyByok': 'BYOK الشهري',
   'mobile.connect.headers.hint': 'تنطبق على هذا العنوان فقط. ترويسة Authorization محجوزة لرمز العميل.',
   'mobile.connect.headers.error': 'تعذرت قراءة ترويسات الاتصال أو حفظها. حاول مرة أخرى.',
+  'settings.openchamber.visual.field.fontPixelAlignment': 'محاذاة إلى بكسلات الشاشة',
+  'settings.openchamber.visual.field.fontPixelAlignmentHint': 'تقريب أحجام الخطوط المعروضة إلى أعلى بكسل كامل وفق مقياس العرض الحالي. قد يصبح بعض النص أكبر قليلاً. تبقى أحجام الخطوط المحددة دون تغيير.',
   'settings.openchamber.visual.fontDiscoveryFailed': 'تعذر تحميل خطوط النظام. أعد فتح قائمة الخطوط للمحاولة مجددًا.',
   'chat.toolPart.readDirectory': 'قراءة مجلد',
   'opencodeCompatibility.bundled': 'يأتي OpenCode مضمّنًا مع OpenChamber. حدّث OpenChamber للحصول على OpenCode v2.',
