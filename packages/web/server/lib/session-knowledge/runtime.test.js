@@ -818,7 +818,7 @@ describe('what the session carries', () => {
       },
     });
     const entries = await entriesFor(runtime, NO_PINS);
-    expect(entries[MEMORY_RULES]).toContain('Save to it in the moment');
+    expect(entries[MEMORY_RULES]).toContain('Save durable facts without asking');
     expect(entries[MEMORY]).toContain('Nothing is stored yet.');
   });
 
@@ -829,7 +829,7 @@ describe('what the session carries', () => {
       },
     });
     const entries = await entriesFor(runtime, NO_PINS);
-    expect(entries[MEMORY_RULES]).toContain('Save to it in the moment');
+    expect(entries[MEMORY_RULES]).toContain('Save durable facts without asking');
     expect(entries[MEMORY]).not.toContain('Nothing is stored yet.');
   });
 

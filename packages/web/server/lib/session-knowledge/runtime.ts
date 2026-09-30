@@ -94,14 +94,11 @@ const memoryTitleLines = (entries: MemoryTitle[]) => entries
   .sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt))
   .map((entry) => `- ${entry.title}`);
 
-const MEMORY_SAVE_SCOPE = 'Save to it in the moment without asking: user corrections, preferences and confirmed non-obvious solutions.';
-
-const LEAD_MEMORY_SAVE_SCOPE = 'What the user says about how you lead goes in lead.brief, not here: corrections to how you run this work or report, its constraints and approvals.'
-  + ' Save to memory without asking only what clearly holds outside this session: facts about the user, their general preferences and confirmed non-obvious solutions.';
-
-const memorySaveGuidance = (isLead: boolean) => `openchamber_memory persists across sessions. ${isLead ? LEAD_MEMORY_SAVE_SCOPE : MEMORY_SAVE_SCOPE}`
-  + ' Record project decisions with reasons, rules, recipes and hard-won findings in matching AGENTS.md, skills or module docs; use memory only if none exist or for private facts.'
-  + ' Skip duplicates of code, docs or commits, unresolved decisions and unfinished work (use todos/plans). Mention saves and doc updates after your last tool call in the final reply.';
+const memorySaveGuidance = (isLead: boolean) => 'openchamber_memory persists across sessions. Save durable facts without asking; honor explicit requests to remember. Never store secrets, credentials or facts the user asked you not to keep.'
+  + (isLead ? ' What the user says about how you lead goes in lead.brief, not here: corrections to how you run this work or report, its constraints and approvals.' : '')
+  + ' A correction or confirmation alone is not a preference. Keep task directions, progress, experiments and anything of uncertain future use in this chat.'
+  + ' Put project decisions and reasons in matching AGENTS.md, skills or module docs first. Use project memory only for private facts or when no suitable file exists. Skip what code, docs or skills already explain.'
+  + ' Use global scope for cross-project preferences and circumstances. Save one fact per entry with its conditions and reason. Mention saves and doc changes in the final reply after your last tool call.';
 
 export const SESSION_LINK_GUIDANCE = 'For control actions use tools.openchamber inside execute; if execute is unavailable call openchamber directly.'
   + ' Immediately session.link each issue, PR or MR assigned for work, investigation or review, opened or resolved here. Skip passing mentions.';
