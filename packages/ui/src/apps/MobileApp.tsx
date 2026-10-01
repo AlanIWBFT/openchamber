@@ -147,6 +147,8 @@ const MobileShell: React.FC<{
   onActiveConnectionDeleted: () => void;
 }> = ({ activeSurface, setActiveSurface, onActiveConnectionDeleted }) => {
   const { t, direction } = useI18n();
+  const memoryDirectory = useDirectoryStore((state) => state.currentDirectory);
+  useAgentMemorySync(memoryDirectory || null);
   useTerminalSessionKeepalive();
   const [sessionsSheetOpen, setSessionsSheetOpen] = React.useState(false);
   React.useEffect(() => useSessionUIStore.subscribe((state, prev) => {
@@ -1072,7 +1074,6 @@ function MobileAppContent({ apis, hasRuntimeEndpoint }: MobileAppProps & { hasRu
   useGuestCatalogSync();
   useGuestMarksSync();
   useBrowserProviderSync();
-  useAgentMemorySync(currentDirectory || null);
   useRouter();
   useNativePushRegistration({ enabled: isNativeMobileApp && isConnected });
   useKeepScreenAwake(isConnected);
