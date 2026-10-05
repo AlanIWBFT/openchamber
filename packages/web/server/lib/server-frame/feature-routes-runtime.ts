@@ -108,6 +108,7 @@ import { openCodeCredentialSource } from '../opencode/auth.js';
 import { createContributorProvenanceStore } from '../git/contributor-provenance-storage.js';
 import { createGitNetworkOperationStore } from '../git/network-operation-storage.js';
 import { createWithPlannedRemote, hydrateFollowingPlannedRemotes } from '../git/planned-remotes.js';
+import { createNetworkGitSpawn } from '../git/network-git-spawn.js';
 import { readEffectiveGitTransportRevision } from '../git/transport-config.js';
 import { completeWorktreeCheckoutHydration, configureRepositoryTransport, deleteBranch as deleteBranchService, isGitRepository as isGitRepositoryService, removeWorktree as removeWorktreeService, resolvePrimaryWorktreeRoot, resolveWorktreeTopLevel } from '../git/service.js';
 import { createPrivateRepositoryIdentityResolver, resolveRepositoryId } from '../source-control/repository-identity.js';
@@ -534,7 +535,7 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
       refreshPluginSwitches,
     });
 
-    const { getProfiles, getProfile, getGlobalIdentity, resolveRepositoryGitPaths, spawnOutsideProjects } = await import('../git/index.js');
+    const { getProfiles, getProfile, getGlobalIdentity, resolveRepositoryGitPaths } = await import('../git/index.js');
 
     registerQuotaRoutes(app, { getQuotaProviders });
     registerSmallModelRoutes(app, { getSmallModelService });
@@ -775,6 +776,7 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
       getActiveHost: routeDependencies.getActiveHost ?? (() => null),
     });
     gitRepositoryCredentialRuntime.registerRoutes(app);
+    const spawnGit = createNetworkGitSpawn(gitBinary, spawn);
     networkOperations = createNetworkOperations({
       validateManagedSshCredential: managedSshInventory.assertAvailable,
       resolveSourceControlAccount,
@@ -792,13 +794,13 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
         bootstrapStore: worktreeBootstrapStore,
         disposeInstance: createWorktreeInstanceDisposer({ buildOpenCodeUrl, getOpenCodeAuthHeaders }),
       }),
-      spawnImpl: spawnOutsideProjects(gitBinary, spawn),
+      spawnImpl: spawnGit,
       fsImpl: fsPromises,
       pathImpl: path,
       gitBinary,
       validateGitIdentity,
       resolveGitIdentity,
-      trustedDirectoriesConfig: createTrustedDirectoriesConfig({ gitBinary }),
+      trustedDirectoriesConfig: createTrustedDirectoriesConfig({ gitBinary, spawnImpl: spawnGit }),
     });
     await registerBuiltInGuests({ persistPath: extensionsPersistPath(openchamberDataDir), root: routeDependencies.builtInExtensionsDir });
     const announceChange = (type: string, properties: SettingsFileChange | Record<string, never> = {}) => {
