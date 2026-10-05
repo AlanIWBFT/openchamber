@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { createGitCredentialBroker, GIT_CREDENTIAL_NONCE_ENV } from './credential-broker.js';
+import { isProcessBrokerChild } from './process-broker.js';
 import { helperShellCommand } from './helper-launch.js';
 import { gitLfsCredentialEndpointAliases, normalizeGitRemoteEndpoint, parseGitCredentialReference } from './credential-resolver.js';
 import { createNetworkOperationPlanner, isChangeReviewRemote } from './network-operation-plan.js';
@@ -353,6 +354,10 @@ const terminateProcessTree = (child: GitProcess, options: {
   platform: NodeJS.Platform; spawnImpl: StartGit; escalationMs: number;
 }) => {
   if (!child || child.exitCode !== null || child.signalCode) return;
+  if (isProcessBrokerChild(child)) {
+    child.kill();
+    return;
+  }
   const { platform, spawnImpl, escalationMs } = options;
   const pid = child.pid;
   if (pid === undefined || !Number.isInteger(pid)) {
@@ -626,7 +631,8 @@ export function createNetworkOperations({
       controls?.attachChild(child, { allowAfterCancellation });
     } catch (error) {
       cancelChild(child);
-      settle(error, null, null);
+      if (isProcessBrokerChild(child)) inputError = error;
+      else settle(error, null, null);
       return;
     }
     if (input !== undefined) {

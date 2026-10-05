@@ -482,7 +482,10 @@ export const spawnGit: StartGit = (file, args, options = {}) => {
   const spawn = hasBrokerPaths(file, options.cwd) ? getProcessBrokerSpawn() : null;
   if (spawn) {
     const child = spawn(file, args, { cwd: options.cwd, env: options.env });
-    if (!pipedAt(options.stdio, 0)) child.stdin.end();
+    if (!pipedAt(options.stdio, 0)) {
+      child.stdin.on('error', () => {});
+      child.stdin.end();
+    }
     if (!pipedAt(options.stdio, 1)) child.stdout.resume();
     if (!pipedAt(options.stdio, 2)) child.stderr.resume();
     return child;
