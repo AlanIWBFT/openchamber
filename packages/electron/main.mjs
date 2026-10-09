@@ -164,6 +164,7 @@ import { isNetworkAccessBlocked } from '@openchamber/web/server/lib/enterprise-m
 import { assignInjectedEnv } from '@openchamber/web/server/lib/injected-env.js';
 import { issueDesktopLocalClientToken } from '@openchamber/web/server/lib/client-auth/desktop-local-token.js';
 import { createLocalRuntimePreflight, desktopManagedProcessRegistryId } from './local-runtime-preflight.mjs';
+import { publishDesktopInstance } from '@openchamber/web/server/lib/server-frame/desktop-instance.js';
 import { resolveDesktopGitBroker } from './desktop-git-broker.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -1357,13 +1358,16 @@ const shouldSkipLocalServer = async () => {
   return isLocalServerSkipped();
 };
 
+let retireDesktopInstance;
 const startLocalServer = async () => {
   const serverStartedAt = performance.now();
   recordElectronStartupPerformance('electron.server.start');
   await inheritUserShellEnv();
   await localPreflight.afterStartupContent(state.earlyNavigation?.loaded, { afterLoadMs: 400, capMs: 1500 }).then(() => { if (state.quitInProgress) throw new Error('quit before the local server started'); });
   const settings = readSettingsRoot();
-  const storedPort = Number.isFinite(settings.desktopLocalPort) ? settings.desktopLocalPort : null;
+  const storedPort = Number.isInteger(settings.desktopLocalPort) && settings.desktopLocalPort > 0 && settings.desktopLocalPort <= 65535
+    ? settings.desktopLocalPort
+    : null;
   const lanAccessEnabled = settings.desktopLanAccessEnabled === true;
   setDesktopKeepAwakeActive(settings.desktopKeepAwakeEnabled === true);
   const desktopUiPassword = typeof settings.desktopUiPassword === 'string' ? settings.desktopUiPassword.trim() : '';
@@ -1462,13 +1466,14 @@ const startLocalServer = async () => {
 
   state.serverHandle = handle;
   state.sidecarUrl = url;
+  try {
+    retireDesktopInstance = publishDesktopInstance(path.dirname(settingsFilePath()), port);
+  } catch (error) {
+    log.warn('[electron] could not publish the local CLI port:', error);
+  }
   recordElectronStartupPerformance('electron.server.ready', {
     durationMs: performance.now() - serverStartedAt,
   });
-
-  await mutateSettingsRoot((root) => {
-    root.desktopLocalPort = port;
-  }).catch((error) => log.warn('[electron] could not save the local server port:', error));
 
   return url;
 };
@@ -1476,6 +1481,8 @@ const startLocalServer = async () => {
 const spawnLocalServer = createStartupSingleFlight(startLocalServer);
 
 const killSidecar = async () => {
+  try { retireDesktopInstance?.(); } catch (error) { log.warn('[electron] could not retire the local CLI port:', error); }
+  retireDesktopInstance = undefined;
   const handle = state.serverHandle;
   const serverModule = state.serverModule;
   state.serverHandle = null;
