@@ -175,6 +175,7 @@ import { applyConnectAttemptTimeout } from '@openchamber/web/server/lib/network-
 import { isNetworkAccessBlocked } from '@openchamber/web/server/lib/enterprise-mode.js';
 import { createDesktopLocalClientToken } from '@openchamber/web/server/lib/client-auth/desktop-local-token.js';
 import { createLocalRuntimePreflight, desktopManagedProcessRegistryId } from './local-runtime-preflight.mjs';
+import { publishDesktopInstance, readDesktopInstance } from '@openchamber/web/server/lib/server-frame/desktop-instance.js';
 import { resolveDesktopGitBroker } from './desktop-git-broker.mjs';
 import { assignInjectedEnv } from '@openchamber/web/server/lib/injected-env.js';
 
@@ -1272,9 +1273,11 @@ const startEmbeddedServer = async (config) => {
     desktopUpdater: localDesktopUpdater,
   });
   if (state.quitInProgress) throw new Error('OpenChamber server stopped during startup');
-  await mutateSettingsRoot((root) => {
-    root.desktopLocalPort = handle.getPort();
-  }).catch((error) => log.warn('[electron] could not save the local server port:', error));
+  try {
+    retireDesktopInstance = publishDesktopInstance(path.dirname(settingsFilePath()), handle.getPort());
+  } catch (error) {
+    log.warn('[electron] could not publish the local CLI port:', error);
+  }
   return handle;
 };
 
@@ -1328,6 +1331,7 @@ const takeBootStatusSnapshot = () => {
   return snapshot;
 };
 
+let retireDesktopInstance;
 const startLocalServer = async () => {
   const serverStartedAt = performance.now();
   recordElectronStartupPerformance('electron.server.start');
@@ -1370,6 +1374,8 @@ const keepsServerAfterQuit = () => backgroundServer.keepsRunning() && !state.sto
 const spawnLocalServer = createStartupSingleFlight(startLocalServer);
 
 const killSidecar = async () => {
+  try { retireDesktopInstance?.(); } catch (error) { log.warn('[electron] could not retire the local CLI port:', error); }
+  retireDesktopInstance = undefined;
   const handle = state.serverHandle;
   const serverModule = state.serverModule;
   state.serverHandle = null;
@@ -2411,7 +2417,11 @@ const startEarlyMainNavigation = (url) => {
   state.earlyNavigation = early;
   const serviceRuns = serverServiceEnabled() ? serviceAnswers(app.getPath('userData')) : Promise.resolve(false);
   state.warmServiceProbe = serviceRuns;
-  void serviceRuns.then((storedPortServedByUs) => localPreflight.predictOrigin(getHmrApiPort() ?? readSettingsRoot().desktopLocalPort, LOOPBACK_BIND_HOST, buildLocalUrl, { storedPortServedByUs })).then((origin) => {
+  void serviceRuns.then((running) => {
+    const actualPort = running ? readDesktopInstance(path.dirname(settingsFilePath()))?.port : null;
+    const preferredPort = getHmrApiPort() ?? resolveLocalServerConfig(readSettingsRoot(), { isNetworkAccessBlocked }).storedPort;
+    return localPreflight.predictOrigin(actualPort ?? preferredPort, LOOPBACK_BIND_HOST, buildLocalUrl, { storedPortServedByUs: Boolean(actualPort) });
+  }).then((origin) => {
     if (state.quitInProgress || state.earlyNavigation !== early || mainWindow.isDestroyed()) return;
     const bootOutcome = computeBootOutcome({ envTargetUrl: null, probe: null, config: readDesktopHostsConfig(), localAvailable: true });
     applyMainRuntimeConfig(url, origin, bootOutcome, { apiBaseUrl: origin, clientToken: localPreflight.ownToken(), requestHeaders: {} });

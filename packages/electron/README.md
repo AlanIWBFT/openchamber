@@ -14,6 +14,8 @@ On Windows that server uses four persistent Node Worker Threads for latency-sens
 
 The desktop service and its workers share the NativeAOT `OpenCode.ProcessBroker.exe` from the prepared desktop resources. Choosing a different OpenCode CLI in HMR does not change the Git broker. Node routes `simple-git` through the same launcher as direct Git calls; a standalone Bun web server keeps Bun's normal `simple-git` launch behavior.
 
+Desktop first tries the saved `desktopLocalPort`, then the default port `57123`, then an OS-assigned port. Startup does not write the selected port to settings, so the next launch retries the same preferred port. HMR development requires its configured API port. Desktop publishes its actual port and PID under `run/desktop-instance.json` in its data directory. The CLI uses this record and an unauthenticated loopback identity probe before sending its desktop token. With no record it can probe the saved preference or default port without the token.
+
 Electron loads `entry.mjs`, not `main.mjs`. Electron holds `ready` until the
 entry module's import graph has evaluated, and importing the server module
 graph blocks the main thread for a few hundred milliseconds, so the entry
