@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import v8 from 'node:v8';
 import { z } from 'zod';
 import { enableMainProcessCompileCache } from '../compile-cache.mjs';
 import { startIdleHeapTrim } from '../idle-heap-trim.mjs';
 import { applyLocalServerEnv, chooseLocalServerPort, lanBlockedWarning, resolveLocalServerConfig } from '../local-server-config.mjs';
-import { mutateDesktopSettings } from '../settings-writer.mjs';
+import { publishDesktopInstance } from '@openchamber/web/server/lib/server-frame/desktop-instance.js';
 import { ServiceAlreadyRunning, startControlServer } from './control-server.mjs';
 import { PROTOCOL_VERSION } from './protocol.mjs';
 import { launchKeyFor, readServiceLaunch } from './launch.mjs';
@@ -50,6 +51,7 @@ const generation = `${process.pid}-${Date.now().toString(36)}`;
 const startedAt = Date.now();
 let state = 'starting';
 let port = null;
+let retireDesktopInstance;
 let startError = null;
 let handle = null;
 let control = null;
@@ -98,6 +100,7 @@ const stop = (reason) => {
   state = 'stopping';
   publishState();
   stopping = (async () => {
+    try { retireDesktopInstance?.(); } catch (error) { log.warn('[service] could not retire the local CLI port:', error); }
     try {
       await handle?.stop({ exitProcess: false });
     } catch (error) {
@@ -220,13 +223,14 @@ try {
     desktopSshForward: (hostId) => (control.hasMain() ? control.requestMain('sshForward.open', { hostId }, { timeoutMs: 60_000 }) : Promise.resolve(null)),
   });
   port = handle.getPort();
+  try {
+    retireDesktopInstance = publishDesktopInstance(path.dirname(launch.settingsPath), port);
+  } catch (error) {
+    log.warn('[service] could not publish the local CLI port:', error);
+  }
   state = 'ready';
   publishState();
   log.info(`[service] ready on port ${port}`);
-  await mutateDesktopSettings(launch.settingsPath, (root) => {
-    root.desktopLocalPort = port;
-    return root;
-  }).catch((error) => log.warn('[service] could not save the local server port:', error?.message || error));
 } catch (error) {
   startError = error instanceof Error ? error.message : String(error);
   log.warn('[service] the server failed to start:', error);
