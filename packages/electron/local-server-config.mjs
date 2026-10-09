@@ -38,7 +38,7 @@ export const chooseLocalServerPort = async (storedPort, bindHost) => {
 const localServerSettingsSchema = z.object({
   desktopLanAccessEnabled: z.boolean().optional().catch(undefined),
   desktopUiPassword: z.string().optional().catch(undefined),
-  desktopLocalPort: z.number().optional().catch(undefined),
+  desktopLocalPort: z.number().int().min(1).max(65535).optional().catch(undefined),
 });
 
 export const resolveLocalServerConfig = (rawSettings, { isNetworkAccessBlocked }) => {
@@ -50,7 +50,7 @@ export const resolveLocalServerConfig = (rawSettings, { isNetworkAccessBlocked }
       : !uiPassword ? 'missing-password' : null;
   const lanActive = lanAccessEnabled && !lanBlockedReason;
   return {
-    storedPort: Number.isFinite(settings.desktopLocalPort) ? settings.desktopLocalPort : null,
+    storedPort: settings.desktopLocalPort ?? null,
     bindHost: lanActive ? LAN_BIND_HOST : LOOPBACK_BIND_HOST,
     uiPassword: uiPassword || null,
     lanActive,
