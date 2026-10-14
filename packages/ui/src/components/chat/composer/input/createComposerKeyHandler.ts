@@ -15,6 +15,8 @@ import type { useComposerDraftHistory } from './useComposerDraftHistory';
 import type { useComposerAutocompleteState } from './useComposerAutocompleteState';
 import { useUIStore } from '@/stores/useUIStore';
 import { resolveEffectiveFollowUpBehavior, shouldSubmitEnter } from '../../composer/keyboardPolicy';
+import { useMessageQueueStore } from '@/stores/messageQueueStore';
+import { nextKeyboardQueueItem } from '../submit/buildOutgoingMessage';
 import { getDropdownNavigationKey } from '@/components/ui/dropdown-navigation';
 import type { InlinePickerHandle } from '@/components/inline-picker/useInlinePicker';
 import { isIMECompositionEvent } from '@/lib/ime';
@@ -29,10 +31,10 @@ type Dependencies = {
     preferences: Pick<ReturnType<typeof useComposerPreferences>, 'largeTextPasteBehavior' | 'cycleAgentShortcut' | 'isMobile' | 'enterToSend' | 'enterToSendConfigured' | 'mobileReturnKeySends'>;
     expansion: Pick<ReturnType<typeof useComposerExpansion>, 'isDesktopExpanded' | 'setExpandedInput'>;
     mobileActions: Pick<ReturnType<typeof useComposerMobileActions>, 'handlePromptHistoryShortcut'>;
-    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'isBtwActive' | 'inputMode' | 'currentSessionId' | 'attachedFiles'>;
+    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'isBtwActive' | 'inputMode' | 'currentSessionId' | 'attachedFiles' | 'newSessionDraftOpen'>;
     sessionLifecycle: Pick<ReturnType<typeof useComposerSessionLifecycle>, 'handleExitBtw' | 'currentSessionPhase' | 'autoReviewRunning'>;
     editorActions: Pick<ReturnType<typeof useComposerEditorActions>, 'handleCycleAgent'>;
-    queueState: Pick<ReturnType<typeof useComposerQueueState>, 'queuedMessages' | 'followUpBehavior'>;
+    queueState: Pick<ReturnType<typeof useComposerQueueState>, 'queuedMessages' | 'followUpBehavior' | 'keyboardQueueSends' | 'messageQueueTarget'>;
     queueActions: Pick<ReturnType<typeof useComposerQueueActions>, 'handleQueuedMessageEdit' | 'handleQueueMessage'>;
     draftHistory: Pick<ReturnType<typeof useComposerDraftHistory>, 'messageHistory' | 'applyHistoryValue' | 'canBrowsePrompts'>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'pendingFirstSend' | 'isPageWaiting' | 'getCurrentInputSnapshot'>;
@@ -236,8 +238,17 @@ export function createComposerKeyHandler({
         if (shouldSubmitEnter(enterPolicyInput)) {
             e.preventDefault();
             if (pendingFirstSend) return;
+            if (!getCurrentInputSnapshot().hasContent) {
+                const { messageQueueTarget, keyboardQueueSends } = queueState;
+                if (e.repeat || !messageQueueTarget || sessionScope.newSessionDraftOpen || inputMode !== 'normal') return;
+                const next = nextKeyboardQueueItem(useMessageQueueStore.getState().getSendableQueue(messageQueueTarget), keyboardQueueSends);
+                if (!next) return;
+                keyboardQueueSends.add(next.id);
+                void handleSubmit({ queuedOnly: true, queuedMessageId: next.id, delivery: 'steer' }).finally(() => keyboardQueueSends.delete(next.id));
+                return;
+            }
 
-            const canQueue = !isBtwActive && !isPageWaiting && inputMode === 'normal' && getCurrentInputSnapshot().hasContent && currentSessionId && (currentSessionPhase !== 'idle' || autoReviewRunning);
+            const canQueue = !isBtwActive && !isPageWaiting && inputMode === 'normal' && currentSessionId && (currentSessionPhase !== 'idle' || autoReviewRunning);
             if (!canQueue) {
                 void handleSubmit();
                 return;

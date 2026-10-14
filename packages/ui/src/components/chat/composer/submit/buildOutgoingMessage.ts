@@ -37,6 +37,9 @@ export const selectComposerQueue = (messages: readonly QueuedMessage[]): readonl
         ? messages.filter((message) => !message.scheduledTask && !message.action)
         : messages;
 
+export const nextKeyboardQueueItem = (messages: readonly QueuedMessage[], sending: ReadonlySet<string>) =>
+    selectComposerQueue(messages).find((item) => !sending.has(item.id));
+
 export type ComposerContextReference =
     | { kind: 'repository-issue'; provider?: SourceControlProvider; number: number; title: string; url: string; contextText: string }
     | { kind: 'repository-discussion'; provider: SourceControlProvider; number: number; title: string; url: string; contextText: string }

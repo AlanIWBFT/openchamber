@@ -8,6 +8,7 @@ import {
     buildComposerContext,
     buildOutgoingMessage,
     expandCommentSnippets,
+    nextKeyboardQueueItem,
     queuedContextToParts,
     selectComposerQueue,
     type ComposerContextInput,
@@ -118,6 +119,15 @@ describe('manual queue projection', () => {
     test('ordinary queues keep their original items, order and identity', () => {
         const queue = [ordinary, { ...ordinary, id: 'second' }];
         expect(selectComposerQueue(queue)).toBe(queue);
+    });
+
+    test('empty Enter takes one ordinary message past compaction and skips an earlier Enter still sending', () => {
+        const compact: QueuedMessage = { id: 'compact', action: 'compact', content: '/compact', text: '', createdAt: 0 };
+        const second = { ...ordinary, id: 'second' };
+        const queue = [compact, ordinary, scheduled, second];
+        expect(nextKeyboardQueueItem(queue, new Set())).toBe(ordinary);
+        expect(nextKeyboardQueueItem(queue, new Set([ordinary.id]))).toBe(second);
+        expect(nextKeyboardQueueItem(queue, new Set([ordinary.id, second.id]))).toBeUndefined();
     });
 });
 
