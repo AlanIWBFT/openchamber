@@ -179,13 +179,13 @@ export function WorkingPlaceholder({
 
     return (
       <div
-        className="flex h-full items-center text-muted-foreground"
+        className="flex min-w-0 items-center text-muted-foreground"
         role="status"
         aria-live="polite"
         aria-label={retryText}
       >
         {providerLogo}
-        <span className="typography-ui-header">{retryText}</span>
+        <span className="typography-ui-header truncate">{retryText}</span>
       </div>
     );
   }
@@ -199,7 +199,7 @@ export function WorkingPlaceholder({
   return (
     <div
       className={
-        'flex h-full items-center text-muted-foreground'
+        'flex min-w-0 items-center text-muted-foreground'
       }
       role="status"
       aria-live={displayedPermission ? 'assertive' : 'polite'}
@@ -207,7 +207,7 @@ export function WorkingPlaceholder({
       data-waiting={displayedPermission ? 'true' : undefined}
     >
       {providerLogo}
-      <ShimmerText still={displayedPermission || isWaitingForPermission} className="text-[0.8125rem] leading-4">{label}</ShimmerText>
+      <ShimmerText still={displayedPermission || isWaitingForPermission} className="min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-[0.8125rem] leading-[calc(16em/13)]">{label}</ShimmerText>
     </div>
   );
 }
