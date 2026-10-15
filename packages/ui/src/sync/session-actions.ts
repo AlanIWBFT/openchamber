@@ -93,7 +93,7 @@ import { applyForkInheritance } from "@/lib/sessionForkInheritance"
 import { getSessionGoal } from "@/lib/sessionGoalMetadata"
 import { fetchGoalObjectiveContent, writeGoalObjectiveFile } from "@/lib/goalObjectiveFiles"
 import { isVSCodeRuntime } from "@/lib/desktop"
-import { insertLiveSession, mirrorSessionIntoLiveStores, sessionMutationPatch, sessionsMutationPatch, setLiveSessionStores } from "./live-session-writes"
+import { cleanupSessionDataInLiveStores, insertLiveSession, mirrorSessionIntoLiveStores, sessionMutationPatch, sessionsMutationPatch, setLiveSessionStores } from "./live-session-writes"
 
 const MESSAGE_REFETCH_LIMIT = 100
 const SEND_CONFIRMATION_REFETCH_LIMIT = 30
@@ -1169,47 +1169,6 @@ async function cleanupReviewMetadataBeforeDelete(
   }
 }
 
-function removeSessionFromLiveStores(sessionId: string, preferredDirectory?: string, archive = false): SessionListSnapshot[] {
-  if (!_childStores) return []
-
-  const snapshots: SessionListSnapshot[] = []
-  const visited = new Set<string>()
-  const candidates: Array<[string, DirectoryStoreApi]> = []
-
-  if (preferredDirectory) {
-    const preferredStore = _childStores.children.get(preferredDirectory)
-    if (preferredStore) {
-      candidates.push([preferredDirectory, preferredStore])
-      visited.add(preferredDirectory)
-    }
-  }
-
-  for (const entry of _childStores.children.entries()) {
-    if (visited.has(entry[0])) continue
-    candidates.push(entry)
-  }
-
-  for (const [directory, store] of candidates) {
-    const current = store.getState()
-    if (!current.session.some((session) => session.id === sessionId)) {
-      continue
-    }
-    snapshots.push({ directory })
-    const patch: Partial<ReturnType<DirectoryStoreApi["getState"]>> = {
-      session: current.session.filter((session) => session.id !== sessionId),
-      ...sessionMutationPatch(current, sessionId, true),
-    }
-    if (archive) {
-      patch.session_status = { ...current.session_status }
-      delete patch.session_status[sessionId]
-      patch.sessionStatusInvalidated = { ...current.sessionStatusInvalidated, [sessionId]: true }
-    }
-    store.setState(patch)
-  }
-
-  return snapshots
-}
-
 function removeSessionsFromLiveStores(sessionIds: Iterable<string>, preferredDirectory?: string, archive = false): SessionListSnapshot[] {
   const ids = new Set(sessionIds)
   if (!_childStores || ids.size === 0) return []
@@ -1267,33 +1226,6 @@ function getKnownSessionSubtreeIds(sessionId: string): string[] {
   return [...ids]
 }
 
-function cleanupSessionDataInLiveStores(sessionIds: readonly string[]): void {
-  if (!_childStores || sessionIds.length === 0) return
-  const deleted = new Set(sessionIds)
-  for (const store of _childStores.children.values()) {
-    const current = store.getState()
-    const applicable = sessionIds.filter((sessionId) =>
-      current.session.some((session) => session.id === sessionId)
-      || current.message[sessionId] !== undefined
-      || current.session_status[sessionId] !== undefined
-      || current.permission[sessionId] !== undefined
-      || current.form[sessionId] !== undefined,
-    )
-    if (applicable.length === 0) continue
-    const cache = {
-      session: current.session.filter((session) => !deleted.has(session.id)),
-      session_status: { ...current.session_status },
-      message: { ...current.message },
-      part: { ...current.part },
-      permission: { ...current.permission },
-      form: { ...current.form },
-    }
-    dropSessionCaches(cache, applicable)
-    store.setState(cache)
-  }
-}
-
-/** Commit a server-confirmed deletion without crossing the captured runtime. */
 function finalizeConfirmedSessionDeletion(
   sessionId: string,
   deletedSessionIds: readonly string[],
@@ -1301,7 +1233,7 @@ function finalizeConfirmedSessionDeletion(
   expectedRuntimeKey = getRuntimeKey(),
 ): void {
   useGlobalSessionsStore.getState().removeSessions(deletedSessionIds)
-  cleanupSessionDataInLiveStores(deletedSessionIds)
+  cleanupSessionDataInLiveStores(_childStores, deletedSessionIds)
   for (const store of _childStores?.children.values() ?? []) {
     const invalidated = store.getState().sessionStatusInvalidated
     if (!deletedSessionIds.some((id) => invalidated?.[id])) continue
@@ -1437,12 +1369,12 @@ async function archiveSessionNow(sessionId: string, expectedRuntimeKey: string):
       throw new Error("archive failed: server did not return the archived session")
     }
     const archived = withArchivedAt(sessionId, stamp.archivedAt)
-    const snapshots = removeSessionFromLiveStores(sessionId, sessionDirectory, true)
+    const snapshots = removeSessionsFromLiveStores([sessionId], sessionDirectory, true)
     invalidateSessionLoads(sessionId, [...snapshots.map((snapshot) => snapshot.directory), sessionDirectory])
     if (archived) useGlobalSessionsStore.getState().upsertSession(archived)
     const ui = useSessionUIStore.getState()
     if (ui.currentSessionId === sessionId) ui.setCurrentSession(null)
-    cleanupSessionDataInLiveStores([sessionId])
+    cleanupSessionDataInLiveStores(_childStores, [sessionId])
     return true
   } catch (error) {
     console.error("[session-actions] archiveSession failed", error)
