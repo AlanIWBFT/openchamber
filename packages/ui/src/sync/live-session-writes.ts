@@ -1,3 +1,4 @@
+import { dropSessionCaches } from "./session-cache"
 import type { Session } from "@/lib/opencode/model"
 import { useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
 import { mergeSessionDirectoryMetadata } from "@/stores/globalSessionStructure"
@@ -91,4 +92,34 @@ export function mirrorSessionIntoLiveStores(session: Session, directory?: string
 export function mirrorSessionIntoKnownStores(session: Session, directory?: string): void {
   useGlobalSessionsStore.getState().upsertSession(session)
   mirrorSessionIntoLiveStores(session, directory)
+}
+
+export function cleanupSessionDataInLiveStores(stores: ChildStoreManager | null, sessionIds: readonly string[]): void {
+  if (!stores || sessionIds.length === 0) return
+  const deleted = new Set(sessionIds)
+  for (const store of stores.children.values()) {
+    const current = store.getState()
+    const applicable = sessionIds.filter((sessionId) =>
+      current.session.some((session) => session.id === sessionId)
+      || current.message[sessionId] !== undefined
+      || current.session_status[sessionId] !== undefined
+      || current.permission[sessionId] !== undefined
+      || current.form[sessionId] !== undefined,
+    )
+    const revision = sessionsMutationPatch(current, sessionIds, true)
+    if (applicable.length === 0) {
+      store.setState(revision)
+      continue
+    }
+    const cache = {
+      session: current.session.filter((session) => !deleted.has(session.id)),
+      session_status: { ...current.session_status },
+      message: { ...current.message },
+      part: { ...current.part },
+      permission: { ...current.permission },
+      form: { ...current.form },
+    }
+    dropSessionCaches(cache, applicable)
+    store.setState({ ...cache, ...revision })
+  }
 }

@@ -69,6 +69,7 @@ const globalUpsertedSessions: unknown[] = []
 let sessionMoveBeforeResponse: ((sessionId: string, directory: string) => void) | null = null
 const globalUpsertedSessionBatches: Session[][] = []
 const globalRemovedSessionIds: string[] = []
+const clearedStatusIds: string[] = []
 // Sessions this client is holding. `archiveSessions` reads them to decide which
 // sessions can be archived by the server in one batch.
 let globalActiveSessions: Session[] = []
@@ -579,6 +580,9 @@ mock.module("@/lib/runtime-fetch", () => ({
 const { serverCapabilities } = await import("@/lib/opencode/server-capabilities")
 
 mock.module("./global-session-status", () => ({
+  applyGlobalSessionStatusEvents: (_directory: string, events: { properties: { sessionID: string } }[]) => {
+    clearedStatusIds.push(...events.map(({ properties }) => properties.sessionID))
+  },
   useGlobalSessionStatusStore: {
     getState: () => ({
       statusById: new Map<string, { type: string }>(),
@@ -1050,6 +1054,7 @@ describe("confirmed session removal", () => {
     replyCalls.length = 0
     globalUpsertedSessions.length = 0
     globalRemovedSessionIds.length = 0
+    clearedStatusIds.length = 0
     deletedCleanupIdentities.length = 0
     sessionDeleteError = null
     runtimeKey = "default-runtime"
@@ -1078,6 +1083,40 @@ describe("confirmed session removal", () => {
     expect(globalRemovedSessionIds).toEqual([])
     expect(deletedCleanupIdentities).toEqual([])
   })
+
+  for (const loaded of [false, true]) {
+    for (const outcome of ["success", "missing", "failure"] as const) {
+      test(`deletion ${outcome} survives an older directory list with loaded=${loaded}`, async () => {
+        const session = sessionFixture("session-a")
+        const other = sessionFixture("session-b")
+        const child = { ...sessionFixture("session-c"), parentID: session.id }
+        const leaf = { ...sessionFixture("session-d"), parentID: child.id }
+        globalActiveSessions = [session, other, child]
+        const source = createStore({}, { session: loaded ? [session, other] : [] })
+        const sibling = createStore({}, { session: [leaf] })
+        const baselineRevision = source.getState().sessionRevision ?? 0
+        const { deleteSession, setActionRefs } = await import("./session-actions")
+        const { mergeBootstrapSessions } = await import("./reconnect-recovery")
+        setActionRefs(createChildStores([["/test/project", source], ["/elsewhere", sibling]]), () => "/test/project")
+        if (outcome === "missing") sessionDeleteError = notFound("Session")
+        if (outcome === "failure") sessionDeleteError = new Error("delete failed")
+
+        expect(await deleteSession(session.id)).toBe(outcome !== "failure")
+        const current = source.getState()
+        const before = [session, other, child, leaf]
+        const recovered = mergeBootstrapSessions(before, before, current.session, {
+          baselineRevision,
+          eventRevision: current.sessionEventRevision,
+          deletedRevision: current.sessionDeletedRevision,
+        })
+        expect(recovered.sessions.map((item) => item.id)).toEqual(
+          outcome === "failure" ? before.map(({ id }) => id) : [other.id],
+        )
+        expect(sibling.getState().session).toEqual(outcome === "failure" ? [leaf] : [])
+        expect(clearedStatusIds).toEqual(outcome === "failure" ? [] : [session.id, child.id, leaf.id])
+      })
+    }
+  }
 
   test("cleans persisted state after the server confirms deletion", async () => {
     const source = createStore({}, {
