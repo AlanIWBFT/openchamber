@@ -15,7 +15,7 @@ import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
 import { attachmentHint } from '../routing/runtime.js';
 import { buildGoalIntroText, createSessionGoal } from '../session-goal/create.js';
 import { parseAttachment, toPublicAttachment, type PublicQueuedAttachment, type QueuedAttachment } from './attachments.js';
-import { awaitCatalog, catalogScope, createQueuedSkills, parseQueuedSkills, parseSkillInstructions, type SkillInstruction } from './skills.js';
+import { awaitCatalog, catalogScope, createQueuedSkills, parseQueuedSkills } from './skills.js';
 import { parseSendConfig, switchesQueuedModel, type QueueSendConfig } from './send-config.js';
 
 const QUEUE_FILE_NAME = 'message-queue.json';
@@ -61,11 +61,10 @@ export interface QueuedItemInput {
 export interface QueuedItem extends QueuedItemInput {
   id: string;
   createdAt: number;
-  syntheticIds?: string[];
-  skillInstructions?: SkillInstruction[];
+  promptMessageId?: string;
 }
 
-export interface PublicQueuedItem extends Omit<QueuedItem, 'context' | 'syntheticIds' | 'skillInstructions' | 'attachments'> {
+export interface PublicQueuedItem extends Omit<QueuedItem, 'context' | 'promptMessageId' | 'attachments'> {
   attachments: PublicQueuedAttachment[];
 }
 
@@ -134,10 +133,21 @@ type PromptFile = {
   name?: string;
 };
 
+type PromptContext = { text: string; metadata?: QueueRecord };
+
 interface CommandBody {
+  context?: PromptContext[];
   name: string;
   text: string;
   files?: PromptFile[];
+}
+
+interface PromptBody {
+  id?: string;
+  context?: PromptContext[];
+  text: string;
+  files?: PromptFile[];
+  agents?: { name: string }[];
 }
 
 const hasSelectedModel = (model: QueueModel): model is QueueModel & RoutingModelRef => Boolean(model.providerID && model.id);
@@ -222,10 +232,7 @@ const storedItemSchema = z.unknown().transform((value): QueuedItem | null => {
   if (!raw || !id) return null;
   try {
     const item: QueuedItem = { id, createdAt: asCount(raw.createdAt) ?? Date.now(), ...parseQueuedItemInput(raw) };
-    const syntheticIds = asList(raw.syntheticIds) ?? [];
-    if (syntheticIds.length > 0 && syntheticIds.every((entry): entry is string => MESSAGE_ID_PATTERN.test(asText(entry)))) item.syntheticIds = syntheticIds;
-    const skillInstructions = parseSkillInstructions(raw.skillInstructions).filter((instruction) => MESSAGE_ID_PATTERN.test(instruction.id));
-    if (skillInstructions.length > 0) item.skillInstructions = skillInstructions;
+    if (isString(raw.promptMessageId) && MESSAGE_ID_PATTERN.test(raw.promptMessageId)) item.promptMessageId = raw.promptMessageId;
     return item;
   } catch {
     return null;
@@ -509,7 +516,7 @@ export function createMessageQueueRuntime({
     };
   };
 
-  const queuedSkills = createQueuedSkills({ openCodeFetch, persist, now });
+  const queuedSkills = createQueuedSkills({ openCodeFetch });
 
   const toPromptFile = (attachment: QueuedAttachment) => {
     const file: PromptFile = { uri: attachment.dataUrl };
@@ -517,23 +524,27 @@ export function createMessageQueueRuntime({
     return file;
   };
 
-  const toContextMessages = (part: QueuedContextPart) => {
-    const body = { text: part.text, resume: false };
+  const toContextMessages = (part: QueuedContextPart): PromptContext[] => {
+    const body = { text: part.text };
     if (part.kind !== 'context') return [body];
     const withMetadata = part.metadata ? { ...body, metadata: part.metadata } : body;
     return part.instructions
-      ? [{ text: part.instructions, resume: false }, withMetadata]
+      ? [{ text: part.instructions }, withMetadata]
       : [withMetadata];
   };
 
-  const ensureSyntheticIds = async (item: QueuedItem, count: number) => {
-    if (item.syntheticIds?.length === count) return;
-    const firstAt = now() - count + 1;
-    item.syntheticIds = Array.from({ length: count }, (_, index) => createMessageId(firstAt + index));
+  /**
+   * Save the owning prompt's identity before admission. Context travels in the
+   * same request, so retries after a restart deduplicate the whole inbox item.
+   */
+  const ensurePromptMessageId = async (item: QueuedItem) => {
+    if (item.promptMessageId) return;
+    item.promptMessageId = createMessageId(now());
     try {
       await persist();
     } catch (error) {
-      delete item.syntheticIds;
+      // Unsaved, a crash would mint another id and admit everything twice.
+      delete item.promptMessageId;
       throw error;
     }
   };
@@ -544,9 +555,9 @@ export function createMessageQueueRuntime({
     let model: QueueModel = { id: modelID, providerID };
     if (variant) model.variant = variant;
     const promptFiles = item.attachments.map(toPromptFile);
-    const synthetics = [
+    const context = [
       ...item.context.flatMap(toContextMessages),
-      ...(item.goal ? [{ text: buildGoalIntroText(item.goal.tokenBudget), resume: false }] : []),
+      ...(item.goal ? [{ text: buildGoalIntroText(item.goal.tokenBudget) }] : []),
     ];
 
     const routed = hasSelectedModel(model) ? await resolveAutoSelection?.({
@@ -575,16 +586,12 @@ export function createMessageQueueRuntime({
     }
 
     const command = await resolveSlashCommand(item.text, directory);
-    const skills = await queuedSkills.prepare(sessionId, directory, item, Boolean(command), async () => {
-      const session = asRecord(await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}`, { directory }));
-      if (!session) throw new Error(`OpenCode returned no record for session ${sessionId}`);
-      if (session.revert) await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/revert/commit`, { directory, method: 'POST' });
-    });
+    const skills = await queuedSkills.prepare(sessionId, directory, item, Boolean(command));
+    if (skills.instruction) context.push({ text: skills.instruction });
 
     if (sessionKnowledgeRuntime) await sessionKnowledgeRuntime.sync(sessionId, directory);
 
-    if (synthetics.length > 0) await ensureSyntheticIds(item, synthetics.length);
-    if (synthetics.length > 0) await skills.commitStagedRevert();
+    if (!command) await ensurePromptMessageId(item);
 
     if (item.goal) {
       await createSessionGoal({
@@ -599,18 +606,9 @@ export function createMessageQueueRuntime({
       });
     }
 
-    for (const [index, synthetic] of synthetics.entries()) {
-      if (!item.syntheticIds) throw new Error('Queued synthetic IDs are missing');
-      await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, {
-        directory,
-        method: 'POST',
-        body: { id: item.syntheticIds[index], ...synthetic },
-      });
-    }
-    await skills.admitUnresolved();
-
     if (command) {
       const body: CommandBody = { name: command.name, text: command.arguments };
+      if (context.length) body.context = context;
       if (promptFiles.length > 0) body.files = promptFiles;
       await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/command`, {
         directory,
@@ -618,7 +616,12 @@ export function createMessageQueueRuntime({
         body,
       });
     } else {
-      await skills.sendPrompt(item.text, promptFiles, item.agentMention);
+      const body: PromptBody = { text: item.text };
+      if (item.promptMessageId) body.id = item.promptMessageId;
+      if (context.length) body.context = context;
+      if (promptFiles.length > 0) body.files = promptFiles;
+      if (item.agentMention) body.agents = [{ name: item.agentMention }];
+      await skills.sendPrompt(body);
     }
   };
 

@@ -1235,13 +1235,14 @@ class OpencodeService {
     directory?: string | null
     skills?: SkillMentions
     beforeSend?: () => void
-    commitRevert?: () => Promise<void>
   }): Promise<string> {
     const { assertCanSend, isCurrent } = captureSendRuntime(params.runtimeKey)
 
+    // Context is owned by the prompt; OpenCode assigns its visible message IDs
+    // at delivery, after any staged revert has committed.
     const context = (params.context ?? [])
       .filter((item) => item.text.trim())
-      .map((item) => ({ ...item, id: item.id ?? ascendingId("msg") }))
+      .map((item) => ({ text: item.text, description: item.description, metadata: item.metadata ? toJsonRecord(item.metadata) : undefined }))
     const messageId = params.messageId ?? ascendingId("msg")
     const files = await Promise.all((params.files ?? []).map((file) => this.toPromptFile(file)))
     const agents = (params.agentMentions ?? [])
@@ -1257,26 +1258,6 @@ class OpencodeService {
 
     assertProviderCircuitClosed(params.providerID)
 
-    let commitRevert = params.commitRevert
-    const admitSynthetic = async (item: SyntheticContextInput) => {
-      assertCanSend()
-      if (commitRevert) {
-        await commitRevert()
-        commitRevert = undefined
-        assertCanSend()
-      }
-      await call("session.synthetic", () =>
-        this.clientFor(params.directory).session.synthetic({
-          sessionID: params.id,
-          id: item.id,
-          text: item.text,
-          description: item.description,
-          metadata: item.metadata ? toJsonRecord(item.metadata) : undefined,
-          delivery: params.delivery,
-          resume: false,
-        }),
-      )
-    }
     const prompt = (skills: readonly SkillAttachmentRef[]) => {
       assertCanSend()
       params.beforeSend?.()
@@ -1285,6 +1266,7 @@ class OpencodeService {
           sessionID: params.id,
           id: messageId,
           text: params.text,
+          context: context.length > 0 ? context : undefined,
           files: files.length > 0 ? files : undefined,
           agents: agents.length > 0 ? agents : undefined,
           skills: skills.length > 0 ? skills.map((skill) => ({ id: skill.id })) : undefined,
@@ -1300,16 +1282,13 @@ class OpencodeService {
         await this.applySendSelection(params.id, selection, params.directory, assertCanSend)
         const skills = await this.resolveSkillMentions(params.skills?.names ?? [], params.directory)
         const unresolvedInstruction = params.skills?.instructionFor(skills.unresolved) ?? null
-        for (const item of context) {
-          await admitSynthetic(item)
-        }
-        if (unresolvedInstruction) await admitSynthetic({ text: unresolvedInstruction })
+        if (unresolvedInstruction) context.push({ text: unresolvedInstruction, description: undefined, metadata: undefined })
         try {
           await prompt(skills.attached)
         } catch (error) {
           if (skills.attached.length === 0 || !(error instanceof OpencodeApiError) || !isSkillNotFound(error)) throw error
           const instruction = params.skills?.instructionFor(skills.attached.map((skill) => skill.name)) ?? null
-          if (instruction) await admitSynthetic({ text: instruction })
+          if (instruction) context.push({ text: instruction, description: undefined, metadata: undefined })
           await prompt([])
         }
       })
@@ -1337,32 +1316,15 @@ class OpencodeService {
     delivery?: SessionInboxDelivery
     directory?: string | null
     beforeSend?: () => void
-    commitRevert?: () => Promise<void>
   }): Promise<void> {
     const { assertCanSend, isCurrent } = captureSendRuntime(params.runtimeKey)
     const files = await Promise.all((params.files ?? []).map((file) => this.toPromptFile(file)))
     await inSessionSendOrder(params.id, isCurrent, async () => {
       const selection = params.resolveSelection ? await params.resolveSelection() : { model: params.model, agent: params.agent }
       await this.applySendSelection(params.id, selection, params.directory, assertCanSend)
-      const context = (params.context ?? []).filter((item) => item.text.trim())
-      if (context.length > 0 && params.commitRevert) {
-        assertCanSend()
-        await params.commitRevert()
-      }
-      for (const item of context) {
-        assertCanSend()
-        await call("session.synthetic", () =>
-          this.clientFor(params.directory).session.synthetic({
-            sessionID: params.id,
-            id: item.id,
-            text: item.text,
-            description: item.description,
-            metadata: item.metadata ? toJsonRecord(item.metadata) : undefined,
-            delivery: params.delivery,
-            resume: false,
-          }),
-        )
-      }
+      const context = (params.context ?? []).filter((item) => item.text.trim()).map((item) => ({
+        text: item.text, description: item.description, metadata: item.metadata ? toJsonRecord(item.metadata) : undefined,
+      }))
       assertCanSend()
       params.beforeSend?.()
       await call("session.command", () =>
@@ -1370,6 +1332,7 @@ class OpencodeService {
           sessionID: params.id,
           name: params.command,
           text: params.arguments ?? "",
+          context: context.length > 0 ? context : undefined,
           files: files.length > 0 ? files : undefined,
           delivery: params.delivery,
         }),

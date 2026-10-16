@@ -82,9 +82,7 @@ import {
   updateSessionTitle as updateSessionTitleAction,
   optimisticSend,
   commitStagedRevert,
-  commitSessionRevert,
   waitForPendingRevert,
-  refetchSessionMessages,
   ensureSessionMessageRequirement,
   revertToMessage as revertToMessageAction,
   forkFromMessage as forkFromMessageAction,
@@ -240,7 +238,6 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
         ...contextItems,
         ...skillInstructionContext(),
       ]
-      const revertStaged = getSyncSessions(sendDirectory()).some((session) => session.id === params.sessionId && session.revert)
       await opencodeClient.sendCommand({
         runtimeKey: params.runtimeKey,
         id: params.sessionId,
@@ -252,7 +249,6 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
         delivery: params.delivery,
         directory: sendDirectory(),
         beforeSend: params.beforeSend,
-        commitRevert: revertStaged ? () => commitSessionRevert(params.sessionId, sendDirectory()) : undefined,
       })
       return 'command'
     }
@@ -276,7 +272,7 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
     markBusy: params.markBusy, steer: params.delivery === 'steer',
     appendSubmissions: params.appendSubmissions,
     onOptimisticInsert: params.onMessageMinted,
-    send: async (messageID, context, commitRevert) => {
+    send: async (messageID, context) => {
       assertRuntimeCurrent()
       return opencodeClient.sendMessage({
         runtimeKey: params.runtimeKey,
@@ -293,7 +289,6 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
         directory: sendDirectory(),
         skills,
         beforeSend: params.beforeSend,
-        commitRevert,
       }).then(() => {})
     },
   })

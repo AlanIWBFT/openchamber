@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { asNonEmptyString, isRecord, isString } from '../shared/object-guards.js';
-import { createMessageId } from '../dispatch-results/runtime.js';
 import { LOCATION_PLUGINS_NOT_READY, waitForPluginList } from '../opencode/location-plugins.js';
 
 interface FetchOptions {
@@ -15,17 +14,13 @@ interface ResolvedSkills {
   unresolved: string[];
 }
 
-export interface SkillInstruction {
-  id: string;
-  names: string[];
-}
-
 interface SkillCarrier {
   skills?: string[];
-  skillInstructions?: SkillInstruction[];
 }
 
 interface PromptBody {
+  id?: string;
+  context?: { text: string; metadata?: object }[];
   text: string;
   files?: { uri: string; name?: string }[];
   agents?: { name: string }[];
@@ -49,12 +44,6 @@ export const parseQueuedSkills = z.unknown().transform((value): string[] => [
   ...new Set((Array.isArray(value) ? value : []).map((entry) => asNonEmptyString(entry) ?? '').filter(Boolean)),
 ]).parse;
 
-export const parseSkillInstructions = z.unknown().transform((value): SkillInstruction[] => (Array.isArray(value) ? value : []).flatMap((entry) => {
-  if (!isRecord(entry) || !isString(entry.id) || !Array.isArray(entry.names)) return [];
-  const names: string[] = entry.names.filter(isString);
-  return names.length > 0 ? [{ id: entry.id, names }] : [];
-})).parse;
-
 const parseKnownSkills = z.unknown().transform((value) => (Array.isArray(value) ? value : []).flatMap((entry) => (
   isRecord(entry) ? [{ id: asNonEmptyString(entry.id), name: isString(entry.name) ? entry.name : null }] : []
 ))).parse;
@@ -66,10 +55,8 @@ const isSkillNotFound = z.unknown().transform((error) => (
 const skillMentionInstruction = (names: readonly string[]) =>
   `The user explicitly mentioned these skills in their message: ${names.map((name) => `$${name}`).join(', ')}. Use the corresponding skill tool when it is relevant to accomplishing the user's request.`;
 
-export function createQueuedSkills<Result>({ openCodeFetch, persist, now }: {
+export function createQueuedSkills<Result>({ openCodeFetch }: {
   openCodeFetch: (fetchPath: string, options?: FetchOptions) => Promise<Result>;
-  persist: () => Promise<void>;
-  now: () => number;
 }) {
   const resolve = async (names: readonly string[], directory: string | undefined): Promise<ResolvedSkills> => {
     if (names.length === 0) return { attached: [], unresolved: [] };
@@ -90,39 +77,10 @@ export function createQueuedSkills<Result>({ openCodeFetch, persist, now }: {
     return resolved;
   };
 
-  const instructionsFor = async (item: SkillCarrier, names: readonly string[]) => {
-    const previous = item.skillInstructions;
-    const uncovered = names.filter((name) => !previous?.some((instruction) => instruction.names.includes(name)));
-    if (uncovered.length > 0) {
-      item.skillInstructions = [...(previous ?? []), { id: createMessageId(now()), names: uncovered }];
-      try {
-        await persist();
-      } catch (error) {
-        if (previous) item.skillInstructions = previous;
-        else delete item.skillInstructions;
-        throw error;
-      }
-    }
-    return (item.skillInstructions ?? []).filter((instruction) => instruction.names.some((name) => names.includes(name)));
-  };
-
-  const prepare = async (sessionId: string, directory: string, item: SkillCarrier, isCommand: boolean, commitRevert: () => Promise<void>) => {
+  const prepare = async (sessionId: string, directory: string, item: SkillCarrier, isCommand: boolean) => {
     const skills: ResolvedSkills = isCommand
       ? { attached: [], unresolved: item.skills ?? [] }
       : await resolve(item.skills ?? [], directory);
-    let reverted: Promise<void> | null = null;
-    const commitStagedRevert = () => (reverted ??= commitRevert());
-    const admitInstructions = async (names: readonly string[]) => {
-      const instructions = await instructionsFor(item, names);
-      await commitStagedRevert();
-      for (const { id, names: covered } of instructions) {
-        await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, {
-          directory,
-          method: 'POST',
-          body: { id, text: skillMentionInstruction(covered), resume: false },
-        });
-      }
-    };
     const prompt = (body: PromptBody) => openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/prompt`, {
       directory,
       method: 'POST',
@@ -130,14 +88,8 @@ export function createQueuedSkills<Result>({ openCodeFetch, persist, now }: {
     });
 
     return {
-      commitStagedRevert,
-      admitUnresolved: async () => {
-        if (skills.unresolved.length > 0) await admitInstructions(skills.unresolved);
-      },
-      sendPrompt: async (text: string, files: NonNullable<PromptBody['files']>, agentMention: string | undefined) => {
-        const body: PromptBody = { text };
-        if (files.length > 0) body.files = files;
-        if (agentMention) body.agents = [{ name: agentMention }];
+      instruction: skills.unresolved.length ? skillMentionInstruction(skills.unresolved) : undefined,
+      sendPrompt: async (body: PromptBody) => {
         if (skills.attached.length === 0) {
           await prompt(body);
           return;
@@ -146,8 +98,8 @@ export function createQueuedSkills<Result>({ openCodeFetch, persist, now }: {
           await prompt({ ...body, skills: skills.attached.map((skill) => ({ id: skill.id })) });
         } catch (error) {
           if (!isSkillNotFound(error)) throw error;
-          await admitInstructions(skills.attached.map((skill) => skill.name));
-          await prompt(body);
+          const text = skillMentionInstruction(skills.attached.map((skill) => skill.name));
+          await prompt({ ...body, context: [...(body.context ?? []), { text }] });
         }
       },
     };
