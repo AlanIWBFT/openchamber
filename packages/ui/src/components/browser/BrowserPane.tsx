@@ -1,3 +1,5 @@
+import { waitForTwoFrames } from './capture-frames';
+import { BrowserFrame } from './BrowserFrame';
 import { isIMECompositionEvent } from '@/lib/ime';
 import React from 'react';
 import { z } from 'zod';
@@ -56,7 +58,6 @@ import {
   viewportSize,
 } from '@/lib/browser/viewport';
 import { BrowserEmptyState } from './BrowserEmptyState';
-import { BrowserFrame } from './BrowserFrame';
 import { useAnnotationAttach, useAnnotationOverlayLabels } from './useAnnotationAttach';
 import { AnnotationDictation } from './AnnotationDictation';
 import { useAnnotationVoice } from './useAnnotationVoice';
@@ -76,6 +77,7 @@ export type BrowserPaneProps = {
   tabID: string;
   ownerSessionId: string | null;
   usesUserLogins?: boolean;
+  userPreviewOnly?: boolean;
   showHome?: boolean;
   registerBackHandler?: (handler: (() => boolean) | null) => void;
   visible: boolean;
@@ -93,6 +95,7 @@ const ZOOM_MAX = 4;
 const BROWSER_PARTITION = 'persist:openchamber-browser';
 const AGENT_BROWSER_PARTITION = 'persist:openchamber-browser-agent';
 
+const browserOpenUrlSchema = z.string().min(1);
 const addressMarkOf = (directory: string, address: string, label: string): { icon: 'instance'; label: string } | undefined => (
   spaceIdOfLocation(directory) !== null && isLoopbackUrl(address) ? { icon: 'instance', label } : undefined
 );
@@ -107,42 +110,12 @@ const PAGE_QUIET_MS = 500;
 const OPEN_QUIET_MAX_MS = 5_000;
 const OPEN_SETTLE_BUDGET_MS = 30_000;
 const CAPTURE_QUIET_MAX_MS = 3_000;
-const CAPTURE_FRAME_WAIT_MAX_MS = 1_000;
-const CAPTURE_FRAME_TIMER_LATE_MS = 250;
 const quietResultSchema = z.object({ quiet: z.boolean() });
 const answeredDialogsSchema = z.array(z.object({ answer: z.string() }).catchall(z.json()));
 let keyboardTurn: Promise<void> = Promise.resolve();
 const jsonObjectSchema = z.record(z.string(), z.json());
 const discardedReplySchema = z.object({ discarded: z.literal(true) });
 const annotateReplySchema = z.object({ value: z.json().nullable() });
-
-// external: https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_surface-request-frame A compositor may withhold frame callbacks for an invisible surface.
-const waitForTwoFrames = (): Promise<boolean> => new Promise((resolve) => {
-  let frames = 0;
-  let framesAtArm = 0;
-  let due = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const finish = (drawn: boolean) => {
-    clearTimeout(timer);
-    resolve(drawn);
-  };
-  const onFrame = () => {
-    frames += 1;
-    if (frames >= 2) finish(true);
-    else requestAnimationFrame(onFrame);
-  };
-  const arm = () => {
-    framesAtArm = frames;
-    due = performance.now() + CAPTURE_FRAME_WAIT_MAX_MS;
-    timer = setTimeout(check, CAPTURE_FRAME_WAIT_MAX_MS);
-  };
-  const check = () => {
-    if (frames > framesAtArm || performance.now() - due > CAPTURE_FRAME_TIMER_LATE_MS) arm();
-    else finish(false);
-  };
-  requestAnimationFrame(onFrame);
-  arm();
-});
 
 const revealStage = (stage: HTMLElement | null, purpose: 'capture' | 'input'): (() => void) => {
   if (!stage || isStageShown(stage)) return () => {};
@@ -547,8 +520,9 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
     }
 
     if (action === 'browser.open') {
-      const url = typeof parameters.url === 'string' ? parameters.url : '';
-      if (!url) throw new Error('url is required');
+      const parsed = browserOpenUrlSchema.safeParse(parameters.url);
+      if (!parsed.success) throw new Error('url is required');
+      const url = parsed.data;
       applyViewportParameter();
       loadUrl(url);
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -712,10 +686,11 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
     tabId: tabID,
     directory: tabDirectory,
     ownerSessionId,
+    usesUserLogins,
     visible,
     describe: describeTab,
     run: runControlAction,
-  }), [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID, visible]);
+  }), [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID, usesUserLogins, visible]);
 
   React.useEffect(() => {
     const host = annotationHost;
@@ -999,7 +974,7 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
   );
 };
 
-const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabsDirectory, siteDirectory: directory, tabID, visible, showHome = false, registerBackHandler }) => {
+const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabsDirectory, siteDirectory: directory, tabID, ownerSessionId, usesUserLogins, userPreviewOnly, visible, showHome = false, registerBackHandler }) => {
   const { t } = useI18n();
   const setContextPanelTabTargetPath = useUIStore((state) => state.setContextPanelTabTargetPath);
   const normalized = normalizeBrowserUrl(initialUrl);
@@ -1105,6 +1080,22 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
     setHistoryIndex(-1);
     if (tabsDirectory && tabID) setContextPanelTabTargetPath(tabsDirectory, tabID, '');
   }, [setContextPanelTabTargetPath, tabID, tabsDirectory]);
+
+  React.useEffect(() => userPreviewOnly ? undefined : registerBrowserController({
+    tabId: tabID,
+    directory: normalizeContextPanelDirectoryKey(tabsDirectory),
+    ownerSessionId: ownerSessionId ?? null,
+    usesUserLogins,
+    describe: () => ({ title: '', url: address }),
+    run: async (action, parameters) => {
+      if (action !== 'browser.open') throw new Error('This browser is display-only; page interaction requires a Chromium host');
+      const parsed = browserOpenUrlSchema.safeParse(parameters.url);
+      if (!parsed.success) throw new Error('url is required');
+      const url = parsed.data;
+      navigate(url);
+      return { url: normalizeBrowserUrl(url), opened: true, settled: false, viewportApplied: false };
+    },
+  }), [address, tabsDirectory, navigate, ownerSessionId, tabID, userPreviewOnly, usesUserLogins]);
 
   const goTo = React.useCallback((index: number) => {
     const next = history[index];

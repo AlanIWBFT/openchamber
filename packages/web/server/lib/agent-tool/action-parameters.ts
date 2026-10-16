@@ -56,7 +56,7 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'schedule.run': task,
   'schedule.delete': task,
   'schedule.toggle': [...task, 'disabled'],
-  'browser.open': [...browser, 'url', 'viewport'],
+  'browser.open': [...browser, 'url', 'viewport', 'newTab'],
   'browser.snapshot': [...browser, 'selector'],
   'browser.click': [...browser, ...target, 'text'],
   'browser.hover': [...browser, ...target, 'text'],

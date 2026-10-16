@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { subscribeOpenchamberEvents } from '@/lib/openchamberEvents';
 import type { BrowserControlRequestContext } from './controlEvents';
-import { normalizeContextPanelDirectoryKey } from '@/stores/useUIStore';
+import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
 import { canDriveBrowserPage } from './hostCapability';
 import { nodeIdOfLocation } from '@/lib/locations/location';
 import {
@@ -24,6 +24,7 @@ type BrowserControlRequest = {
 type BrowserTabOwnership = {
   readonly directory: string;
   readonly ownerSessionId: string | null;
+  readonly usesUserLogins?: boolean;
 };
 
 type BrowserController = BrowserTabOwnership & {
@@ -41,7 +42,10 @@ type SleepingBrowserTab = BrowserTabOwnership & {
 
 type RegisteredTab = BrowserController | SleepingBrowserTab;
 
-type BrowserOpener = (url: string, context: BrowserControlRequestContext, options?: { usesUserLogins?: boolean }) => string | null;
+type BrowserOpener = {
+  readonly open: (url: string, context: BrowserControlRequestContext, options?: { usesUserLogins?: boolean }) => string | null;
+  readonly tabs: () => readonly SleepingBrowserTab[];
+};
 
 type BrowserCloser = (directory: string, tabId: string) => boolean;
 
@@ -119,15 +123,21 @@ const postResult = async ({ requestId, context, action }: BrowserControlRequest,
 
 const keyFor = (directory: string, tabId: string): string => JSON.stringify([directory, tabId]);
 
-const registeredTabs = (): RegisteredTab[] => [
-  ...controllers.values(),
-  ...[...sleepingTabs.values()].filter((tab) => !controllers.has(keyFor(tab.directory, tab.tabId))),
-];
+const registeredTabs = (): RegisteredTab[] => {
+  const tabs = new Map<string, RegisteredTab>(controllers);
+  for (const [key, tab] of sleepingTabs) if (!tabs.has(key)) tabs.set(key, tab);
+  for (const tab of opener?.tabs() ?? []) {
+    const key = keyFor(tab.directory, tab.tabId);
+    if (!tabs.has(key)) tabs.set(key, tab);
+  }
+  return [...tabs.values()];
+};
 
 const exactTab = (directory: string | null, tabId: string): RegisteredTab | null => {
   if (!directory) return null;
   const key = keyFor(directory, tabId);
-  return controllers.get(key) ?? sleepingTabs.get(key) ?? null;
+  return controllers.get(key) ?? sleepingTabs.get(key)
+    ?? opener?.tabs().find((tab) => tab.directory === directory && tab.tabId === tabId) ?? null;
 };
 
 const namedTab = (tabId: string, directory: string | null): RegisteredTab | null => {
@@ -152,20 +162,21 @@ const canUseTab = (caller: Caller, tab: RegisteredTab): boolean => {
   return !node || (caller.sessionId !== null && tab.ownerSessionId === caller.sessionId && nodeIdOfLocation(tab.directory) === node);
 };
 
-const defaultTabFor = (caller: Caller): RegisteredTab | null => {
+const defaultTabFor = (caller: Caller, forNavigation = false): RegisteredTab | null => {
   const visible = [...controllers.values()].find((tab) => tab.visible && (!caller.directory || tab.directory === caller.directory));
   const shown = visible ?? (shownTabId ? exactTab(shownDirectory, shownTabId) : null);
   if (!caller.sessionId) {
+    if (forNavigation) return null;
     if (shown) return shown;
     const onScreen = registeredTabs().filter((tab) => tab.directory === shownDirectory);
     return onScreen.filter((tab) => 'run' in tab).at(-1) ?? onScreen.at(-1) ?? null;
   }
 
-  if (shown?.ownerSessionId === caller.sessionId && canUseTab(caller, shown)) return shown;
-  const owned = registeredTabs().filter((tab) => tab.ownerSessionId === caller.sessionId && canUseTab(caller, tab));
+  const owned = registeredTabs().filter((tab) => tab.ownerSessionId === caller.sessionId && canUseTab(caller, tab)
+    && (!forNavigation || !tab.usesUserLogins || useUIStore.getState().agentBrowserSharesLogins));
   const last = lastTabBySession.get(caller.sessionId);
-  const own = owned.find((tab) => tab.tabId === last) ?? owned.at(-1);
-  if (own) return own;
+  const own = owned.find((tab) => keyFor(tab.directory, tab.tabId) === last) ?? owned.at(-1);
+  if (own || forNavigation) return own ?? null;
 
   return shown?.ownerSessionId === null && canUseTab(caller, shown) && (!caller.directory || shown.directory === caller.directory) ? shown : null;
 };
@@ -205,7 +216,7 @@ const listTabs = (caller: Caller): ListedTab[] => {
 };
 
 const unloadableTabError = (tabId: string): string => (
-  `The browser tab ${tabId} could not be loaded. Try again, or open the page in a new tab with browser.open.`
+  `The browser tab ${tabId} could not be loaded. Try again, or use browser.open with newTab: true.`
 );
 
 const unknownTabError = (tabId: string): string => (
@@ -295,7 +306,7 @@ const handleCloseRequest = async (
     });
     return;
   }
-  if (caller.sessionId && lastTabBySession.get(caller.sessionId) === tabId) {
+  if (caller.sessionId && lastTabBySession.get(caller.sessionId) === keyFor(tab.directory, tabId)) {
     lastTabBySession.delete(caller.sessionId);
   }
   await answer(request, { ok: true, data: { closed: true, tabId } });
@@ -305,7 +316,7 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
   const isOpen = request.action === 'browser.open';
   const isClose = request.action === 'browser.close';
   const caller = callerOf(request.context);
-  const { tabId: rawTabId, ...parameters } = request.parameters;
+  const { tabId: rawTabId, newTab, ...parameters } = request.parameters;
   const tabId = rawTabId === undefined ? null : String(rawTabId);
 
   if (isClose) {
@@ -325,16 +336,16 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
       await answer(request, { ok: false, error: unknownTabError(tabId) });
       return;
     }
-    if (caller.sessionId && tab.ownerSessionId === caller.sessionId) lastTabBySession.set(caller.sessionId, tabId);
     await answerFromTab(request, caller, tab, parameters);
     return;
   }
 
-  let target = defaultTabFor(caller);
-  const usesOpener = isOpen && opener !== null;
+  const selectTarget = () => isOpen && newTab === true ? null : defaultTabFor(caller, isOpen);
+  let target = selectTarget();
+  const usesOpener = isOpen && !target && opener !== null;
   const usesSessionTab = !usesOpener && caller.sessionId !== null && target?.ownerSessionId === caller.sessionId;
   if (!target && !usesOpener && !caller.sessionId) return;
-  const fallsBack = !usesOpener && caller.sessionId !== null && !usesSessionTab;
+  const fallsBack = caller.sessionId !== null && !usesSessionTab && (!usesOpener || newTab !== true);
   const yieldsToPreferred = !usesSessionTab && (target || usesOpener
     ? isPreferredElsewhere(request.preferredConnectionId)
     : request.preferredConnectionId !== null);
@@ -347,19 +358,21 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
   if (!await claimRequest(request)) return;
 
   try {
+    if (isOpen) target = selectTarget();
     const url = typeof request.parameters.url === 'string' ? request.parameters.url : '';
     if (isOpen && !url) {
       await answer(request, { ok: false, error: 'url is required' });
       return;
     }
     const openStartedAt = Date.now();
-    const openedTabId = isOpen && opener ? opener(url, request.context) : null;
+    const openedTabId = isOpen && !target && opener ? opener.open(url, request.context) : null;
     if (isOpen && !openedTabId && !target) {
       await answer(request, { ok: false, error: 'There is no browser here to open the page in.' });
       return;
     }
     if (openedTabId) {
-      if (caller.sessionId) lastTabBySession.set(caller.sessionId, openedTabId);
+      const directory = caller.directory ?? shownDirectory;
+      if (caller.sessionId && directory) lastTabBySession.set(caller.sessionId, keyFor(directory, openedTabId));
 
       const requestedViewport = typeof request.parameters.viewport === 'string'
         ? request.parameters.viewport
@@ -367,13 +380,20 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
       const resize = Boolean(requestedViewport) && requestedViewport !== 'fill';
       const settle = canDriveBrowserPage();
       if (!resize && !settle) {
-        await answer(request, { ok: true, data: { url, opened: true, tabId: openedTabId } });
+        await answer(request, { ok: true, data: { url, opened: true, tabId: openedTabId, tabCreated: true } });
+        return;
+      }
+      if (!canDriveBrowserPage()) {
+        await answer(request, { ok: true, data: {
+          url, opened: true, tabId: openedTabId, tabCreated: true, viewportApplied: false,
+          note: 'This browser is display-only; the requested viewport was not applied.',
+        } });
         return;
       }
 
-      const attached = await waitForTab(caller.directory ?? shownDirectory, openedTabId);
+      const attached = await waitForTab(directory, openedTabId);
       if (!attached && !resize) {
-        await answer(request, { ok: true, data: { url, opened: true, tabId: openedTabId, settled: false } });
+        await answer(request, { ok: true, data: { url, opened: true, tabId: openedTabId, tabCreated: true, settled: false } });
         return;
       }
       if (!attached) {
@@ -383,6 +403,7 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
             url,
             opened: true,
             tabId: openedTabId,
+            tabCreated: true,
             viewportApplied: false,
             note: 'The panel had no browser view yet, so the viewport was not applied. Call browser.resize now that one exists.',
           },
@@ -402,7 +423,7 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
       await answer(request, {
         ok: true,
         data: Object.assign(
-          { url, opened: true, tabId: openedTabId },
+          { url, opened: true, tabId: openedTabId, tabCreated: true },
           resize ? { viewportApplied: true, viewport } : {},
           page ? (page.success ? page.data : { settled: false }) : {},
         ),
@@ -448,6 +469,12 @@ const runAction = async (
   activityListener?.(controller.directory, controller.tabId);
   try {
     const data = await controller.run(action, parameters, caller.sessionId);
+    if (caller.sessionId && controller.ownerSessionId === caller.sessionId) {
+      lastTabBySession.set(caller.sessionId, keyFor(controller.directory, controller.tabId));
+    }
+    if (action === 'browser.open') {
+      return { ok: true, data: Object.assign({}, data, { tabId: controller.tabId, tabCreated: false }) };
+    }
     if (action === 'browser.snapshot' && Object(data) === data) {
       return { ok: true, data: { ...Object(data), tabs: listTabs(caller) } };
     }
@@ -521,7 +548,7 @@ export const registerBrowserTabActivity = (listener: (directory: string, tabId: 
 };
 
 export const openBrowserTabForSession = (url: string, context: BrowserControlRequestContext, options?: { usesUserLogins?: boolean }): string | null => (
-  opener ? opener(url, context, options) : null
+  opener ? opener.open(url, context, options) : null
 );
 
 export const registerBrowserOpener = (open: BrowserOpener): (() => void) => {
