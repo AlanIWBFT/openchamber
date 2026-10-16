@@ -59,7 +59,6 @@ import {
   viewportSize,
 } from '@/lib/browser/viewport';
 import { BrowserEmptyState } from './BrowserEmptyState';
-import { BrowserFrame } from './BrowserFrame';
 import { useAnnotationAttach, useAnnotationOverlayLabels } from './useAnnotationAttach';
 import { AnnotationDictation } from './AnnotationDictation';
 import { useAnnotationVoice } from './useAnnotationVoice';
@@ -79,6 +78,7 @@ export type BrowserPaneProps = {
   tabID: string;
   ownerSessionId: string | null;
   usesUserLogins?: boolean;
+  userPreviewOnly?: boolean;
   showHome?: boolean;
   registerBackHandler?: (handler: (() => boolean) | null) => void;
   visible: boolean;
@@ -94,6 +94,7 @@ const ZOOM_STEP = 0.5;
 const ZOOM_MIN = -3;
 const ZOOM_MAX = 4;
 const BROWSER_PARTITION = 'persist:openchamber-browser';
+const browserOpenUrlSchema = z.string().min(1);
 const addressMarkOf = (directory: string, address: string, label: string): { icon: 'instance'; label: string } | undefined => (
   spaceIdOfDirectory(directory) !== null && isLoopbackUrl(address) ? { icon: 'instance', label } : undefined
 );
@@ -551,8 +552,9 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
     }
 
     if (action === 'browser.open') {
-      const url = typeof parameters.url === 'string' ? parameters.url : '';
-      if (!url) throw new Error('url is required');
+      const parsed = browserOpenUrlSchema.safeParse(parameters.url);
+      if (!parsed.success) throw new Error('url is required');
+      const url = parsed.data;
       applyViewportParameter();
       loadUrl(url);
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -719,8 +721,9 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
       ownerSessionId,
       describe: describeTab,
       run: runControlAction,
+      usesUserLogins,
     }),
-    [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID],
+    [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID, usesUserLogins],
   );
 
   React.useEffect(() => {
@@ -1017,7 +1020,7 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
   );
 };
 
-const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabsDirectory, siteDirectory: directory, tabID, visible, showHome = false, registerBackHandler }) => {
+const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabsDirectory, siteDirectory: directory, tabID, ownerSessionId, usesUserLogins, userPreviewOnly, visible, showHome = false, registerBackHandler }) => {
   const { t } = useI18n();
   const setContextPanelTabTargetPath = useUIStore((state) => state.setContextPanelTabTargetPath);
   const normalized = normalizeBrowserUrl(initialUrl);
@@ -1114,6 +1117,23 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
     setHistoryIndex(-1);
     if (tabsDirectory && tabID) setContextPanelTabTargetPath(tabsDirectory, tabID, '');
   }, [setContextPanelTabTargetPath, tabID, tabsDirectory]);
+
+  // Display-only hosts can navigate an existing tab, but cannot read its page.
+  React.useEffect(() => userPreviewOnly ? undefined : registerBrowserController({
+    tabId: tabID,
+    directory: normalizeContextPanelDirectoryKey(tabsDirectory),
+    ownerSessionId: ownerSessionId ?? null,
+    usesUserLogins,
+    describe: () => ({ title: '', url: address }),
+    run: async (action, parameters) => {
+      if (action !== 'browser.open') throw new Error('This browser is display-only; page interaction requires a Chromium host');
+      const parsed = browserOpenUrlSchema.safeParse(parameters.url);
+      if (!parsed.success) throw new Error('url is required');
+      const url = parsed.data;
+      navigate(url);
+      return { url: normalizeBrowserUrl(url), opened: true, settled: false, viewportApplied: false };
+    },
+  }), [address, tabsDirectory, navigate, ownerSessionId, tabID, userPreviewOnly, usesUserLogins]);
 
   const goTo = React.useCallback((index: number) => {
     const next = history[index];
