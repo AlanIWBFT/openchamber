@@ -59,6 +59,7 @@ import {
 import { createActionQueue } from './actionQueue';
 import { BrowserEmptyState } from './BrowserEmptyState';
 import { BrowserFrame } from './BrowserFrame';
+import { browserOpenUrl, useIframeBrowserController, type BrowserPaneProps } from './useIframeBrowserController';
 import { useAnnotationAttach, useAnnotationOverlayLabels } from './useAnnotationAttach';
 import { AnnotationDictation } from './AnnotationDictation';
 import { useAnnotationVoice } from './useAnnotationVoice';
@@ -72,18 +73,7 @@ import { useAgentInputMark } from './useAgentInputMark';
 import { useBrowserOpenTabRequests } from './useBrowserOpenTabRequests';
 import { BrowserAuthPrompt } from './BrowserAuthPrompt';
 
-export type BrowserPaneProps = {
-  initialUrl: string;
-  directory: string;
-  siteDirectory: string;
-  tabID: string;
-  ownerSessionId: string | null;
-  usesUserLogins?: boolean;
-  showHome?: boolean;
-  registerBackHandler?: (handler: (() => boolean) | null) => void;
-  visible: boolean;
-  panelOpen?: boolean;
-};
+export type { BrowserPaneProps } from './useIframeBrowserController';
 
 const isChromiumHost = (): boolean => (
   typeof window !== 'undefined' && Boolean(window.__OPENCHAMBER_ELECTRON__)
@@ -494,8 +484,7 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
     }
 
     if (action === 'browser.open') {
-      const url = typeof parameters.url === 'string' ? parameters.url : '';
-      if (!url) throw new Error('url is required');
+      const url = browserOpenUrl(parameters.url);
       applyViewportParameter();
       loadUrl(url);
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -656,10 +645,11 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
     tabId: tabID,
     directory: tabDirectory,
     ownerSessionId,
+    usesUserLogins,
     visible,
     describe: describeTab,
     run: runControlAction,
-  }), [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID, visible]);
+  }), [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID, usesUserLogins, visible]);
 
   React.useEffect(() => {
     const host = annotationHost;
@@ -950,7 +940,8 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
   );
 };
 
-const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabsDirectory, siteDirectory: directory, tabID, visible, showHome = false, registerBackHandler }) => {
+const IframeBrowser: React.FC<BrowserPaneProps> = (props) => {
+  const { initialUrl, directory: tabsDirectory, siteDirectory: directory, tabID, visible, showHome = false, registerBackHandler } = props;
   const { t } = useI18n();
   const setContextPanelTabTargetPath = useUIStore((state) => state.setContextPanelTabTargetPath);
   const normalized = normalizeBrowserUrl(initialUrl);
@@ -1056,6 +1047,8 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
     setHistoryIndex(-1);
     if (tabsDirectory && tabID) setContextPanelTabTargetPath(tabsDirectory, tabID, '');
   }, [setContextPanelTabTargetPath, tabID, tabsDirectory]);
+
+  useIframeBrowserController(props, address, navigate);
 
   const goTo = React.useCallback((index: number) => {
     const next = history[index];
