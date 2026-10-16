@@ -406,6 +406,11 @@ constructor retains its existing `Object.assign` behavior.
   row identity; ordinary synthetic instructions are not user answers. Recovered
   question follow-ups remain real user messages and retain their normal IDs.
 
+- Browser opens accept optional boolean `newTab`, forwarded to the selected
+  browser provider. `newTab: true` with `tabId`, non-boolean values, and use on
+  actions other than `browser.open` fail before dispatch. Default opens reuse
+  the calling session's page; explicit creation is requested with `newTab: true`.
+
 - Session status and messages come from official directory-scoped OpenCode
   APIs. User-attached context and Lead replies carry `attached: true`, so a caller can distinguish a user submission from a typed prompt. Other synthetic notices stay out.
   Message output includes text, completed `question` answers and completed
