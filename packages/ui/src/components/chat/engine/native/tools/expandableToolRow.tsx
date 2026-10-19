@@ -13,7 +13,7 @@ import {
 } from '@/lib/opencode/tools';
 import { cn } from '@/lib/utils';
 import { dispatchRowExpand } from '../../../lib/scroll/timelineScrollIntent';
-import { isToolExpandedInCache, readExpandedToolsCache, writeExpandedToolsCache } from '../../../message/expandedToolsCache';
+import { isToolExpandedInCache, subscribeExpandedTools, toggleExpandedTool } from '../../../message/expandedToolsCache';
 import { scheduleDeferredToolBodyMount } from '../../../message/parts/toolRow/deferredExpandedContent';
 import { formatDuration } from '../../../message/parts/toolRow/formatDuration';
 import { scriptPresentation } from '../../../message/parts/toolRow/scriptPresentation';
@@ -232,15 +232,13 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
             },
         });
     };
-    const onToggle = () => {
-        if (!expanded) dispatchRowExpand(element);
-        expanded = !expanded;
-        moveScript();
+    const syncExpansion = (changed?: string) => {
         const { messageID, id } = current.part;
-        const stored = readExpandedToolsCache(messageID);
-        if (expanded) stored.add(id);
-        else stored.delete(id);
-        writeExpandedToolsCache(messageID, stored);
+        if (changed && changed !== id) return;
+        const open = isToolExpandedInCache(messageID, id);
+        if (expanded === open || disposed) return;
+        expanded = open;
+        moveScript();
         cancelMount?.();
         cancelMount = undefined;
         bodyReady = !!motion && bodyReady;
@@ -255,6 +253,11 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         refresh();
         commitIslands();
     };
+    const onToggle = () => {
+        if (!expanded) dispatchRowExpand(element);
+        toggleExpandedTool(current.part.messageID, current.part.id, !expanded);
+    };
+    let unsubscribeExpansion = subscribeExpandedTools(input.part.messageID, syncExpansion);
 
     headerNode.onclick = (event) => {
         if (multi) onToggle();
@@ -497,6 +500,10 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
     return {
         element,
         update(next, nextCtx) {
+            if (current.part.messageID !== next.part.messageID) {
+                unsubscribeExpansion();
+                unsubscribeExpansion = subscribeExpandedTools(next.part.messageID, syncExpansion);
+            }
             if (current.part.id !== next.part.id || current.part.messageID !== next.part.messageID) {
                 cancelMount?.();
                 cancelMount = undefined;
@@ -512,6 +519,7 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         dispose() {
             disposed = true;
             motion?.finish();
+            unsubscribeExpansion();
             cancelMount?.();
             bodyIsland?.dispose();
             controllerIsland?.dispose();
