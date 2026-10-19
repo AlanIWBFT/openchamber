@@ -398,17 +398,23 @@ test('native tool rows match React markup and keep tool interactions on their or
 
         const header = view.element.querySelector<HTMLElement>('[role="button"]')!;
         const body = view.element.lastElementChild!;
+        const mirror = createExpandableToolRow({ ...input, part: status }, context);
+        nativeHost.append(mirror.element);
         const chronology: (string | null)[] = [];
         const unsubscribe = onRowExpand(nativeHost, () => chronology.push(body.getAttribute('aria-hidden')));
         await act(async () => header.click());
         expect(chronology).toEqual(['true']);
         expect(body.getAttribute('aria-hidden')).toBe('false');
+        expect(mirror.element.lastElementChild?.getAttribute('aria-hidden')).toBe('false');
         expect(body.childElementCount).toBe(0);
         await drainFrames();
         expect(body.firstElementChild?.className).toBe('relative ms-2 ps-3 pt-1 pb-2');
         expect(hub.getSnapshot().filter((island) => island.node === body)).toHaveLength(1);
         await act(async () => header.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
         expect(body.getAttribute('aria-hidden')).toBe('true');
+        expect(mirror.element.lastElementChild?.getAttribute('aria-hidden')).toBe('true');
+        mirror.dispose();
+        mirror.element.remove();
         expect(body.childElementCount).toBe(0);
         expect(chronology).toEqual(['true']);
         await act(async () => header.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
