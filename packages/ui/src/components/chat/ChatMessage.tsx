@@ -114,8 +114,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
     const [copiedMessage, setCopiedMessage] = React.useState(false);
     const handleCopyLink = useCopyMessageLink(message.info.sessionID, message.info.id);
-    const sliceBounds = slice ? `${sliceName ?? ''}-${slice.to?.partId ?? ''}:${slice.to?.offset ?? ''}` : '';
-    const { expandedTools, toggleTool: handleToggleTool } = useExpandedTools(message.info.id, sliceBounds);
+    const { expandedTools, toggleTool: handleToggleTool } = useExpandedTools(message.info.id);
     const [popupContent, setPopupContent] = React.useState<ToolPopupContent>({
         open: false,
         title: '',

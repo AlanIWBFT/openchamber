@@ -1,6 +1,6 @@
 import React from 'react';
 import type { StreamPhase } from '@/components/chat/message/types';
-import { readExpandedToolsCache, writeExpandedToolsCache } from '@/components/chat/message/expandedToolsCache';
+import { readExpandedToolsCache, subscribeExpandedTools, toggleExpandedTool } from '@/components/chat/message/expandedToolsCache';
 
 export function useStickyDisplayValue<T>(value: T | null | undefined): T | null | undefined {
     const [stickyValue, setStickyValue] = React.useState(value);
@@ -10,20 +10,11 @@ export function useStickyDisplayValue<T>(value: T | null | undefined): T | null 
     return value ?? stickyValue;
 }
 
-export function useExpandedTools(messageId: string, sliceBounds: string) {
-    const [expandedTools, setExpandedTools] = React.useState(() => readExpandedToolsCache(messageId));
-    React.useEffect(() => {
-        setExpandedTools(readExpandedToolsCache(messageId));
-    }, [messageId, sliceBounds]);
-    const toggleTool = React.useCallback((toolId: string) => {
-        setExpandedTools((previous) => {
-            const next = new Set(previous);
-            if (next.has(toolId)) next.delete(toolId);
-            else next.add(toolId);
-            writeExpandedToolsCache(messageId, next);
-            return next;
-        });
-    }, [messageId]);
+export function useExpandedTools(messageId: string) {
+    const subscribe = React.useCallback((listener: () => void) => subscribeExpandedTools(messageId, listener), [messageId]);
+    const snapshot = React.useCallback(() => readExpandedToolsCache(messageId), [messageId]);
+    const expandedTools = React.useSyncExternalStore(subscribe, snapshot, snapshot);
+    const toggleTool = React.useCallback((toolId: string, open?: boolean) => toggleExpandedTool(messageId, toolId, open), [messageId]);
     return { expandedTools, toggleTool };
 }
 

@@ -13,7 +13,7 @@ import {
 } from '@/lib/opencode/tools';
 import { cn } from '@/lib/utils';
 import { dispatchRowExpand } from '../../../lib/scroll/timelineScrollIntent';
-import { isToolExpandedInCache, readExpandedToolsCache, writeExpandedToolsCache } from '../../../message/expandedToolsCache';
+import { isToolExpandedInCache, subscribeExpandedTools, toggleExpandedTool } from '../../../message/expandedToolsCache';
 import { scheduleDeferredToolBodyMount } from '../../../message/parts/toolRow/deferredExpandedContent';
 import { formatDuration } from '../../../message/parts/toolRow/formatDuration';
 import { subtaskAgentLabel } from '../../../message/parts/toolRow/useOpenSubtask';
@@ -216,14 +216,11 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
     };
     const controllerFallback = { host: element, onFailureChange: (failed: boolean) => onFailureChange('controller', failed) };
     const bodyFallback = { host: element, onFailureChange: (failed: boolean) => onFailureChange('body', failed) };
-    const onToggle = () => {
-        if (!expanded) dispatchRowExpand(element);
-        expanded = !expanded;
+    const syncExpansion = () => {
         const { messageID, id } = current.part;
-        const stored = readExpandedToolsCache(messageID);
-        if (expanded) stored.add(id);
-        else stored.delete(id);
-        writeExpandedToolsCache(messageID, stored);
+        const open = isToolExpandedInCache(messageID, id);
+        if (expanded === open || disposed) return;
+        expanded = open;
         cancelMount?.();
         cancelMount = undefined;
         bodyReady = false;
@@ -238,6 +235,11 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         refresh();
         commitIslands();
     };
+    const onToggle = () => {
+        if (!expanded) dispatchRowExpand(element);
+        toggleExpandedTool(current.part.messageID, current.part.id);
+    };
+    let unsubscribeExpansion = subscribeExpandedTools(input.part.messageID, syncExpansion);
 
     headerNode.onclick = (event) => {
         if (multi) onToggle();
@@ -481,6 +483,10 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
     return {
         element,
         update(next, nextCtx) {
+            if (current.part.messageID !== next.part.messageID) {
+                unsubscribeExpansion();
+                unsubscribeExpansion = subscribeExpandedTools(next.part.messageID, syncExpansion);
+            }
             if (current.part.id !== next.part.id || current.part.messageID !== next.part.messageID) {
                 cancelMount?.();
                 cancelMount = undefined;
@@ -494,6 +500,7 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         },
         dispose() {
             disposed = true;
+            unsubscribeExpansion();
             cancelMount?.();
             bodyIsland?.dispose();
             controllerIsland?.dispose();
