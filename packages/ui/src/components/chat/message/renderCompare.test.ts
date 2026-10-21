@@ -58,6 +58,27 @@ describe('completed-turn changed files', () => {
   });
 });
 
+describe('message failure state', () => {
+  const message: AssistantMessage = {
+    id: 'reply', sessionID: 'session', role: 'assistant', time: { created: 1 }, agent: 'build', providerID: 'test', modelID: 'test',
+  };
+  const error = { type: 'provider.transport', message: 'WebSocket closed with code 1006' };
+  const same = (left: AssistantMessage, right: AssistantMessage) => areRenderRelevantMessagesEqual({ info: left, parts: [] }, { info: right, parts: [] });
+
+  test('invalidates an error added, replaced or cleared under the same message ID', () => {
+    const failed = { ...message, error };
+    expect(same(message, failed)).toBe(false);
+    expect(same(failed, message)).toBe(false);
+    expect(same(failed, { ...failed, error: { ...error, message: 'Connection recovered' } })).toBe(false);
+  });
+
+  test('preserves rebuilt message records and unrelated usage changes with the same failure state', () => {
+    const retrying = { ...message, error, retry: { attempt: 1, at: 10, error } };
+    expect(same(retrying, { ...retrying })).toBe(true);
+    expect(same(retrying, { ...retrying, cost: 1 })).toBe(true);
+  });
+});
+
 describe('running compaction', () => {
   test('re-renders when compaction model attribution arrives or changes', () => {
     const before = { ...running, status: 'completed' as const };
