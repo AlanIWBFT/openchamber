@@ -23,6 +23,7 @@ export const createPreferenceActions: UIStoreSlice<
   | 'setCollapsibleThinkingBlocks'
   | 'setExpandReasoningWhileStreaming'
   | 'setShowDeletionDialog'
+  | 'setShowArchiveDialog'
   | 'setAutoDeleteEnabled'
   | 'setMergedWorktreeCleanupEnabled'
   | 'setWorktreeArchiveOnDoneEnabled'
@@ -178,6 +179,7 @@ export const createPreferenceActions: UIStoreSlice<
   setShowDeletionDialog: (value) => {
     set({ showDeletionDialog: value });
   },
+  setShowArchiveDialog: (value) => set({ showArchiveDialog: value }),
 
   setAutoDeleteEnabled: (value) => {
     set({ autoDeleteEnabled: value });

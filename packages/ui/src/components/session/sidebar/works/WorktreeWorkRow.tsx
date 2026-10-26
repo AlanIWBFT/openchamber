@@ -203,7 +203,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
     setRenaming(false);
     await work.saveTitle(renameDraft);
   };
-  const finish = work.finish;
+  const archive = work.archive;
   const shiftArchive = shiftHeld && canArchive;
   const toggleWork = (event: React.MouseEvent): void => {
     event.stopPropagation();
@@ -397,7 +397,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
       {work.canDeleteWorktree ? <>
         <Slots.Separator />
         {canArchive ? (
-          <Slots.Item onClick={() => { void finish(true); }}>
+          <Slots.Item onClick={() => { void archive(); }}>
             <Icon name="archive" className="h-4 w-4" />
             <span>{t('sessions.sidebar.work.menu.archive')}</span>
           </Slots.Item>
@@ -473,6 +473,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
   </>);
 
   return (
+    <>
     <ContextMenu disabled={renaming}>
     <ContextMenuTrigger render={<div className={cn(worktreeRemoving && 'opacity-60')} aria-busy={worktreeRemoving || undefined} />}>
       <div
@@ -617,7 +618,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {
                       event.stopPropagation();
-                      void finish(true);
+                      void archive();
                     }}
                     onKeyDown={(event) => event.stopPropagation()}
                   >
@@ -670,5 +671,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
       {renderMenuItems(CONTEXT_MENU_SLOTS)}
     </ContextMenuContent>
     </ContextMenu>
+    {work.archiveDialog}
+    </>
   );
 }

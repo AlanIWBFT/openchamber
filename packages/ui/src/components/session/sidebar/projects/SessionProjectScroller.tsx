@@ -216,7 +216,7 @@ function SessionProjectScrollerComponent({ model, view, actions }: SessionProjec
 
   const archiveAllConfirm = useConfirmDialog();
   const { confirm: confirmArchiveAll } = archiveAllConfirm;
-  const requestArchiveAll = React.useCallback(async (projectLabel: string, groups: SessionGroup[]) => {
+  const requestArchiveAll = React.useCallback(async (groups: SessionGroup[]) => {
     if (!(await ensureLineageLoaded(groups.flatMap((group) => group.sessions.map((node) => node.session.id))))) {
       toast.error(t('sessions.sidebar.session.archive.error'));
       return;
@@ -235,7 +235,7 @@ function SessionProjectScrollerComponent({ model, view, actions }: SessionProjec
       return;
     }
     const confirmed = await confirmArchiveAll({
-      title: t('sessions.sidebar.project.archiveAll.title', { project: projectLabel }),
+      title: t('sessions.sidebar.project.archiveAll.title'),
       message: targets.length === 1
         ? t('sessions.sidebar.project.archiveAll.descriptionSingle', { count: targets.length })
         : t('sessions.sidebar.project.archiveAll.descriptionPlural', { count: targets.length }),
@@ -452,7 +452,7 @@ function SessionProjectScrollerComponent({ model, view, actions }: SessionProjec
           ? () => openProjectFolder(project.normalizedPath)
           : undefined}
         onRenameStart={registered ? () => actions.openProjectEditDialog(project.id) : undefined}
-        onArchiveAll={() => void requestArchiveAll(label, row.section.groups)}
+        onArchiveAll={() => void requestArchiveAll(row.section.groups)}
         onClose={registered ? () => actions.removeProject(project.id) : undefined}
         showCreateButtons
       />;
