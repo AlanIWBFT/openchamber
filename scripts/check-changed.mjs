@@ -30,6 +30,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { resolveBunExecutable } from './lib/bun-executable.mjs';
+import { batchByCommandLength } from '../packages/web/scripts/check-server-types.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OXLINT_CONFIG = path.join(REPO_ROOT, 'oxlint.anti-slop.config.ts');
@@ -201,8 +202,15 @@ export const parseOxlintReport = (stdout) => {
   return JSON.parse(stdout.slice(start)).diagnostics;
 };
 
+export const groupLintFiles = (files) => batchByCommandLength(files, 20_000);
+
 const runOxlint = async (bun, files, cwd) => {
-  if (files.length === 0) return [];
+  const findings = [];
+  for (const group of groupLintFiles(files)) findings.push(...await lintGroup(bun, group, cwd));
+  return findings;
+};
+
+const lintGroup = async (bun, files, cwd) => {
   // Findings make oxlint exit with 1, so the report decides, not the status.
   const { error, stdout, stderr } = await new Promise((resolve) => {
     execFile(bun, ['x', 'oxlint', '-c', OXLINT_CONFIG, '-f', 'json', ...files], {
