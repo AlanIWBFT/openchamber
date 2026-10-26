@@ -111,6 +111,7 @@ export const createInitialUIState = (): Pick<UIStore,
   | 'collapsibleThinkingBlocks'
   | 'expandReasoningWhileStreaming'
   | 'showDeletionDialog'
+  | 'showArchiveDialog'
   | 'autoDeleteEnabled'
   | 'autoSaveEnabled'
   | 'fileEditorWrapLines'
@@ -371,6 +372,7 @@ export const createInitialUIState = (): Pick<UIStore,
   collapsibleThinkingBlocks: true,
   expandReasoningWhileStreaming: false,
   showDeletionDialog: true,
+  showArchiveDialog: true,
   autoDeleteEnabled: false,
   autoSaveEnabled: true,
   fileEditorWrapLines: true,

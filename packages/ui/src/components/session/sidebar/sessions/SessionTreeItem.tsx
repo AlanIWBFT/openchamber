@@ -109,7 +109,7 @@ function SessionTreeItemComponent({
   const createFolder = useSessionFoldersStore((state) => state.createFolder);
   const toggleFolderCollapse = useSessionFoldersStore((state) => state.toggleFolderCollapse);
   const showDeletionDialog = useUIStore((state) => state.showDeletionDialog);
-  const setShowDeletionDialog = useUIStore((state) => state.setShowDeletionDialog);
+  const showArchiveDialog = useUIStore((state) => state.showArchiveDialog);
   const descendantIdsKey = React.useMemo(
     () => collectParentIdDescendantIds(node).join('\n'),
     [node],
@@ -131,6 +131,7 @@ function SessionTreeItemComponent({
     onSessionSelected,
     descendantIds,
     showDeletionDialog,
+    showArchiveDialog,
     setDeleteSessionConfirm,
     deleteSessionConfirm,
     editingId,
@@ -228,8 +229,6 @@ function SessionTreeItemComponent({
     {deleteSessionConfirm ? <SessionDeleteConfirmDialog
       value={deleteSessionConfirm}
       setValue={setDeleteSessionConfirm}
-      showDeletionDialog={showDeletionDialog}
-      setShowDeletionDialog={setShowDeletionDialog}
       onConfirm={sessionActions.confirmDeleteSession}
     /> : null}
   </>;

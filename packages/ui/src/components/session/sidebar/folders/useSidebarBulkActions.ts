@@ -26,6 +26,7 @@ const EMPTY_LIFECYCLE_BY_ID: ReadonlyMap<string, SessionRowLifecycle> = new Map(
 type Args = {
   isInlineEditing: boolean;
   showDeletionDialog: boolean;
+  showArchiveDialog: boolean;
   foldersMap: Record<string, SessionFolder[]>;
   getFolderScopesForProject: (projectId: string) => readonly { scopeKey: string; directory: string | null }[];
   folderOwnerKeyBySessionId: ReadonlyMap<string, string>;
@@ -105,6 +106,7 @@ export const useSidebarBulkActions = (args: Args) => {
   const {
     isInlineEditing,
     showDeletionDialog,
+    showArchiveDialog,
     foldersMap,
     getFolderScopesForProject,
     folderOwnerKeyBySessionId,
@@ -262,7 +264,8 @@ export const useSidebarBulkActions = (args: Args) => {
   const requestBulkDestructive = React.useCallback((hardDelete: boolean) => {
     if (!hasSelection) return;
     const proceed = (sessionIds: string[]) => {
-      if (!showDeletionDialog) {
+      const showConfirmation = hardDelete ? showDeletionDialog : showArchiveDialog;
+      if (!showConfirmation) {
         void executeBulkDelete(sessionIds, hardDelete);
         return;
       }
@@ -280,7 +283,7 @@ export const useSidebarBulkActions = (args: Args) => {
       }
       proceed([...new Set(selected.flatMap((id) => [id, ...collectSessionSubtreeIds(id, [], hardDelete)]))]);
     });
-  }, [executeBulkDelete, selectedIds, showDeletionDialog, setBulkDeleteConfirm, hasSelection, t]);
+  }, [executeBulkDelete, selectedIds, showArchiveDialog, showDeletionDialog, setBulkDeleteConfirm, hasSelection, t]);
   const handleBulkDelete = React.useCallback(() => requestBulkDestructive(bulkScopeIsArchived), [bulkScopeIsArchived, requestBulkDestructive]);
   const handleBulkArchive = React.useCallback(() => requestBulkDestructive(false), [requestBulkDestructive]);
   const handleBulkHardDelete = React.useCallback(() => requestBulkDestructive(true), [requestBulkDestructive]);

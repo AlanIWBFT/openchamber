@@ -1932,6 +1932,8 @@ export const settingsDict = {
   'settings.openchamber.defaults.field.sessionWarming': 'Inaktive Sitzungen warm halten',
   'settings.openchamber.defaults.field.sessionWarmingInfo': 'Manche Anbieter vergessen den zwischengespeicherten Kontext eines Gesprächs nach ein paar Minuten Ruhe, dann ist die nächste Nachricht langsamer und teurer. Ist das aktiv, hält OpenCode jede Sitzung warm, solange sie ruht, standardmäßig bis 30 Minuten nach ihrer letzten Aktivität, und bestimmt selbst, wie oft. Jede Anfrage sendet den gesamten Sitzungskontext an das Modell und kann Kosten verursachen oder dein Abo-Kontingent verbrauchen. Gilt für alle Projekte.',
   'settings.openchamber.defaults.field.showDeletionDialog': 'Löschdialog anzeigen',
+  'settings.openchamber.defaults.field.showArchiveDialog': 'Archivierungsdialog anzeigen',
+  'settings.openchamber.defaults.field.showArchiveDialogAria': 'Archivierungsdialog anzeigen',
   'settings.openchamber.defaults.smallModel.title': 'Kleines Modell',
   'settings.openchamber.defaults.smallModel.description': 'Übernimmt schnelle Hilfsaufgaben wie kurze Rückblicke und Zusammenfassungen. Standardmäßig wählt OpenChamber ein kleines Modell des Anbieters, den du im Chat nutzt, oder dein Chat-Modell, wenn er keines hat. Preise werden nicht verglichen.',
   'settings.openchamber.defaults.smallModel.useDefault': 'Standardmäßiges kleines Modell verwenden',

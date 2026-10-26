@@ -5,6 +5,18 @@ import { CheckboxLabel } from '@/components/session/CheckboxLabel';
 import { EmphasizedObject } from '@/components/session/EmphasizedObject';
 import type { Session } from '@/lib/opencode/model';
 import { useI18n } from '@/lib/i18n';
+import { useUIStore } from '@/stores/useUIStore';
+
+export function SessionConfirmationPreference({ action }: { action: 'archive' | 'delete' }): React.ReactNode {
+  const { t } = useI18n();
+  const showDialog = useUIStore((state) => action === 'delete' ? state.showDeletionDialog : state.showArchiveDialog);
+  const setShowDialog = useUIStore((state) => action === 'delete' ? state.setShowDeletionDialog : state.setShowArchiveDialog);
+  return (
+    <CheckboxLabel checked={!showDialog} onChange={(never) => setShowDialog(!never)} className="me-auto">
+      {t('sessions.sidebar.dialogs.neverAsk')}
+    </CheckboxLabel>
+  );
+}
 
 type SidebarConfirmDialogProps = {
   open: boolean;
@@ -14,7 +26,7 @@ type SidebarConfirmDialogProps = {
   permanent: boolean;
   onClose: () => void;
   onConfirm: () => Promise<void> | void;
-  ask?: { showDeletionDialog: boolean; setShowDeletionDialog: (next: boolean) => void };
+  ask?: boolean;
 };
 
 function SidebarConfirmDialog({ open, title, description, action, permanent, onClose, onConfirm, ask }: SidebarConfirmDialogProps) {
@@ -27,15 +39,7 @@ function SidebarConfirmDialog({ open, title, description, action, permanent, onC
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <DialogFooter className="w-full sm:flex-wrap sm:items-center">
-          {ask ? (
-            <CheckboxLabel
-              checked={!ask.showDeletionDialog}
-              onChange={(never) => ask.setShowDeletionDialog(!never)}
-              className="me-auto"
-            >
-              {t('sessions.sidebar.dialogs.neverAsk')}
-            </CheckboxLabel>
-          ) : null}
+          {ask ? <SessionConfirmationPreference action={permanent ? 'delete' : 'archive'} /> : null}
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>{t('sessions.sidebar.dialogs.cancel')}</Button>
             <Button variant={permanent ? 'destructive-confirm' : 'default'} onClick={() => void onConfirm()}>{action}</Button>
@@ -55,12 +59,10 @@ export type DeleteSessionConfirmState = {
 export function SessionDeleteConfirmDialog(props: {
   value: DeleteSessionConfirmState;
   setValue: (next: DeleteSessionConfirmState) => void;
-  showDeletionDialog: boolean;
-  setShowDeletionDialog: (next: boolean) => void;
   onConfirm: () => Promise<void> | void;
 }): React.ReactNode {
   const { t } = useI18n();
-  const { value, setValue, showDeletionDialog, setShowDeletionDialog, onConfirm } = props;
+  const { value, setValue, onConfirm } = props;
   const archived = value?.archivedBucket === true;
   const count = value?.descendantIds.length ?? 0;
 
@@ -89,7 +91,7 @@ export function SessionDeleteConfirmDialog(props: {
       permanent={archived}
       onClose={() => setValue(null)}
       onConfirm={onConfirm}
-      ask={{ showDeletionDialog, setShowDeletionDialog }}
+      ask
     />
   );
 }
@@ -103,12 +105,10 @@ export type BulkDeleteSessionsConfirmState = {
 export function BulkSessionDeleteConfirmDialog(props: {
   value: BulkDeleteSessionsConfirmState;
   setValue: (next: BulkDeleteSessionsConfirmState) => void;
-  showDeletionDialog: boolean;
-  setShowDeletionDialog: (next: boolean) => void;
   onConfirm: () => Promise<void> | void;
 }): React.ReactNode {
   const { t } = useI18n();
-  const { value, setValue, showDeletionDialog, setShowDeletionDialog, onConfirm } = props;
+  const { value, setValue, onConfirm } = props;
   const archived = value?.archivedBucket === true;
   const n = value?.sessionCount ?? 0;
   const title = archived
@@ -135,7 +135,7 @@ export function BulkSessionDeleteConfirmDialog(props: {
       permanent={archived}
       onClose={() => setValue(null)}
       onConfirm={onConfirm}
-      ask={{ showDeletionDialog, setShowDeletionDialog }}
+      ask
     />
   );
 }

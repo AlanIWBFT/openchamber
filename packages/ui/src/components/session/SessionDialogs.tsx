@@ -15,6 +15,7 @@ import { Icon } from "@/components/icon/Icon";
 import { CheckboxLabel } from './CheckboxLabel';
 import { DirectoryExplorerDialog } from './DirectoryExplorerDialog';
 import { StableLabel } from '@/components/ui/StableLabel';
+import { SessionConfirmationPreference } from './sidebar/shell/ConfirmDialogs';
 import { cn, formatPathForDisplay } from '@/lib/utils';
 import type { Session } from '@/lib/opencode/model';
 import type { WorktreeMetadata } from '@/types/worktree';
@@ -80,7 +81,6 @@ export const SessionDialogs: React.FC = () => {
     const archiveSessions = useSessionUIStore((s) => s.archiveSessions);
     const unarchiveSessions = useSessionUIStore((s) => s.unarchiveSessions);
     const showDeletionDialog = useUIStore((state) => state.showDeletionDialog);
-    const setShowDeletionDialog = useUIStore((state) => state.setShowDeletionDialog);
     const currentDirectory = useDirectoryStore((s) => s.currentDirectory);
     const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
     const projects = useProjectsStore((s) => s.projects);
@@ -628,9 +628,7 @@ export const SessionDialogs: React.FC = () => {
                     {deleteRemoteBranchAction}
                 </div>
             ) : (
-                <CheckboxLabel checked={!showDeletionDialog} onChange={(never) => setShowDeletionDialog(!never)}>
-                    {t('sessions.sidebar.dialogs.neverAsk')}
-                </CheckboxLabel>
+                <SessionConfirmationPreference action="delete" />
             )}
             <div className="ms-auto flex items-center gap-2">
                 <Button variant="ghost" onClick={closeDeleteDialog}>
