@@ -201,6 +201,7 @@ export interface UIStore {
   collapsibleThinkingBlocks: boolean;
   expandReasoningWhileStreaming: boolean;
   showDeletionDialog: boolean;
+  showArchiveDialog: boolean;
   autoDeleteEnabled: boolean;
   autoSaveEnabled: boolean;
   fileEditorWrapLines: boolean;
@@ -482,6 +483,7 @@ export interface UIStore {
   setCollapsibleThinkingBlocks: (value: boolean) => void;
   setExpandReasoningWhileStreaming: (value: boolean) => void;
   setShowDeletionDialog: (value: boolean) => void;
+  setShowArchiveDialog: (value: boolean) => void;
   setAutoDeleteEnabled: (value: boolean) => void;
   setMergedWorktreeCleanupEnabled: (value: boolean) => void;
   setWorktreeArchiveOnDoneEnabled: (value: boolean) => void;

@@ -25,6 +25,7 @@ type Args = {
   onSessionSelected?: (sessionId: string) => void;
   descendantIds: readonly string[];
   showDeletionDialog: boolean;
+  showArchiveDialog: boolean;
   setDeleteSessionConfirm: (value: DeleteSessionConfirmState) => void;
   deleteSessionConfirm: DeleteSessionConfirmState;
   setEditingId: (id: string | null) => void;
@@ -61,6 +62,7 @@ export const useSessionActions = (args: Args) => {
     onSessionSelected,
     descendantIds,
     showDeletionDialog,
+    showArchiveDialog,
     setDeleteSessionConfirm,
     setEditingId,
     setEditingRowKey,
@@ -149,16 +151,17 @@ export const useSessionActions = (args: Args) => {
   const handleDeleteSession = React.useCallback(
     (session: Session, source?: DeleteSessionSource) => {
       const shouldHardDelete = source?.archivedBucket === true || source?.hardDelete === true;
+      const showConfirmation = shouldHardDelete ? showDeletionDialog : showArchiveDialog;
       if (areChildSessionsWindowed()) {
         void resolveSessionSubtreeIds(session.id, descendantIds, shouldHardDelete).then((resolved) => {
           if (!resolved) toast.error(shouldHardDelete ? t('sessions.sidebar.session.delete.error') : t('sessions.sidebar.session.archive.error'));
-          else if (!showDeletionDialog || source?.skipConfirm === true) void executeDeleteSession(session, source, { descendantIds: resolved });
+          else if (!showConfirmation || source?.skipConfirm === true) void executeDeleteSession(session, source, { descendantIds: resolved });
           else setDeleteSessionConfirm({ session, descendantIds: resolved, archivedBucket: shouldHardDelete });
         });
         return;
       }
       const effectiveDescendantIds = collectSessionSubtreeIds(session.id, descendantIds, shouldHardDelete);
-      if (!showDeletionDialog || source?.skipConfirm === true) {
+      if (!showConfirmation || source?.skipConfirm === true) {
         void executeDeleteSession(session, source, { descendantIds: effectiveDescendantIds });
         return;
       }
@@ -168,7 +171,7 @@ export const useSessionActions = (args: Args) => {
         archivedBucket: shouldHardDelete,
       });
     },
-    [descendantIds, executeDeleteSession, setDeleteSessionConfirm, showDeletionDialog, t],
+    [descendantIds, executeDeleteSession, setDeleteSessionConfirm, showArchiveDialog, showDeletionDialog, t],
   );
 
   const confirmDeleteSession = React.useCallback(async () => {
