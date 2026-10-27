@@ -12,6 +12,7 @@ import { localeSlicesPlugins } from './vite-locale-slices';
 import { oneByteChunksPlugin } from './vite-one-byte-chunks';
 import { preloadAppGraph } from './vite-preload-app-graph';
 import { PRODUCTION_ACCOUNT_API_URL, resolveAccountApiUrl, resolveAccountRelayUrl } from './server/lib/openchamber-account/endpoint';
+import { webIconsPlugin } from './vite-web-icons';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageJson = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
@@ -68,6 +69,7 @@ export default defineConfig(({ command }) => ({
   root: path.resolve(__dirname, '.'),
   cacheDir: process.env.OPENCHAMBER_VITE_CACHE_DIR || undefined,
   plugins: [
+    webIconsPlugin(),
     react(),
     reactCompilerPlugin(command),
     {
