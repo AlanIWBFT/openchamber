@@ -1143,8 +1143,8 @@ describe('message queue runtime', () => {
     await replayAfterSend();
 
     expect(sendPosts(openCode)).toEqual([
-      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('skills in their message: $gone.'), resume: false } },
-      { path: `/api/session/${SESSION}/prompt`, body: { text: 'go $Setup Skills $review $gone', skills: [{ id: 'setup-skills' }, { id: 'review' }] } },
+      { path: `/api/session/${SESSION}/prompt`, body: { id: expect.stringMatching(/^msg_/), text: 'go $Setup Skills $review $gone',
+        skills: [{ id: 'setup-skills' }, { id: 'review' }], context: [{ text: expect.stringContaining('skills in their message: $gone.') }] } },
     ]);
     // OpenCode reads the location from `location[directory]`, not from `directory`.
     const catalog = openCode.fetchImpl.mock.calls.find(([url]) => new URL(url).pathname === '/api/skill');
@@ -1160,21 +1160,16 @@ describe('message queue runtime', () => {
     await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/prompt`));
     await replayAfterSend();
 
-    expect(openCode.state.sent.map((entry) => entry.path)).toEqual([
-      `/api/session/${SESSION}/synthetic`,
-      `/api/session/${SESSION}/prompt`,
-    ]);
-    const instructionIds = sendPosts(openCode).filter((post) => post.path.endsWith('/synthetic')).map((post) => post.body.id);
-    expect(instructionIds).toHaveLength(2);
-    expect(instructionIds[0]).toMatch(/^msg_/);
-    expect(instructionIds[1]).toBe(instructionIds[0]);
+    const [accepted] = openCode.state.sent;
+    expect(openCode.state.sent).toHaveLength(1);
+    expect(accepted).toMatchObject({ path: `/api/session/${SESSION}/prompt`, body: { id: expect.stringMatching(/^msg_/), context: [{ text: expect.stringContaining('$gone.') }] } });
+    expect(sendPosts(openCode)).toEqual([accepted, accepted]);
   });
 
   it('names a skill the prompt rejects instead of retrying it forever', async () => {
     const { runtime, openCode, emit, replayAfterSend } = createRuntime();
     openCode.state.skills = [{ id: 'removed', name: 'removed' }];
     openCode.state.knownSkillIds = [];
-    // The replacement prompt would commit a staged revert and drop an instruction admitted past it.
     openCode.state.revert = { messageID: 'msg_reverted' };
     runtime.start();
     await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $removed', skills: ['removed'] }));
@@ -1183,9 +1178,11 @@ describe('message queue runtime', () => {
     await replayAfterSend();
 
     expect(openCode.state.sent).toEqual([
-      { path: `/api/session/${SESSION}/revert/commit` },
-      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('$removed.'), resume: false } },
-      { path: `/api/session/${SESSION}/prompt`, body: { text: 'go $removed' } },
+      { path: `/api/session/${SESSION}/prompt`, body: { id: expect.stringMatching(/^msg_/), text: 'go $removed', context: [{ text: expect.stringContaining('$removed.') }] } },
+    ]);
+    expect(sendPosts(openCode)).toEqual([
+      { path: `/api/session/${SESSION}/prompt`, body: { id: openCode.state.sent[0].body.id, text: 'go $removed', skills: [{ id: 'removed' }] } },
+      openCode.state.sent[0],
     ]);
   });
 
@@ -1200,8 +1197,7 @@ describe('message queue runtime', () => {
     await replayAfterSend();
 
     expect(openCode.state.sent).toEqual([
-      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('$style.'), resume: false } },
-      { path: `/api/session/${SESSION}/command`, body: { name: 'review', text: '$style' } },
+      { path: `/api/session/${SESSION}/command`, body: { name: 'review', text: '$style', context: [{ text: expect.stringContaining('$style.') }] } },
     ]);
   });
 
@@ -1224,21 +1220,21 @@ describe('message queue runtime', () => {
   it.each([
     ['an unlisted skill', [], null],
     ['a skill the prompt rejects', [{ id: 'removed', name: 'removed' }], []],
-  ])('keeps a staged revert when the instruction id for %s cannot be saved', async (_case, skills, knownSkillIds) => {
-    const { runtime, openCode, emit, dataDir } = createRuntime({ retryDelayMs: () => 60_000 });
+  ])('keeps a staged revert when the prompt id for %s cannot be saved', async (_case, skills, knownSkillIds) => {
+    const { runtime, openCode, emit } = createRuntime({ retryDelayMs: () => 60_000 });
     openCode.state.skills = skills;
     openCode.state.knownSkillIds = knownSkillIds;
     openCode.state.revert = { messageID: 'msg_boundary' };
     runtime.start();
     await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $removed', skills: ['removed'] }));
     await runtime.flush();
-    fs.chmodSync(dataDir, 0o555);
+    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('disk full'));
     try {
       emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+      await vi.waitFor(() => expect(rename).toHaveBeenCalled());
       await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).sendingId).toBeNull());
-      await settle();
     } finally {
-      fs.chmodSync(dataDir, 0o755);
+      rename.mockRestore();
     }
 
     expect(openCode.state.sent).toEqual([]);
@@ -1246,7 +1242,7 @@ describe('message queue runtime', () => {
     expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
   });
 
-  it('names a skill that stops resolving between attempts in an instruction of its own', async () => {
+  it('refreshes inline skill names when a skill stops resolving between attempts', async () => {
     const { runtime, openCode, emit, replayAfterSend } = createRuntime({ retryDelayMs: () => 0 });
     openCode.state.skills = [{ id: 'kept', name: 'kept' }];
     openCode.state.failNext = /\/prompt$/;
@@ -1260,10 +1256,9 @@ describe('message queue runtime', () => {
     await replayAfterSend();
 
     expect(openCode.state.sent).toEqual([
-      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('message: $gone.'), resume: false } },
-      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('message: $kept.'), resume: false } },
-      { path: `/api/session/${SESSION}/prompt`, body: { text: 'go $gone $kept' } },
+      { path: `/api/session/${SESSION}/prompt`, body: { id: expect.stringMatching(/^msg_/), text: 'go $gone $kept', context: [{ text: expect.stringContaining('message: $gone, $kept.') }] } },
     ]);
+    expect(sendPosts(openCode)[0].body).toMatchObject({ id: openCode.state.sent[0].body.id, skills: [{ id: 'kept' }], context: [{ text: expect.stringContaining('$gone.') }] });
   });
 
   it('admits the instruction for a rejected skill once across retries, also beside an unresolved one', async () => {
@@ -1272,7 +1267,7 @@ describe('message queue runtime', () => {
     openCode.state.knownSkillIds = [];
     let failed = false;
     openCode.state.onPost = (pathname, body) => {
-      if (failed || !pathname.endsWith('/synthetic') || !body.text.includes('$removed')) return;
+      if (failed || !pathname.endsWith('/prompt') || !body.context?.some((part) => part.text.includes('$removed'))) return;
       failed = true;
       openCode.state.failNext = /\/prompt$/;
     };
@@ -1282,14 +1277,14 @@ describe('message queue runtime', () => {
     await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/prompt`));
     await replayAfterSend();
 
-    const rejectedPosts = sendPosts(openCode).filter((post) => post.path.endsWith('/synthetic') && post.body.text.includes('$removed'));
-    expect(rejectedPosts).toHaveLength(2);
-    expect(rejectedPosts[0].body.id).toMatch(/^msg_/);
-    expect(rejectedPosts[1].body.id).toBe(rejectedPosts[0].body.id);
-    expect(openCode.state.sent.filter((entry) => entry.path.endsWith('/synthetic')).map((entry) => entry.body.text)).toEqual([
-      expect.stringContaining('message: $gone.'),
-      expect.stringContaining('message: $removed.'),
-    ]);
+    const [accepted] = openCode.state.sent;
+    expect(openCode.state.sent).toHaveLength(1);
+    expect(accepted).toMatchObject({ path: `/api/session/${SESSION}/prompt`, body: { id: expect.stringMatching(/^msg_/), context: [
+      { text: expect.stringContaining('message: $gone.') }, { text: expect.stringContaining('message: $removed.') },
+    ] } });
+    const attempts = sendPosts(openCode);
+    expect(attempts.filter((post) => !post.body.skills)).toEqual([accepted, accepted]);
+    expect(attempts.every((post) => post.body.id === accepted.body.id)).toBe(true);
   });
 
   it('waits for the location to activate before it reads a slash command, also without skills', async () => {
