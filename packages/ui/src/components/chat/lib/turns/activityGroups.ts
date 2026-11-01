@@ -18,7 +18,6 @@ import {
 import { isInvisibleText } from '@/lib/invisibleText';
 import { filterVisibleParts, isEmptyTextPart } from '../../message/partUtils';
 import { isStandaloneTool } from '../../message/parts/toolRenderUtils';
-import { hasShownStreamedText } from '../streamTextCommit';
 import { isToolRowShown } from './activityRows';
 import type { ChatMessageEntry } from './types';
 
@@ -111,7 +110,7 @@ export const visibleMessageParts = (message: ChatMessageEntry, showReasoning: bo
 export const isUnshownLiveText = (part: Part, message: ChatMessageEntry): boolean => (
     part.type === 'text' && part.time?.end === undefined
     && !(message.info.role === 'assistant' && (message.info.time?.completed ?? 0) > 0)
-    && !hasShownStreamedText(part.text)
+    && isInvisibleText(part.text)
 );
 
 export const segmentActivity = (messages: readonly ChatMessageEntry[], showReasoning: boolean, live: boolean): ActivitySegment[] => {

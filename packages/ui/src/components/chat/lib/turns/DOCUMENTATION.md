@@ -244,15 +244,9 @@ place, and the next step lands under it.
 
 ### Why the answer ends the work when it is on screen, not when it starts
 
-The reply's text is drawn by whole blocks while it streams
-(`lib/streamTextCommit.ts`), so its first characters put nothing on screen. The
-work used to fold on the first character: its live rows left, the chat moved
-down by their height, and the reader waited a paragraph for anything to appear,
-then the chat moved up again. `segmentActivity` leaves the live message's text
-out until `hasShownStreamedText` says a block is shown, `buildSameRows`
-(`liveRowParts.ts`) rebuilds the rows at that moment, and the text part paints
-it without waiting for its reveal interval, so the fold and the first block land
-in one frame. A text part that has ended, or whose message has, is never held.
+The work stays open while the reply contains only invisible characters.
+`buildSameRows` rebuilds the rows when the first visible character arrives.
+The text part paints it immediately so the fold and the reply appear together.
 
 ### Why the fold's header is a line and not a preview of the work
 

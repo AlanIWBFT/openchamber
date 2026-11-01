@@ -83,7 +83,8 @@ test('a thought joins the work before it as soon as it appears, and stays there'
 test('a reply that has put nothing on screen yet does not end the work before it', () => {
     const live = (reply: Part) => segmentActivity([step([tool('shell')]), step([tool('shell')]), step([reply])], false, true)
         .map((segment) => `${segment.phase ?? 'alone'}:${segment.parts.length}:${segment.grouped}`);
-    expect(live(text('The first paragraph is still on its w'))).toEqual(['run:2:true']);
+    expect(live(text(' '))).toEqual(['run:2:true']);
+    expect(live(text('第'))).toEqual(['run:2:true', 'alone:1:false']);
     expect(live(text('The first paragraph is complete.\n\nThe second is on its w'))).toEqual(['run:2:true', 'alone:1:false']);
     expect(live({ type: 'text', id: 'text-ended', text: 'Short and finished', sessionID: 's', messageID: 'm', time: { start: 1, end: 2 } })).toEqual(['run:2:true', 'alone:1:false']);
     const settled = segmentActivity([step([tool('shell')]), step([tool('shell')]), step([text('Short, turn over')])], false, false);

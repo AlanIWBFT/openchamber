@@ -880,8 +880,8 @@ test('VS Code omits the pin and keeps its desktop actions', async () => {
     expect(actions?.querySelector('[aria-pressed]')).toBeNull();
 });
 test('streamed growth mutates only the answer text and never reveals a shorter snapshot', async () => {
-    const oldText = 'First completed paragraph.\n\nIn progress';
-    const expanded = 'First completed paragraph.\n\nSecond completed paragraph.\n\nIn progress';
+    const oldText = 'First partial sentence';
+    const expanded = 'First partial sentence still growing';
     const originalNow = Date.now;
     let now = created;
     Date.now = () => now;
@@ -891,11 +891,12 @@ test('streamed growth mutates only the answer text and never reveals a shorter s
         const target = native.querySelector('[data-streaming-reply]');
         if (!target) throw new Error('The streaming part did not mount');
         const original = target.textContent;
+        expect(original).toContain(oldText);
         const updates: MutationRecord[] = [];
         const emitted = new Promise<MutationRecord[]>((resolve) => {
             observer = new MutationObserver((records) => {
                 updates.push(...records);
-                if (target.textContent?.includes('Second completed paragraph.')) resolve(updates);
+                if (target.textContent?.includes(expanded)) resolve(updates);
             });
             observer.observe(native, { subtree: true, attributes: true, childList: true, characterData: true });
         });
@@ -907,7 +908,7 @@ test('streamed growth mutates only the answer text and never reveals a shorter s
             expect(mutations.every((mutation) => target.contains(mutation.target))).toBe(true);
         });
         const revealed = target.textContent;
-        now = created + 401;
+        now = created + 101;
         await draw(streaming('Short.\n\nStill growing'), 'default', hub);
         expect(target.textContent).toBe(revealed);
 

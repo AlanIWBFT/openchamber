@@ -3,7 +3,7 @@ import type { ReasoningPart, TextPart } from '@/lib/opencode/model';
 import { isInvisibleText } from '@/lib/invisibleText';
 import { afterDelay } from '@/lib/timing/afterDelay';
 import { cn } from '@/lib/utils';
-import { getStreamingThrottleText } from '../../../hooks/useStreamingTextThrottle';
+import { DEFAULT_STREAMING_TEXT_THROTTLE_MS, getStreamingThrottleText } from '../../../hooks/useStreamingTextThrottle';
 import { GeneratedJsonResultCard } from '../../../message/parts/GeneratedJsonResultCard';
 import { parseGeneratedJsonResult } from '../../../message/parts/generatedJsonResult';
 import { resolveAssistantDisplayText, resolveAssistantTextStreaming } from '../../../message/parts/assistantTextVisibility';
@@ -20,8 +20,6 @@ type TextPartInput = {
     start: number;
     end: number | undefined;
 };
-
-const REPLY_REVEAL_INTERVAL_MS = 400;
 
 const legacyText = z.string();
 
@@ -163,7 +161,7 @@ export function createAssistantTextPart(anchor: Comment, onShowPopup: (content: 
                 context.islands.requestCommit?.();
             };
             const shown = display !== undefined && !isInvisibleText(display);
-            const delay = shown ? REPLY_REVEAL_INTERVAL_MS - (Date.now() - lastEmitAt) : 0;
+            const delay = shown ? DEFAULT_STREAMING_TEXT_THROTTLE_MS - (Date.now() - lastEmitAt) : 0;
             if (delay > 0) cancelReveal = afterDelay(delay, emit);
             else emit();
         },

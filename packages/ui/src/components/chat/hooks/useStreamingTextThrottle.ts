@@ -8,7 +8,7 @@ interface UseStreamingTextThrottleInput {
     allowTextReplacement?: boolean;
 }
 
-const DEFAULT_STREAMING_TEXT_THROTTLE_MS = 100;
+export const DEFAULT_STREAMING_TEXT_THROTTLE_MS = 100;
 
 export const getStreamingThrottleText = (
     current: string,
