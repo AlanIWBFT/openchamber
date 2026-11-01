@@ -18,13 +18,11 @@ send preview requests through the message's list overlay.
 
 ## Invariants
 
-- A live part shows completed blocks (`lib/streamTextCommit.ts`) and checks
-  for a newly completed one at most once per animation frame; its first block
-  paints at once, because the turn's work folds when it exists (`lib/turns`)
-  and the text lands with it. A block that lands while the part is on screen
-  does not appear at its full height: the part grows from its old height to
+- A live part paints its first visible text when the turn's work folds
+  (`lib/turns`), then updates at most once per animation frame, even inside
+  an unfinished paragraph. The part grows from its old height to
   the new one on the row spring (`HeightMotion`, 0.32 s, its bottom edge
-  feathered), and blocks landing meanwhile extend the same motion. The end
+  feathered), and text arriving meanwhile extends the same motion. The end
   follow pins the scroll to the end each frame, so the transcript rises with
   the growing part (`lib/scroll`, *Why the follow pins and the content
   moves*). While a selection touches the part, it does not repaint (a

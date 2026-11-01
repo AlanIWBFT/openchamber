@@ -18,8 +18,9 @@ describe('buildSameRows', () => {
         expect(buildSameRows({ m: [text('L')] }, { m: [text('L', 2)] })).toBe(false);
     });
 
-    test('sees the first block of a streaming reply reach the screen', () => {
-        expect(buildSameRows({ m: [text('The first paragraph')] }, { m: [text('The first paragraph.\n\nThe')] })).toBe(false);
+    test('sees the first visible character without rebuilding at a paragraph break', () => {
+        expect(buildSameRows({ m: [text(' ')] }, { m: [text('第')] })).toBe(false);
+        expect(buildSameRows({ m: [text('The first paragraph')] }, { m: [text('The first paragraph.\n\nThe')] })).toBe(true);
         expect(buildSameRows({ m: [text('One.\n\nTwo')] }, { m: [text('One.\n\nTwo.\n\nThree')] })).toBe(true);
     });
 

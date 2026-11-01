@@ -251,7 +251,7 @@ it back. `buildHistoryEntries` marks that turn `carriesOn` while the session
 works, its last step ended in tool calls, and the turn after it has no finished
 answer; `timelineRows` then treats it like the last turn for the live group and
 the six-item window. It folds when the next turn's answer is complete, a moment
-after that turn's own work folds at the answer's first block: the timeline
+after that turn's own work folds at the answer's first visible text: the timeline
 entries read the turn record, which does not carry the text being streamed.
 Folding it at delivery was the old
 behavior; never folding it would leave an answerless turn open for good.
@@ -271,15 +271,9 @@ place, and the next step lands under it.
 
 ### Why the answer ends the work when it is on screen, not when it starts
 
-The reply's text is drawn by whole blocks while it streams
-(`lib/streamTextCommit.ts`), so its first characters put nothing on screen. The
-work used to fold on the first character: its live rows left, the chat moved
-down by their height, and the reader waited a paragraph for anything to appear,
-then the chat moved up again. `segmentActivity` leaves the live message's text
-out until `hasShownStreamedText` says a block is shown, `buildSameRows`
-(`liveRowParts.ts`) rebuilds the rows at that moment, and the text part paints
-it without waiting for its reveal interval, so the fold and the first block land
-in one frame. A text part that has ended, or whose message has, is never held.
+The work stays open while the reply contains only invisible characters.
+`buildSameRows` rebuilds the rows when the first visible character arrives.
+The text part paints it immediately so the fold and the reply appear together.
 
 ### Why the fold's header is a line and not a preview of the work
 
