@@ -94,19 +94,6 @@ into the answered turn. The folded row is a tool part only OpenChamber makes
 `isSessionNoticePart`, and it carries the original message so the step draws it
 with the same view as the standalone report line.
 
-### Why streaming reveals completed blocks and not individual tokens
-
-Completed blocks keep text stable while token-by-token updates rewrap words and
-move the last line. A heading or bold-only title waits for its following block
-so it never appears alone; the start of a new block can finish its predecessor
-before that new line is complete.
-
-### Why long streaming tails have a boundary fallback
-
-A long fence or unbroken paragraph must still show progress. Once the held tail
-exceeds the threshold, complete lines and then sentence or word boundaries
-release text while the incomplete word stays held.
-
 ### Why chart series use a separate palette from syntax colors
 
 Syntax colors can place near-identical hues beside the theme accent and make

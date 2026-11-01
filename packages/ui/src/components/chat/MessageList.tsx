@@ -121,14 +121,18 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         directory,
         turnExpansion,
     });
-    const footerWithApprovals = useApprovalFooter(sessionKey, directory, baseDisplayMessages, trailingStreamingEntry, listFooter);
+    const indexes = useTimelineRowIndexes(rows, allEntries);
+    const activeRow = trailingStreamingEntry?.kind === 'ungrouped' && activeStreamingMessageId
+        ? indexes.messageIndexMap.get(activeStreamingMessageId) : undefined;
+    const activeEntry = activeRow === undefined ? undefined : rows[activeRow]?.entry;
+    const liveEntry = activeEntry?.kind === 'turn' && activeEntry.isLastTurn ? activeEntry : trailingStreamingEntry;
+    const footerWithApprovals = useApprovalFooter(sessionKey, directory, baseDisplayMessages, liveEntry, listFooter);
 
     const [liveTail] = React.useState(createLiveTailStore);
     const listRef = React.useRef<TimelineListHandle | null>(null);
     const motionRef = React.useRef<((intent: RowsMotionIntent) => void) | null>(null);
     const { shouldAnimateUserMessage, onUserAnimationConsumed } = useUserSendAnimation(sessionKey, messages);
 
-    const indexes = useTimelineRowIndexes(rows, allEntries);
     const expandedTurnsRef = React.useRef(expandedTurns);
     expandedTurnsRef.current = expandedTurns;
     const handle = useMessageListHandle(ref, {
@@ -150,7 +154,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         shouldAnimateUserMessage,
         onUserAnimationConsumed,
         reviewTransferDirection,
-        streamingTailKey: trailingStreamingEntry?.key ?? null,
+        streamingTailKey: liveEntry?.key ?? null,
         liveTail,
         sessionIsWorking,
         activeStreamingMessageId,
@@ -165,7 +169,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         shouldAnimateUserMessage,
         stableScrollToBottom,
         toggleWithMotion,
-        trailingStreamingEntry?.key,
+        liveEntry?.key,
         expandedTurns,
     ]);
 
@@ -202,7 +206,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     return (
         <FadeInDisabledProvider disabled>
             <RowsSnapshot rows={rows} onBeforeChange={captureSelfClosing} />
-            <LiveTailSource entry={trailingStreamingEntry} directory={directory}
+            <LiveTailSource entry={liveEntry} directory={directory}
                 showTurnChangedFiles={showTurnChangedFiles} store={liveTail} />
             <div ref={transcript.setScroller} {...scrollContainerProps} data-transcript="">
                 <div className="oc-transcript-content">

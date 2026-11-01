@@ -1,5 +1,5 @@
 import { isHiddenUserMessage } from '../../message/hiddenUserMessage';
-import { isActivityRowDrawn, liveSegmentOf, segmentActivity, visibleMessageParts, type ActivitySegment, isUnshownLiveText } from './activityGroups';
+import { isActivityRowDrawn, liveSegmentOf, segmentActivity, visibleMessageParts, type ActivitySegment } from './activityGroups';
 import { answerChunkCuts } from './answerChunks';
 import { getLiveFinalMessage, getShownPages, hasLiveActivity } from './liveActivity';
 import type { TimelineEntry } from './timelineEntries';
@@ -105,8 +105,8 @@ export const AFTER_LAST_PART: TextCut = { partId: 'after-last-part', offset: 0 }
 
 type Piece = { from?: TextCut; to?: TextCut; segment: ActivitySegment | undefined; partIds: string[]; text: boolean };
 
-const messagePieces = (message: ChatMessageEntry, segmentByPart: ReadonlyMap<string, ActivitySegment>, showReasoningTraces: boolean, splitNotes: boolean, holdUnshownText: boolean): Piece[] => {
-    const parts = visibleMessageParts(message, showReasoningTraces).filter((part) => !(holdUnshownText && isUnshownLiveText(part, message)));
+const messagePieces = (message: ChatMessageEntry, segmentByPart: ReadonlyMap<string, ActivitySegment>, showReasoningTraces: boolean, splitNotes: boolean): Piece[] => {
+    const parts = visibleMessageParts(message, showReasoningTraces);
     const innerCuts = messageCuts(message, showReasoningTraces);
     const pieces: Piece[] = [];
     parts.forEach((part, index) => {
@@ -153,7 +153,7 @@ const groupedRows = (entry: TurnEntry, options: TimelineRowsOptions, fields: Tur
     assistantMessages.forEach((message, messageIndex) => {
         const messageId = message.info.id;
         const isLast = messageIndex === assistantMessages.length - 1;
-        const pieces = messagePieces(message, segmentByPart, options.showReasoningTraces, options.keepNotes === true, live && isLast);
+        const pieces = messagePieces(message, segmentByPart, options.showReasoningTraces, options.keepNotes === true);
         const emitted: Array<{ row: Extract<TimelineRow, { kind: 'turn-message' }>; piece: Pick<Piece, 'from' | 'to'>; keyFrom?: TextCut }> = [];
         pieces.forEach((piece, index) => {
             const { segment } = piece;

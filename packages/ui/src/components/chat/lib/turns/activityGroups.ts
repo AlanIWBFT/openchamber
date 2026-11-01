@@ -19,7 +19,6 @@ import {
 } from '@/lib/opencode/tools';
 import { filterVisibleParts, isEmptyTextPart } from '../../message/partUtils';
 import { isStandaloneTool } from '../../message/parts/toolRenderUtils';
-import { hasShownStreamedText } from '../streamTextCommit';
 import { isToolRowShown } from './activityRows';
 import type { ChatMessageEntry } from './types';
 
@@ -111,12 +110,6 @@ export const visibleMessageParts = (message: ChatMessageEntry, showReasoning: bo
     filterVisibleParts(message.parts, { includeReasoning: showReasoning }).filter((part) => !isEmptyTextPart(part))
 );
 
-export const isUnshownLiveText = (part: Part, message: ChatMessageEntry): boolean => (
-    part.type === 'text' && part.time?.end === undefined
-    && !(message.info.role === 'assistant' && (message.info.time?.completed ?? 0) > 0)
-    && !hasShownStreamedText(part.text)
-);
-
 export const segmentActivity = (messages: readonly ChatMessageEntry[], showReasoning: boolean, live: boolean): ActivitySegment[] => {
     const runs: Run[] = [];
     let thoughts: SegmentedPart[] = [];
@@ -127,10 +120,8 @@ export const segmentActivity = (messages: readonly ChatMessageEntry[], showReaso
         pushAlone(thoughts);
         thoughts = [];
     };
-    const liveMessage = live ? messages.at(-1) : undefined;
     for (const message of messages) {
         for (const part of visibleMessageParts(message, showReasoning)) {
-            if (message === liveMessage && isUnshownLiveText(part, message)) continue;
             const item = { part, messageId: message.info.id };
             if (part.type === 'reasoning') {
                 const open = runs.at(-1);

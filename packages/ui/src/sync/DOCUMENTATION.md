@@ -2112,6 +2112,10 @@ with the live row, even while another tool in the same step is still running.
 Otherwise a fast report can overwrite the launch row and extend its timer.
 Input deltas and text appends alone still leave the suspended record alone.
 
+### Why inline cards bypass live-part suspension
+
+Outside a waiting page or secret, the live tail updates existing rows while the parent snapshot owns row membership. Tools drawn in place bypass suspension when their ordered membership or status changes, through the same `isShownInPlace` predicate as the timeline. Subscription filtering, snapshot reuse and construction share this structural check. Text gaining or losing a UI block changes membership too: the snapshot and timeline both use `hasUiBlock`, including its handling of spaces after the opening fence, `openui` aliases and tagged blocks. Content-only updates within a recognised block stay in the live tail while suspension applies.
+
 ## Session directory resolution
 
 `session-directory-resolution.ts` owns the precedence used to answer "which directory does this session belong to". Every send, message fetch, message-queue key, and send-confirmation lookup is routed by that answer, so a wrong value is not a display problem: the prompt is posted against a directory that does not own the session, the request is rejected, and the optimistic message is rolled back with no visible error.
