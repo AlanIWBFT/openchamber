@@ -17,7 +17,7 @@ export const attachWindowNavigationGuards = ({
     try {
       const url = new URL(raw);
       if (url.protocol === 'devtools:') return true;
-      if (url.protocol === `${uiProtocol}:`) return true;
+      if (url.protocol === `${uiProtocol}:`) return url.hostname === 'app';
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
       if (includeCurrentOrigin) {
         try {
