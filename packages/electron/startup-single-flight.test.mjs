@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { installNativeElectron } from './test-support/native-electron.mjs';
+import { configureHmrApi, installNativeElectron, runNativeStartup } from './test-support/native-electron.mjs';
 
 const scenario = process.env.OPENCHAMBER_STARTUP_TEST;
 
@@ -16,23 +14,8 @@ if (!scenario) {
     ['a serverless background start still probes again when the window opens', 'serverless'],
   ]) {
     test(name, () => {
-      const directory = mkdtempSync(path.join(os.tmpdir(), 'oc-startup-'));
-      try {
-        const result = spawnSync(process.execPath, [
-          '--conditions=openchamber-source',
-          '--import', fileURLToPath(new URL('../web/scripts/register-server-sources.mjs', import.meta.url)),
-          fileURLToPath(import.meta.url),
-        ], {
-          env: { ...process.env, OPENCHAMBER_STARTUP_TEST: mode, OPENCHAMBER_DATA_DIR: directory },
-          encoding: 'utf8',
-          timeout: 15_000,
-          killSignal: 'SIGKILL',
-          windowsHide: true,
-        });
-        assert.equal(result.status, 0, result.stderr || result.stdout || String(result.error));
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
-      }
+      const result = runNativeStartup([fileURLToPath(import.meta.url)], { OPENCHAMBER_STARTUP_TEST: mode });
+      assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
     });
   }
 } else {
@@ -46,12 +29,9 @@ if (!scenario) {
     process.resourcesPath = directory;
     process.env.OPENCHAMBER_SKIP_LOCAL_SERVER = scenario === 'serverless' ? '1' : '0';
     process.env.OPENCHAMBER_SERVER_URL = scenario === 'serverless' ? 'https://remote.example.test' : '';
-    process.env.OPENCHAMBER_ELECTRON_DEV = '1';
-    process.env.OPENCHAMBER_ELECTRON_USE_BUNDLED_UI = '0';
-    process.env.OPENCHAMBER_HMR_API_PORT = '3901';
-    process.env.OPENCHAMBER_HMR_UI_PORT = '5173';
+    const api = await configureHmrApi();
+    const request = globalThis.fetch;
     process.env.SHELL = '/bin/nu';
-    delete process.env.OPENCHAMBER_ELECTRON_USE_PACKAGED_UI;
     if (scenario !== 'foreground') process.argv.push('--background');
     writeFileSync(path.join(directory, 'settings.json'), JSON.stringify({
       desktopMiniChatGlobalShortcut: '',
@@ -96,7 +76,7 @@ if (!scenario) {
       }
       return Response.json({ status: 'ok' });
     };
-    const { app, windows } = installNativeElectron({
+    const { app, windows, quit } = installNativeElectron({
       directory, app: appOverrides, fetch: fetchAtEdge,
       onNavigate(window, url) {
         if (url.startsWith('http')) {
@@ -132,13 +112,16 @@ if (!scenario) {
     } else {
       await Promise.all(opens);
       await navigated.promise;
-      assert.equal(requests.length, 2, 'startup probes the API and UI only once each');
+      assert.deepEqual(requests, ['http://127.0.0.1:5173/health'], 'only Vite needs a startup probe');
+      assert.equal((await request(`${api}/health`)).ok, true, 'Electron serves the HMR API itself');
       assert.equal(navigations.length, 1, 'waiting requests reuse the startup result and window');
     }
     assert.equal(windows.length, 1);
     assert.equal(navigations[0].window, windows[0]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await quit();
+  } catch (error) {
+    console.error(error);
+    process.exit(1);
   }
   process.exit(0);
 }

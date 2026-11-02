@@ -114,6 +114,7 @@ export default defineConfig({
     }),
   ],
   resolve: {
+    dedupe: ['react', 'react-dom'],
     alias: aliases,
   },
   worker: {
@@ -128,7 +129,15 @@ export default defineConfig({
     'import.meta.env.OPENCHAMBER_ACCOUNT_PRODUCTION_API_URL': JSON.stringify(PRODUCTION_ACCOUNT_API_URL),
   },
   optimizeDeps: {
-    include: ['@opencode/client'],
+    include: [
+      '@opencode/client',
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-dev-runtime',
+      'react/jsx-runtime',
+      'react/compiler-runtime',
+    ],
   },
   server: {
     port: 5173,

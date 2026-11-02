@@ -10,7 +10,7 @@ import { injectedEnvKeys } from '../injected-env.js';
 
 const spawnMock = vi.fn();
 const spawnSyncMock = vi.fn();
-const execFileMock = vi.fn();
+const execFileMock = vi.fn((_command, _args, _options, done) => done(null, ''));
 const recordStartupPerformanceMock = vi.fn();
 
 vi.mock('node:child_process', () => ({
@@ -58,6 +58,11 @@ const createMockChild = () => {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.stdin.end = vi.fn(() => {
+    child.exitCode = 0;
+    queueMicrotask(() => child.emit('close', 0, null));
+  });
   child.exitCode = null;
   child.signalCode = null;
   child.pid = 12345;
@@ -159,7 +164,8 @@ describe('OpenCode lifecycle', () => {
     runtime.testState.openCodeProcess = firstServer;
     try {
       await runtime.restartOpenCode();
-      expect(firstServer.signalCode).toBe('SIGTERM');
+      if (process.platform === 'win32') expect(firstServer.exitCode).toBe(0);
+      else expect(firstServer.signalCode).toBe('SIGTERM');
       expect(spawnMock.mock.calls.map(([binary]) => binary)).toEqual(binaries);
       expect(runtime.testState.lastOpenCodeLaunchDiagnostics.sourceBinary).toBe(binaries[1]);
       expect(process.env.OPENCODE_BINARY).toBeUndefined();
@@ -1427,7 +1433,7 @@ describe('OpenCode lifecycle', () => {
     const [binary, args, options] = spawnMock.mock.calls[0];
 
     expect(binary).toBe('opencode');
-    expect(args).toEqual(['serve', '--hostname', '127.0.0.1', '--port', '45678']);
+    expect(args).toEqual(['serve', ...(process.platform === 'win32' ? ['--stdio'] : []), '--hostname', '127.0.0.1', '--port', '45678']);
     expect(options.env.PATH).toBe('/home/user/.bun/bin:/usr/local/bin:/usr/bin');
     expect(options.env.SHELL_ONLY).toBe('yes');
     expect(options.env.OPENCODE_PASSWORD).toBe('password');
@@ -1437,7 +1443,10 @@ describe('OpenCode lifecycle', () => {
     expect(server.signalCode).toBeNull();
 
     await server.close();
-    expect(server.signalCode).toBe('SIGTERM');
+    if (process.platform === 'win32') {
+      expect(child.stdin.end).toHaveBeenCalledOnce();
+      expect(server.exitCode).toBe(0);
+    } else expect(server.signalCode).toBe('SIGTERM');
   });
 
   it('launches the bundled server through its launch spec on every platform', async () => {
@@ -1483,10 +1492,11 @@ describe('OpenCode lifecycle', () => {
     const [binary, args] = spawnMock.mock.calls[0];
 
     expect(binary).toBe('opencode');
-    expect(args).toEqual(['serve', '--hostname', '0.0.0.0', '--port', '45678']);
+    expect(args).toEqual(['serve', ...(process.platform === 'win32' ? ['--stdio'] : []), '--hostname', '0.0.0.0', '--port', '45678']);
 
     await server.close();
-    expect(server.signalCode).toBe('SIGTERM');
+    if (process.platform === 'win32') expect(server.exitCode).toBe(0);
+    else expect(server.signalCode).toBe('SIGTERM');
   });
 
   it('removes AppImage launcher entries from the managed OpenCode launch env', async () => {

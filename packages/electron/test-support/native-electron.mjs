@@ -1,5 +1,35 @@
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+
+export function runNativeStartup(args, overrides = {}) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'oc-startup-'));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OPENCHAMBER_|OPENCODE_(HOST|PORT)$)/i.test(key)));
+    return spawnSync(process.execPath, [
+      '--conditions=openchamber-source', '--import', new URL('../../web/scripts/register-server-sources.mjs', import.meta.url).href, ...args,
+    ], {
+      cwd: new URL('../', import.meta.url),
+      env: {
+        ...env, HOME: directory, USERPROFILE: directory, OPENCHAMBER_DATA_DIR: directory,
+        OPENCHAMBER_ELECTRON_DEV: '1', OPENCHAMBER_HMR_UI_PORT: '5173', OPENCHAMBER_SKIP_OPENCODE_START: 'true', ...overrides,
+      },
+      encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL', windowsHide: true,
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+export async function configureHmrApi() {
+  const { pickUnusedPort } = await import('../local-server-config.mjs');
+  const port = await pickUnusedPort();
+  process.env.OPENCHAMBER_HMR_API_PORT = String(port);
+  return `http://127.0.0.1:${port}`;
+}
 
 export function installNativeElectron({ directory, app: appOverrides = {}, fetch, onNavigate = () => {} }) {
   const windows = [];
@@ -7,6 +37,7 @@ export function installNativeElectron({ directory, app: appOverrides = {}, fetch
   const nativeSession = Object.assign(new EventEmitter(), {
     getUserAgent: () => 'Chrome/145.0.0.0', setUserAgent() {}, registerPreloadScript() {},
     clearCache: async () => {}, getPreloads: () => [], setPreloads() {},
+    cookies: { get: async () => [], flushStore: async () => {} }, flushStorageData() {},
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
     setDevicePermissionHandler() {}, setDisplayMediaRequestHandler() {},
     webRequest: { onBeforeSendHeaders() {}, onHeadersReceived() {} },
@@ -105,5 +136,11 @@ export function installNativeElectron({ directory, app: appOverrides = {}, fetch
       return nextLoad(url, context);
     },
   });
-  return { electron, app, windows, handlers, hooks };
+  const quit = async () => {
+    const exited = Promise.withResolvers();
+    app.exit = exited.resolve;
+    app.emit('before-quit', { preventDefault() {} });
+    if (await exited.promise !== 0) throw new Error('Desktop shutdown failed');
+  };
+  return { electron, app, windows, handlers, hooks, quit };
 }
