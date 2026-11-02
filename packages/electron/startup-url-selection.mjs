@@ -1,5 +1,15 @@
-export const resolveStartupUrlProbePlan = ({ development, packagedUi, skipLocalServer }) => ({
-  probeHmrApi: development === true && packagedUi !== true && skipLocalServer !== true,
+import { normalizeHostUrl } from './desktop-hosts-storage.mjs';
+
+export const resolveHmrApiPort = (development, value) => {
+  const port = Number(value);
+  return development && Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+};
+
+export const resolveHostPageUrl = (targetUrl, { sidecarUrl, localUiUrl }) => (
+  localUiUrl && targetUrl === normalizeHostUrl(sidecarUrl) ? localUiUrl : targetUrl
+);
+
+export const resolveStartupUrlProbePlan = ({ development, packagedUi }) => ({
   probeHmrUi: development === true && packagedUi !== true,
 });
 

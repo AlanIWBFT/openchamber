@@ -268,6 +268,15 @@ inside the app:
   fast to do it. Lines from before the main module are held until the log opens.
   The helper keeps the file it was given, so after a log rotation its lines go
   to `main.old.log`.
+### Why Mini Chat uses normal and not floating
+
+On Windows, Electron's `floating` level reorders the pinned window behind
+`Shell_TrayWnd` on pin and activation. A non-topmost reference can drop the
+window out of the topmost band even while it has focus. This reproduces with
+a substitute reference on Electron 41.10.1 and 45.6.1. The original report
+involved PowerToys Always On Top being enabled; the module's role in changing
+that ordering was not established. `setAlwaysOnTop(true, 'normal')` skips the
+second reorder and may cover the taskbar. Keep the default pin and normal unpin.
 
 ### Why keep-awake follows the local server
 

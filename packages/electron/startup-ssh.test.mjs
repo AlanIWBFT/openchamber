@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { runNativeStartup } from './test-support/native-electron.mjs';
 
 import { connectDefaultSshInstanceAtStartup, resolveDefaultSshInstanceId } from './startup-ssh.mjs';
 
@@ -43,26 +43,23 @@ test('a connect that outlasts the bound is stopped', async () => {
 test('native windows retain the startup target and reuse the local window after switching machines', () => {
   for (const bundled of [false, true]) {
     for (const scenario of ['fallback', 'remote', 'environment', 'relay']) {
-      const result = spawnSync(process.execPath, [
-        '--import', new URL('../web/scripts/register-server-sources.mjs', import.meta.url).href,
-        '--conditions=openchamber-source', '--input-type=module',
+      const result = runNativeStartup([
+        '--input-type=module',
         '--eval', `await (${runNativeWindowScenario.toString()})(${JSON.stringify({ bundled, scenario, mainUrl: new URL('./main.mjs', import.meta.url).href, edgeUrl: new URL('./test-support/native-electron.mjs', import.meta.url).href })})`,
-      ], { cwd: import.meta.dirname, encoding: 'utf8', timeout: 20_000, windowsHide: true });
-      assert.equal(result.status, 0, `${scenario}, bundled=${bundled}\n${result.stdout}\n${result.stderr}`);
+      ]);
+      assert.equal(result.status, 0, `${scenario}, bundled=${bundled}\n${result.error?.message || result.stderr || result.stdout}`);
     }
   }
 });
 
 async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) {
   const { default: assert } = await import('node:assert/strict');
-  const { installNativeElectron } = await import(edgeUrl);
-  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
+  const { configureHmrApi, installNativeElectron } = await import(edgeUrl);
+  const { writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'startup-ssh-'));
-  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+  const dir = process.env.OPENCHAMBER_DATA_DIR;
   const host = { id: 'ssh-1', label: 'SSH', url: 'http://127.0.0.1:43001/', clientToken: 'fixture-ssh', requestHeaders: { 'X-Fixture-Ssh': 'remote' } };
-  const settings = { desktopDefaultHostId: scenario === 'environment' ? 'local' : host.id, desktopHosts: [host], desktopSshInstances: scenario === 'fallback' ? [{ id: host.id, sshCommand: 'ssh fixture' }] : [], desktopLocalClientToken: 'fixture-local' };
+  const settings = { desktopDefaultHostId: scenario === 'environment' ? 'local' : host.id, desktopHosts: [host], desktopSshInstances: scenario === 'fallback' ? [{ id: host.id, sshCommand: 'ssh -F missing-test-config fixture.invalid' }] : [], desktopLocalClientToken: 'fixture-local' };
   if (scenario === 'relay') {
     settings.desktopDefaultHostId = 'local';
     const hostEncPubJwk = { kty: 'EC', crv: 'P-256', x: 'f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU', y: 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0' };
@@ -70,10 +67,7 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
   }
   process.env.OPENCHAMBER_DATA_DIR = dir;
   process.resourcesPath = dir;
-  process.env.OPENCHAMBER_ELECTRON_DEV = '1';
-  process.env.OPENCHAMBER_ELECTRON_USE_BUNDLED_UI = '0';
-  process.env.OPENCHAMBER_HMR_API_PORT = '3901';
-  process.env.OPENCHAMBER_HMR_UI_PORT = '5173';
+  const api = await configureHmrApi();
   process.env.SHELL = '/bin/false';
   process.env.OPENCHAMBER_SKIP_LOCAL_SERVER = scenario === 'environment' ? '1' : '0';
   process.env.OPENCHAMBER_SERVER_URL = scenario === 'environment' ? 'https://remote.example.test/chamber' : '';
@@ -81,7 +75,7 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
   const ready = Promise.withResolvers();
   const startupPage = Promise.withResolvers();
   const fetch = async () => new Response(JSON.stringify({ capabilities: ['api.runtime-url.v1'], openchamberVersion: '2.7.2' }), { headers: { 'content-type': 'application/json' } });
-  const { app, windows, handlers } = installNativeElectron({
+  const { app, windows, handlers, quit } = installNativeElectron({
     directory: dir, fetch, app: { whenReady: () => ready.promise },
     // The HMR splash is a data: page; the first other page is where startup lands.
     onNavigate: (_window, url) => { if (!url.startsWith('data:')) startupPage.resolve(); },
@@ -120,14 +114,21 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
     assert.ok(windows[0]?.url);
     process.env.OPENCHAMBER_ELECTRON_USE_BUNDLED_UI = bundled ? '1' : '0';
     const reopened = await reopen();
+    // Local HMR uses the same-origin Vite proxy. Bundled pages authenticate directly to the embedded API.
+    const localToken = bundled ? runtimeOf(reopened).clientToken : '';
+    if (scenario === 'fallback' && bundled) {
+      const { isDesktopLocalClientRequest } = await import('@openchamber/web/server/lib/client-auth/desktop-local-token.js');
+      assert.ok(isDesktopLocalClientRequest(localToken, { socket: { remoteAddress: '127.0.0.1' } }));
+    }
     const expected = scenario === 'fallback' || scenario === 'relay'
-      ? { apiBaseUrl: 'http://127.0.0.1:3901', clientToken: 'fixture-local', requestHeaders: {} }
+      ? { apiBaseUrl: bundled ? api : '', clientToken: localToken, requestHeaders: {} }
       : scenario === 'remote'
         ? { apiBaseUrl: host.url, clientToken: host.clientToken, requestHeaders: host.requestHeaders }
         : { apiBaseUrl: 'https://remote.example.test/chamber', clientToken: '', requestHeaders: {} };
     assert.deepEqual(runtimeOf(reopened), expected);
     if (scenario !== 'environment' || bundled) {
-      assert.equal(reopened.url, bundled ? 'openchamber-ui://app/index.html' : expected.apiBaseUrl);
+      const webUrl = scenario === 'fallback' || scenario === 'relay' ? 'http://127.0.0.1:5173' : host.url;
+      assert.equal(reopened.url, bundled ? 'openchamber-ui://app/index.html' : webUrl);
     }
     if (scenario === 'fallback' || scenario === 'remote') {
       const additional = await newWindow(reopened);
@@ -143,6 +144,8 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
       await open('ses_first');
       const local = windows.at(-1);
       assert.equal(new URL(local.url).searchParams.get('session'), 'ses_first');
+      assert.equal(new URL(local.url).host, new URL(reopened.url).host);
+      if (!bundled) assert.deepEqual(runtimeOf(local), expected);
       const prefix = '--openchamber-runtime-key=';
       const runtimeKey = bundled ? local.__ocRuntimeConfig.runtimeKey
         : local.options.webPreferences.additionalArguments.find((arg) => arg.startsWith(prefix)).slice(prefix.length);
@@ -153,6 +156,11 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
       await open('ses_second');
       assert.equal(windows.length, count + 1);
       assert.deepEqual(events, [{ event: 'openchamber:open-session', detail: { sessionId: 'ses_second' } }]);
+      await invoke(reopened, 'desktop_new_window_at_url', { url: api });
+      const switched = windows.at(-1);
+      assert.equal(windows.length, count + 2);
+      assert.equal(switched.url, reopened.url);
+      if (!bundled) assert.deepEqual(runtimeOf(switched), expected);
     } else if (scenario === 'fallback') {
       // A different default must remain selectable after the failed SSH boot.
       settings.desktopDefaultHostId = 'another-host';
@@ -172,7 +180,10 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
       writeFileSync(`${dir}/settings.json`, JSON.stringify(settings));
       assert.deepEqual(runtimeOf(await reopen()), expected);
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await quit();
+  } catch (error) {
+    console.error(error);
+    process.exit(1);
   }
+  process.exit(0);
 }

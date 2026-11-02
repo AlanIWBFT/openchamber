@@ -10,7 +10,7 @@ import { mutateDesktopSettings } from '../settings-writer.mjs';
 import { ServiceAlreadyRunning, startControlServer } from './control-server.mjs';
 import { PROTOCOL_VERSION } from './protocol.mjs';
 import { launchKeyFor, readServiceLaunch } from './launch.mjs';
-import { backgroundServerBlockedReason } from './background.mjs';
+import { backgroundServerBlockedReason, keepServerRunning } from './background.mjs';
 import { checkDetachedDesktopUpdate } from './detached-update.mjs';
 import { createNativeNotifier } from './notifier.mjs';
 import { closeInheritedDescriptors } from './inherited-descriptors.mjs';
@@ -150,7 +150,7 @@ const handlers = {
 const keepsRunningWithoutWindow = async () => {
   if (launch.keepRunning) return true;
   return backgroundServerBlockedReason({ serviceEnabled: true }) === null
-    && readSettings().desktopKeepServerRunning !== false;
+    && keepServerRunning(readSettings());
 };
 
 const stopWithoutMainLater = () => {

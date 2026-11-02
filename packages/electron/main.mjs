@@ -50,7 +50,7 @@ import { createBackgroundWindowNotifications } from './background-window-notific
 import { ensureToastActivatorShortcut, resolveStartMenuShortcutPath } from './windows-toast-shortcut.mjs';
 import { serverServiceLabel } from './server-service/locales.mjs';
 import { DEFAULT_DESKTOP_PORT, LOOPBACK_BIND_HOST, applyLocalServerEnv, isPortFree, lanBlockedWarning, pickUnusedPort, resolveLocalServerConfig } from './local-server-config.mjs';
-import { describeStartupEnvironmentOverrides, resolveStartupUrlProbePlan } from './startup-url-selection.mjs';
+import { describeStartupEnvironmentOverrides, resolveHmrApiPort, resolveHostPageUrl, resolveStartupUrlProbePlan } from './startup-url-selection.mjs';
 import { clearAppCache } from './app-cache.mjs';
 import { hideWindow, isWindowHidePending, showWindow } from './window-hide.mjs';
 import { macTrafficLightPosition, macosMajorVersion } from './macos-titlebar.mjs';
@@ -1253,7 +1253,9 @@ const localServerPaths = () => ({
 
 const startEmbeddedServer = async (config) => {
   const paths = localServerPaths();
-  const chosenPort = await localPreflight.choosePort(config.storedPort, config.bindHost);
+  const hmrPort = resolveHmrApiPort(isDev, process.env.OPENCHAMBER_HMR_API_PORT);
+  const chosenPort = await localPreflight.choosePort(hmrPort ?? config.storedPort, config.bindHost);
+  if (hmrPort && chosenPort !== hmrPort) throw new Error(`HMR API port ${hmrPort} is unavailable`);
   applyLocalServerEnv(process.env, config, paths);
   const { startWebUiServer } = await import('@openchamber/web/server/index.js');
   const handle = await startWebUiServer({
@@ -1669,7 +1671,7 @@ const switchToHostById = async (rawId) => {
   let clientToken = '';
   let requestHeaders = {};
   if (id === LOCAL_HOST_ID) {
-    targetUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.sidecarUrl || state.localOrigin);
+    targetUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.localUiUrl || state.sidecarUrl || state.localOrigin);
     apiBaseUrl = state.sidecarUrl;
     clientToken = readDesktopLocalClientToken();
     requestHeaders = {};
@@ -2229,7 +2231,7 @@ const createAllowedBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig
   attachWindowNavigationGuards({
     webContents: browserWindow.webContents,
     uiProtocol: UI_PROTOCOL,
-    getAllowedOrigins: () => [state.localOrigin, state.sidecarUrl],
+    getAllowedOrigins: () => [state.localOrigin, state.sidecarUrl, state.localUiUrl],
     findConfiguredHostForUrl,
     sessionRouteFromUrl,
     openHostWindow,
@@ -2407,7 +2409,7 @@ const openMainWindow = async () => {
     return activateMainWindow(url, state.localOrigin, state.bootOutcome, runtime);
   }
   const config = remoteHosts.effectiveHostsConfig(readDesktopHostsConfig());
-  const localUiUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.localOrigin || state.sidecarUrl);
+  const localUiUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.localUiUrl || state.sidecarUrl || state.localOrigin);
   const host = config.defaultHostId && config.defaultHostId !== LOCAL_HOST_ID
     ? config.hosts.find((entry) => entry.id === config.defaultHostId)
     : null;
@@ -2462,6 +2464,8 @@ const hostRoutingContext = () => ({
   localClientToken: readDesktopLocalClientToken(),
 });
 
+const pageForHost = (targetUrl) => shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : resolveHostPageUrl(targetUrl, state);
+
 const openHostWindow = async (host, route = null, { reuseOpenWindow = false } = {}) => {
   const allWindows = reuseOpenWindow ? BrowserWindow.getAllWindows() : [];
   const reusableIndex = reuseOpenWindow
@@ -2489,7 +2493,7 @@ const openHostWindow = async (host, route = null, { reuseOpenWindow = false } = 
   let windowUrl;
   let runtimeConfig;
   if (host.relay) {
-    windowUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.sidecarUrl || state.localOrigin);
+    windowUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.localUiUrl || state.sidecarUrl || state.localOrigin);
     runtimeConfig = {
       apiBaseUrl: '',
       clientToken: host.clientToken || '',
@@ -2499,7 +2503,7 @@ const openHostWindow = async (host, route = null, { reuseOpenWindow = false } = 
   } else {
     const targetUrl = normalizeHostUrl(host.apiUrl || host.url);
     if (!targetUrl) throw new Error('Invalid URL');
-    windowUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : targetUrl;
+    windowUrl = pageForHost(targetUrl);
     runtimeConfig = {
       apiBaseUrl: targetUrl,
       clientToken: host.clientToken || '',
@@ -2681,7 +2685,7 @@ const setMiniChatPinned = (browserWindow, pinned) => {
   const nextPinned = pinned === true;
   browserWindow.__ocPinned = nextPinned;
   if (nextPinned) {
-    browserWindow.setAlwaysOnTop(true, 'floating');
+    browserWindow.setAlwaysOnTop(true, 'normal');
   } else {
     browserWindow.setAlwaysOnTop(false);
     if (process.platform === 'darwin') {
@@ -2756,9 +2760,7 @@ const isPlainLocalBoot = () => {
 };
 
 const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
-  const hmrApiPort = process.env.OPENCHAMBER_HMR_API_PORT || '3901';
   const hmrUiPort = process.env.OPENCHAMBER_HMR_UI_PORT || '5173';
-  const hmrApiUrl = `http://127.0.0.1:${hmrApiPort}`;
   const hmrUiUrl = `http://127.0.0.1:${hmrUiPort}`;
   const usePackagedUi = shouldUsePackagedUi();
   if (onPlainLocalBoot && usePackagedUi && process.env.OPENCHAMBER_SKIP_LOCAL_SERVER !== '1' && isPlainLocalBoot()) {
@@ -2778,16 +2780,13 @@ const resolveInitialUrl = async ({ onPlainLocalBoot = null } = {}) => {
   });
   const localUrl = skipLocalServer
     ? null
-    : startupProbePlan.probeHmrApi && await waitForHealth(hmrApiUrl, 5_000, 100)
-      ? hmrApiUrl
-      : await spawnLocalServer();
+    : await spawnLocalServer();
 
   const localUiUrl = usePackagedUi
     ? buildPackagedUiUrl('/index.html')
     : startupProbePlan.probeHmrUi && await waitForHealth(hmrUiUrl, 8_000, 100)
     ? hmrUiUrl
     : localUrl;
-
   if (localUiUrl === hmrUiUrl) {
     await session.defaultSession.clearCache();
   }
@@ -4088,7 +4087,7 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
 
     case 'desktop_new_window': {
       const config = remoteHosts.effectiveHostsConfig(readDesktopHostsConfig());
-      const localUiUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.sidecarUrl || state.localOrigin);
+      const localUiUrl = shouldUsePackagedUi() ? buildPackagedUiUrl('/index.html') : (state.localUiUrl || state.sidecarUrl || state.localOrigin);
       let targetUrl = localUiUrl;
       let runtimeConfig = {
         apiBaseUrl: state.sidecarUrl || state.localOrigin || '',
@@ -4132,11 +4131,8 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
         : sanitizeClientTokenForStorage(args.clientToken) || '';
       const hostForUrl = onlyHostAt(config.hosts.filter((host) => normalizeHostUrl(host.apiUrl || host.url) === targetUrl), clientToken);
       const requestHeaders = sanitizeRuntimeRequestHeaders(args.requestHeaders || hostForUrl?.requestHeaders || {});
-      let windowUrl = targetUrl;
+      const windowUrl = pageForHost(targetUrl);
       const runtimeConfig = { apiBaseUrl: targetUrl, clientToken, requestHeaders, runtimeKey: hostForUrl ? `host:${hostForUrl.id}` : '' };
-      if (shouldUsePackagedUi()) {
-        windowUrl = buildPackagedUiUrl('/index.html');
-      }
       const browserWindow = await createAdditionalWindow(windowUrl, { ...runtimeConfig, explicitRuntime: true });
       if (browserWindow && hostForUrl) {
         browserWindow.__ocHostWindowId = hostForUrl.id;
@@ -4598,6 +4594,13 @@ const isLocalSender = (webContents) => {
     if (state.sidecarUrl) {
       try {
         const allowed = new URL(state.sidecarUrl);
+        if (allowed.origin === url.origin) return true;
+      } catch {
+      }
+    }
+    if (state.localUiUrl) {
+      try {
+        const allowed = new URL(state.localUiUrl);
         if (allowed.origin === url.origin) return true;
       } catch {
       }
@@ -5110,5 +5113,5 @@ app.whenReady().then(async () => {
 }).catch((error) => {
   if (state.quitInProgress || state.updateInstallPending || state.installingUpdate) return;
   log.error('[electron] startup failed:', error);
-  app.exit(1);
+  void shutdownBackgroundServices().finally(() => app.exit(1));
 });

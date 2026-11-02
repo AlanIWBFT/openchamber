@@ -6,7 +6,7 @@ This package owns the native shell: windows, menus, deep links, native notificat
 
 ## How It Runs
 
-Packaged builds run the OpenChamber web server as its own long-lived process, started by main from the app's own executable and reached over a per-profile control channel; it keeps working after the app quits unless the user turns that off. The AppImage and development builds run the server in the Electron main process instead. Its contract is in [server-service/DOCUMENTATION.md](server-service/DOCUMENTATION.md).
+Packaged builds start the OpenChamber web server from the app's executable and reach it over a per-profile control channel. On Windows, quitting stops the server unless the user enables background operation. Other supported platforms keep it running by default. AppImage and development builds run the server in Electron main. See [server-service/DOCUMENTATION.md](server-service/DOCUMENTATION.md).
 
 Either way the server is `startWebUiServer()` from `@openchamber/web/server/index.js`: the service process calls it, or `main.mjs` does when the server stays in main. The Electron window then loads the UI from the local server in development, or from packaged `resources/web-dist` assets in packaged builds.
 
@@ -392,7 +392,11 @@ bun install
 bun run electron:dev
 ```
 
-`bun run electron:dev` starts the web dev server with HMR, then launches Electron against `packages/electron/entry.mjs`. An in-app restart under this script skips `app.relaunch()`: Electron exits with the code the script passes in `OPENCHAMBER_ELECTRON_DEV_RELAUNCH_EXIT_CODE`, and the script starts Electron again while the HMR server keeps running. On Windows, the HMR launcher resolves npm's `bun.cmd` shim to the underlying `bun.exe` before spawning Bun child processes.
+`bun run electron:dev` launches Electron directly against `packages/electron/entry.mjs` after checking its installation. Electron keeps the OpenChamber API server in-process while Vite starts independently and proxies API requests to it. Electron waits for its API before opening the HMR application; remote-only development can skip that API without blocking Vite. An external browser opened on Vite earlier may briefly see an unavailable API. On Windows, the HMR launcher resolves npm's `bun.cmd` shim to the underlying `bun.exe` before spawning Bun child processes.
+
+An in-app restart under this script skips `app.relaunch()`: Electron exits with the code the script passes in `OPENCHAMBER_ELECTRON_DEV_RELAUNCH_EXIT_CODE`, and the script starts Electron again while the HMR server keeps running.
+
+Exiting Electron stops the development launcher and its Vite process. Closing to the tray keeps them running; use **Quit** from the tray menu to exit. `Ctrl+C` in the launcher terminal stops the complete Electron/Vite process tree.
 
 Unpackaged desktop and its HMR server default to `~/.config/openchamber-dev` for OpenChamber data. An explicit `OPENCHAMBER_DATA_DIR` takes precedence. OpenCode's own data is unchanged. The existing custom-data-directory migration copies projects, themes and speech models when they are absent from the new directory; it does not copy `settings.json`.
 
