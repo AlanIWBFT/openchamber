@@ -1,5 +1,6 @@
 
 import { compact, partIds, type FilePart, type FormRequest, type Message, type Metadata, type ModelSelection, type Part, type PermissionRequest, type Session, type SyntheticMessage, type TextPart, type UserMessage } from "@/lib/opencode/model"
+import type { FormValue } from "@opencode/client"
 import { attachmentBasename, withMissingCitations } from "@/lib/attachmentIdentity"
 import { isAutoModel } from "@/lib/routing/autoModel"
 import { Binary } from "./binary"
@@ -22,6 +23,7 @@ import {
   noteLocalFormReplied,
   submitRecoveredAnswer,
   useRecoverableQuestionsStore,
+  recoveredQuestionAnswerMetadata,
   type RecoveredQuestion,
 } from "./recoverable-questions"
 import { isSessionModelChosen, resolveCheckedSendSelection, resolveSendSelection } from "./session-selection"
@@ -1861,6 +1863,7 @@ export async function optimisticSend(input: {
   const optimisticAdd = _optimisticAdd
   const optimisticRemove = _optimisticRemove
   const expectedRuntimeKey = input.runtimeKey ?? getRuntimeKey()
+  const isCurrentRuntime = captureRuntimeInstance()
 
   const assertRuntimeUnchanged = () => {
     if (expectedRuntimeKey !== getRuntimeKey()) {
@@ -1996,7 +1999,9 @@ export async function optimisticSend(input: {
     assertRuntimeUnchanged()
     requestSent = true
     await input.send(messageID, context)
-    assertRuntimeUnchanged()
+    // A completed send still succeeded at its original runtime. Its previews
+    // must not be removed from a replacement store, including a round-trip switch.
+    if (!isCurrentRuntime() || opencodeClient.getSdkClient() !== sdk || (targetDirectory && _childStores?.getChild(targetDirectory) !== store)) return
     // These are previews of inline prompt context. Their canonical synthetic
     // message IDs are assigned by OpenCode when the owning prompt is delivered.
     for (const optimisticID of optimisticIDs) {
@@ -2428,7 +2433,8 @@ function recoveredAnswerSelection(question: RecoveredQuestion): RecoveredAnswerS
   throw new Error("No model is recorded for this question")
 }
 
-export async function sendRecoveredFormAnswer(question: RecoveredQuestion, text: string): Promise<void> {
+/** Uses the normal send path for rollback and ambiguous-failure confirmation. */
+export async function sendRecoveredFormAnswer(question: RecoveredQuestion, text: string, answer: Record<string, FormValue>): Promise<void> {
   const runtimeKey = getRuntimeKey()
   const isCurrentRuntime = captureRuntimeInstance()
   const deferred = question.evidence === "deferred-on-send"
@@ -2448,7 +2454,7 @@ export async function sendRecoveredFormAnswer(question: RecoveredQuestion, text:
         userInitiated: true,
         queuedGoal: null,
         target: { runtimeKey, sessionId: question.sessionID, directory: question.directory },
-        metadata: deferred ? deferredAnswerMetadata(question.form.id) : undefined, keepSessionModel: true,
+        metadata: { ...recoveredQuestionAnswerMetadata(question, answer), ...(deferred && deferredAnswerMetadata(question.form.id)) }, keepSessionModel: true,
       },
     )
     if (isCurrentRuntime()) noteLocalFormReplied(question.sessionID, question.form.id)
