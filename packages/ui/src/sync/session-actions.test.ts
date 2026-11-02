@@ -6626,6 +6626,13 @@ describe("sendRecoveredFormAnswer", () => {
     evidence: "tool-interrupted",
   }
 
+  const recoveredAnswer = {
+    messageId: "message-ask",
+    toolId: "tool_ask",
+    questions: [{ header: "Color", question: "Color", options: [{ label: "Red", description: "" }], custom: true, multiple: false }],
+    answers: [["the answer"]],
+  }
+
   const questionStore = () => createStore({}, {
     session: [askSession],
     message: { "session-a": [askMessage] },
@@ -6643,10 +6650,11 @@ describe("sendRecoveredFormAnswer", () => {
     const { sendRecoveredFormAnswer, setActionRefs } = await import("./session-actions")
     setActionRefs(createChildStores([["/test/project", questionStore()]]), () => "/test/project")
 
-    await sendRecoveredFormAnswer(question, "the answer")
+    await sendRecoveredFormAnswer(question, "the answer", { q0: "the answer" })
 
     expect(sendMessageCalls).toEqual([{
       content: "the answer",
+      metadata: { openchamberRecoveredQuestionAnswer: recoveredAnswer },
       providerID: "prov",
       modelID: "mod",
       agent: "build",
@@ -6665,7 +6673,8 @@ describe("sendRecoveredFormAnswer", () => {
       q0: { text: '', number: null, boolean: false, selected: ['Red'], custom: false, acknowledged: false },
     }
 
-    await sendRecoveredFormAnswer(question, serializeFormAnswerAsMarkdown(recoveredForm, buildFormAnswer(recoveredForm.fields, values)))
+    const answer = buildFormAnswer(recoveredForm.fields, values)
+    await sendRecoveredFormAnswer(question, serializeFormAnswerAsMarkdown(recoveredForm, answer), answer)
 
     expect(sendMessageCalls).toHaveLength(1)
     expect(sendMessageCalls[0]?.content).toContain('# Questions')
@@ -6677,10 +6686,10 @@ describe("sendRecoveredFormAnswer", () => {
     const { sendRecoveredFormAnswer, setActionRefs } = await import("./session-actions")
     setActionRefs(createChildStores([["/test/project", questionStore()]]), () => "/test/project")
 
-    await sendRecoveredFormAnswer({ ...question, evidence: "deferred-on-send" }, "the answer")
+    await sendRecoveredFormAnswer({ ...question, evidence: "deferred-on-send" }, "the answer", { q0: "the answer" })
 
     expect(sendMessageCalls.map((call) => [call.content, call.metadata])).toEqual([
-      [`${DEFERRED_ANSWER_LEAD_IN}\n\nthe answer`, { openchamber: { deferredAnswer: { formID: "frm_recovered" } } }],
+      [`${DEFERRED_ANSWER_LEAD_IN}\n\nthe answer`, { openchamberRecoveredQuestionAnswer: recoveredAnswer, openchamber: { deferredAnswer: { formID: "frm_recovered" } } }],
     ])
     expect(useRecoverableQuestionsStore.getState().outcomes.get("session-a\u0000frm_recovered")).toBe("answered")
   })
@@ -6692,7 +6701,7 @@ describe("sendRecoveredFormAnswer", () => {
       throw new Error("send failed")
     }
 
-    await expect(sendRecoveredFormAnswer(question, "the answer")).rejects.toThrow("send failed")
+    await expect(sendRecoveredFormAnswer(question, "the answer", { q0: "the answer" })).rejects.toThrow("send failed")
 
     // No tombstone: the card and the draft the surface keeps stay for a retry.
     expect(useRecoverableQuestionsStore.getState().outcomes.has("session-a\u0000frm_recovered")).toBe(false)
@@ -6709,8 +6718,8 @@ describe("sendRecoveredFormAnswer", () => {
       await gate
     }
 
-    const first = sendRecoveredFormAnswer(question, "the answer")
-    const second = sendRecoveredFormAnswer(question, "the answer")
+    const first = sendRecoveredFormAnswer(question, "the answer", { q0: "the answer" })
+    const second = sendRecoveredFormAnswer(question, "the answer", { q0: "the answer" })
     await Promise.resolve()
     expect(sendMessageCalls).toHaveLength(1)
     release()
@@ -6725,7 +6734,7 @@ describe("sendRecoveredFormAnswer", () => {
       runtimeKey = "runtime-b"
     }
 
-    await sendRecoveredFormAnswer(question, "the answer")
+    await sendRecoveredFormAnswer(question, "the answer", { q0: "the answer" })
 
     expect(sendMessageCalls).toHaveLength(1)
     expect(useRecoverableQuestionsStore.getState().outcomes.has("session-a\u0000frm_recovered")).toBe(false)

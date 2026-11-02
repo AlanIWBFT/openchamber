@@ -107,7 +107,10 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         directory,
         turnExpansion,
     });
-    const footerWithApprovals = useApprovalFooter(sessionKey, directory, baseDisplayMessages, trailingStreamingEntry, listFooter);
+    const liveSourceEntry = React.useMemo(() => activeStreamingMessageId
+        ? allEntries.find((entry) => entry.kind === 'turn' ? entry.turn.assistantMessageIds.includes(activeStreamingMessageId) : entry.message.info.id === activeStreamingMessageId) ?? trailingStreamingEntry
+        : trailingStreamingEntry, [activeStreamingMessageId, allEntries, trailingStreamingEntry]);
+    const footerWithApprovals = useApprovalFooter(sessionKey, directory, baseDisplayMessages, liveSourceEntry, listFooter);
 
     const [liveTail] = React.useState(createLiveTailStore);
     const listRef = React.useRef<TimelineListHandle | null>(null);
@@ -136,7 +139,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         shouldAnimateUserMessage,
         onUserAnimationConsumed,
         reviewTransferDirection,
-        streamingTailKey: trailingStreamingEntry?.key ?? null,
+        streamingTailKey: liveSourceEntry?.key ?? null,
         liveTail,
         sessionIsWorking,
         activeStreamingMessageId,
@@ -151,7 +154,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
         shouldAnimateUserMessage,
         stableScrollToBottom,
         toggleWithMotion,
-        trailingStreamingEntry?.key,
+        liveSourceEntry?.key,
         expandedTurns,
     ]);
 
@@ -182,7 +185,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     return (
         <FadeInDisabledProvider disabled>
             <RowsSnapshot rows={rows} onBeforeChange={captureSelfClosing} />
-            <LiveTailSource entry={trailingStreamingEntry} directory={directory}
+            <LiveTailSource entry={liveSourceEntry} directory={directory}
                 showTurnChangedFiles={showTurnChangedFiles} store={liveTail} />
             <div ref={transcript.setScroller} {...scrollContainerProps} data-transcript="">
                 <div className="oc-transcript-content">

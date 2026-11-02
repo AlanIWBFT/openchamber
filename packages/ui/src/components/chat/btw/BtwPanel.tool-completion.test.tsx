@@ -141,7 +141,7 @@ afterEach(async () => {
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
 
 /** The parent's column shows the fork, whose records live in another directory's store. */
-const renderFork = async () => {
+const renderFork = async (part: ToolPartData = shelled) => {
   const sdk = OpenCode.make({
     baseUrl: 'http://localhost',
     fetch: async () => new Response('[]', { headers: { 'Content-Type': 'application/json' } }),
@@ -169,7 +169,7 @@ const renderFork = async () => {
     message: { [FORK_ID]: [question, info] },
     part: {
       [question.id]: [{ id: 'prt_question', sessionID: FORK_ID, messageID: question.id, type: 'text', text: 'run it' }],
-      [MESSAGE_ID]: [shelled],
+      [MESSAGE_ID]: [part],
     },
   });
   // The shared transcript mounts a tool body only when expanded.
@@ -214,4 +214,27 @@ test('a message removed from the fork while its result loads does not come back'
   } finally {
     read.mockRestore();
   }
+});
+
+test('a named Code Mode row completes its original script before showing expanded results', async () => {
+  const script: ToolPartData = { ...shelled, tool: 'execute', state: {
+    status: 'completed', input: { code: 'return await tools.openchamber_memory({action:"memory.read",parameters:{}})' },
+    output: '', time: { start: 1, end: 4 }, metadata: {
+      openchamberContentShell: { chars: 19 }, toolCalls: [{
+        tool: 'openchamber_memory', status: 'completed', input: { action: 'memory.read', parameters: {} },
+      }],
+    },
+  } };
+  const complete: ToolPartData = { ...script, state: {
+    ...script.state, status: 'completed', output: 'script final result', time: { start: 1, end: 4 },
+    metadata: { toolCalls: 'metadata' in script.state ? script.state.metadata?.toolCalls ?? [] : [] },
+  } };
+  const read = spyOn(opencodeClient, 'getToolContentMessage').mockResolvedValue({ info, parts: [complete] });
+  try {
+    const { fork } = await renderFork(script);
+    await settle();
+    expect(read.mock.calls).toEqual([[FORK_ID, MESSAGE_ID, FORK_DIRECTORY]]);
+    expect(fork.getState().part[MESSAGE_ID]).toEqual([complete]);
+    expect(container.textContent).toContain('script final result');
+  } finally { read.mockRestore(); }
 });

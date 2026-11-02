@@ -1,5 +1,5 @@
 
-import { compact, partIds, type FilePart, type FormRequest, type Message, type Metadata, type ModelSelection, type Part, type PermissionRequest, type Session, type SyntheticMessage, type TextPart, type UserMessage } from "@/lib/opencode/model"
+import { compact, partIds, type FilePart, type FormRequest, type FormValue, type Message, type Metadata, type ModelSelection, type Part, type PermissionRequest, type Session, type SyntheticMessage, type TextPart, type UserMessage } from "@/lib/opencode/model"
 import { compactHistoryFile, historyFilesForDraft } from "@/lib/opencode/history-image"
 import { descendantRevertCutoff, revertTurns, stageRevertRemovingFolders, type RevertTurn } from "./revert-stage"
 import { attachmentBasename, withMissingCitations } from "@/lib/attachmentIdentity"
@@ -24,6 +24,7 @@ import {
   noteLocalFormReplied,
   submitRecoveredAnswer,
   useRecoverableQuestionsStore,
+  recoveredQuestionAnswerMetadata,
   type RecoveredQuestion,
 } from "./recoverable-questions"
 import { isSessionModelChosen, resolveCheckedSendSelection, resolveSendSelection } from "./session-selection"
@@ -2176,7 +2177,7 @@ function recoveredAnswerSelection(question: RecoveredQuestion): RecoveredAnswerS
   throw new Error("No model is recorded for this question")
 }
 
-export async function sendRecoveredFormAnswer(question: RecoveredQuestion, text: string): Promise<void> {
+export async function sendRecoveredFormAnswer(question: RecoveredQuestion, text: string, answer: Record<string, FormValue>): Promise<void> {
   const runtimeKey = getRuntimeKey()
   const isCurrentRuntime = captureRuntimeInstance()
   const deferred = question.evidence === "deferred-on-send"
@@ -2196,7 +2197,7 @@ export async function sendRecoveredFormAnswer(question: RecoveredQuestion, text:
         userInitiated: true,
         queuedGoal: null,
         target: { runtimeKey, sessionId: question.sessionID, directory: question.directory },
-        metadata: deferred ? deferredAnswerMetadata(question.form.id) : undefined, keepSessionModel: true,
+        metadata: { ...recoveredQuestionAnswerMetadata(question, answer), ...(deferred && deferredAnswerMetadata(question.form.id)) }, keepSessionModel: true,
       },
     )
     if (isCurrentRuntime()) noteLocalFormReplied(question.sessionID, question.form.id)
