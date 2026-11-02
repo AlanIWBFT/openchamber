@@ -115,6 +115,11 @@ const v2OpenCode = ({ messages, active = {}, childPages = [[]], childrenStatus =
       const record = childPages.flat().find((item) => item.id === id);
       return json(record ?? {}, record ? childrenStatus : 404);
     }
+    if (url.pathname.startsWith('/api/session/')) {
+      const id = decodeURIComponent(url.pathname.slice('/api/session/'.length));
+      const lineage = lineages[id];
+      return lineage === null ? new Response(null, { status: 503 }) : json(lineage ?? { id });
+    }
     return json({});
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -1092,17 +1097,20 @@ describe('session goal tick and subagents', () => {
   });
 });
 
-describe('session goal and background commands', () => {
+describe('session goal and background shell commands', () => {
   const userRecord = { id: 'msg_u1', sessionID: SESSION_ID, type: 'user', text: 'Run the tests', time: { created: 5 } };
   const shell = (startedAt, command = 'bun test') => ({
     id: `sh_${startedAt}`, status: 'running', command, cwd: '/repo', shell: 'zsh', file: '/tmp/out',
     metadata: { sessionID: SESSION_ID }, time: { started: startedAt },
   });
+  const commands = (items) => kind === 'shell' ? { shells: items } : {
+    execs: items.map((item) => ({ sessionID: item.metadata.sessionID, command: item.command, startedAt: item.time.started })),
+  };
 
   it('waits for a command started this round and audits once it is gone', async () => {
     quiet();
-    const shells = [shell(7)];
-    const server = v2OpenCode({ messages: [userRecord, assistantRecord()], shells });
+    const lists = commands([shell(7)]);
+    const server = v2OpenCode({ messages: [userRecord, assistantRecord()], ...lists });
     vi.spyOn(Date, 'now').mockReturnValue(1_000);
     const seam = wired({ openchamber: { goal: activeGoal() } });
     const generate = vi.fn(async () => ({ text: smallModelSays({ all_done: true }) }));
@@ -1112,7 +1120,7 @@ describe('session goal and background commands', () => {
     await vi.waitFor(() => expect(server.calls.filter((call) => call.path === '/api/shell').length).toBeGreaterThan(1));
     expect(generate).not.toHaveBeenCalled();
 
-    shells.length = 0;
+    (lists.shells ?? lists.execs).length = 0;
     await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
   });
 
@@ -1121,7 +1129,7 @@ describe('session goal and background commands', () => {
     vi.setSystemTime(1_000);
     try {
       quiet();
-      v2OpenCode({ messages: [userRecord, assistantRecord()], shells: [shell(2, 'bun run dev'), { ...shell(8), metadata: { sessionID: 'ses_other' } }] });
+      v2OpenCode({ messages: [userRecord, assistantRecord()], ...commands([shell(2, 'bun run dev'), { ...shell(8), metadata: { sessionID: 'ses_other' } }]) });
       const seam = wired({ openchamber: { goal: activeGoal() } });
       const generate = vi.fn(async () => ({ text: smallModelSays({ all_done: true }) }));
       const { runtime } = makeRuntime({ ...seam, getSmallModelService: async () => ({ generateSmallModelText: generate }) });
@@ -1136,7 +1144,7 @@ describe('session goal and background commands', () => {
 
   it('audits the turn as it stands once the command has run for 30 minutes', async () => {
     quiet();
-    v2OpenCode({ messages: [userRecord, assistantRecord()], shells: [shell(7, 'bun run dev')] });
+    v2OpenCode({ messages: [userRecord, assistantRecord()], ...commands([shell(7, 'bun run dev')]) });
     const seam = wired({ openchamber: { goal: activeGoal() } });
     const generate = vi.fn(async () => ({ text: smallModelSays({ all_done: true }) }));
     vi.spyOn(Date, 'now').mockReturnValue(7 + 30 * 60 * 1000);
@@ -1152,7 +1160,7 @@ describe('session goal and background commands', () => {
     vi.setSystemTime(1_000);
     try {
       quiet();
-      v2OpenCode({ messages: [userRecord, assistantRecord()], shells: [shell(7)] });
+      v2OpenCode({ messages: [userRecord, assistantRecord()], ...commands([shell(7)]) });
       const goal = activeGoal({ turnsUsed: 1, statusReason: 'resumed' });
       const seam = wired({ openchamber: { goal } });
       const generate = vi.fn(async () => ({ text: smallModelSays({ remaining: true }) }));
@@ -1168,7 +1176,7 @@ describe('session goal and background commands', () => {
 
   it('does not treat an unreadable command list as "nothing running"', async () => {
     quiet();
-    v2OpenCode({ messages: [userRecord, assistantRecord()], shellStatus: 500 });
+    v2OpenCode({ messages: [userRecord, assistantRecord()], ...(kind === 'shell' ? { shellStatus: 500 } : { execStatus: 500 }) });
     const seam = wired({ openchamber: { goal: activeGoal() } });
     const generate = vi.fn();
     const { runtime } = makeRuntime({ ...seam, getSmallModelService: async () => ({ generateSmallModelText: generate }), recheckMs: 1_000 });
@@ -1177,6 +1185,7 @@ describe('session goal and background commands', () => {
     expect(generate).not.toHaveBeenCalled();
     expect(seam.persistSessionGoal).not.toHaveBeenCalled();
   });
+
 });
 
 describe('session goal and the job list of OpenCode 2.2.6+', () => {
@@ -1478,7 +1487,7 @@ describe('session goal recovery after an unchecked continuation', () => {
         prompts.push(url.pathname);
         return onPrompt();
       }
-      if (url.pathname.endsWith('/message')) {
+    if (url.pathname.endsWith('/message')) {
         const replaced = onMessages();
         if (replaced) return replaced;
       }

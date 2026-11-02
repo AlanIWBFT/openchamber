@@ -757,17 +757,18 @@ export const createSessionGoalRuntime = ({
         ? jobs && jobs.filter((job) => job.kind === 'shell')
         : await fetchOwnRunningShells(session, sessionId, directory);
       if (!isCurrent()) return;
-      if (!shells) {
+      if (!shells || !execs) {
         await retryActivity();
         return;
       }
-      attempt.activityFailures = 0;
       if (jobs?.some((job) => job.kind !== 'shell')) {
+        attempt.activityFailures = 0;
         armTimer(sessionId, directory, recheckMs);
         return;
       }
       const roundStartedAt = lastUserMessageCreatedAt(messages, goal.createdAt);
       const waitingOn = shells.filter((shell) => shell.startedAt >= roundStartedAt);
+      attempt.activityFailures = 0;
       const stillWaiting = waitingOn.some((shell) => Date.now() - shell.startedAt < BACKGROUND_SHELL_WAIT_MS);
       if (stillWaiting) {
         armTimer(sessionId, directory, recheckMs);
