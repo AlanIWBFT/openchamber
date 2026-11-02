@@ -12,6 +12,7 @@ import { collectSkillEntriesFromRoots, createExternalPluginBridgeRuntime, regist
 import { EXTENSION_AUTHORING_COMMAND, materializeAuthoringSkill } from '../guests/agent-context.js';
 import type { OpenCodePluginDelivery } from '../guests/opencode-plugin.js';
 import type { Application } from '../shared/http-contracts.js';
+import { isAgentMemoryFeatureAvailable } from '../agent-memory/feature-flag.js';
 import type { createAgentToolRuntime } from '../agent-tool/runtime.js';
 import type { LimitFailoverConfigurationInput } from '../limit-failover/policy.js';
 
@@ -133,7 +134,7 @@ export const createManagedConfigRuntime = ({
     const includeControl = settings?.agentControlToolEnabled !== false;
     const includeSchedule = settings?.agentScheduleToolEnabled !== false;
     const includeWeb = settings?.agentWebToolEnabled !== false;
-    const includeMemory = settings?.agentMemoryToolEnabled === true;
+    const includeMemory = isAgentMemoryFeatureAvailable() && settings?.agentMemoryToolEnabled === true;
     const includeKnowledge = settings?.agentKnowledgeToolEnabled !== false;
     const includeNotify = settings?.agentNotifyToolEnabled === true;
     const includeRender = settings?.agentRenderToolEnabled !== false;

@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { OpenCodeClient } from '@opencode/client';
 import { z } from 'zod';
 import { createDynamicAgentToolPluginFragment } from '../agent-tool/external-plugin-fragment.js';
+import { isAgentMemoryFeatureAvailable } from '../agent-memory/feature-flag.js';
 import { isLimitFailoverConfigured } from '../limit-failover/policy.js';
 import { LIMIT_FAILOVER_PLUGIN_HELPERS, createLimitFailoverSetupCode } from '../limit-failover/runtime.js';
 import { createPermissionHookPluginHelpers, createPermissionHookSetupCode } from '../permission-auto-accept/hook.js';
@@ -127,7 +128,7 @@ const resolveToolFlags = (settings: ManagedConfigSettings | null): ExternalBridg
     control: settings?.agentControlToolEnabled !== false,
     schedule: settings?.agentScheduleToolEnabled !== false,
     web: settings?.agentWebToolEnabled !== false,
-    memory: settings?.agentMemoryToolEnabled === true,
+    memory: isAgentMemoryFeatureAvailable() && settings?.agentMemoryToolEnabled === true,
     knowledge: settings?.agentKnowledgeToolEnabled !== false,
     notify: settings?.agentNotifyToolEnabled === true,
     render,
