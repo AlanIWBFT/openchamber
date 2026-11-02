@@ -4,17 +4,17 @@ import { createDefaultDirectory } from './default-directory.js';
 import { createStartRetrySchedule } from './start-retry.js';
 import { stripAppImageArgv0Leak, stripAppImageLauncherEnv } from '../inherited-env.js';
 import { assignInjectedEnv } from '../injected-env.js';
+import { z } from 'zod';
 import type { ManagedProcessRegistry } from './managed-process-registry.js';
 import { managedLaunchFingerprint, managedLaunchEnvironmentKeys, managedUserEnvironmentKeyList, recoverManagedOpenCode, type ManagedOpenCodeAdoptionOptions } from './managed-process-adoption.js';
 import { resolveManagedOpenCodePort, waitForManagedPortRelease } from './network-runtime.js';
-import { hasChildProcessExited, isManagedOpenCodeProcessAlive, stopOpenCodeByClosingStdin, waitForChildProcessClose } from './managed-process-stop.js';
+import { hasChildProcessExited, isManagedOpenCodeProcessAlive, waitForChildProcessClose } from './managed-process-stop.js';
 import { prepareManagedOpenCodeEnv } from './managed-opencode-env.js';
 import { overlayEnvironment } from '../environment/variables.js';
 import { recordStartupPerformance } from '../diagnostics/startup-performance.js';
 import { topUpV1Migration } from './v1-migration-topup.js';
 import { attachSupportedSharedService, restoreSharedServiceState, type SharedOpenCodeServiceConnector } from './shared-service.js';
 import { serverDiagnosticJournal } from '../diagnostics/server-journal.js';
-import { stopWindowsProcessesListeningOnPort } from './windows-port-processes.js';
 import type { OpenCodeHealthFailure, OpenCodeHealthResult, OpenCodeHealthProbeResult } from './health-contract.js';
 import type { ChildProcess } from 'node:child_process';
 import type { Application } from '../shared/http-contracts.js';
@@ -32,7 +32,7 @@ export interface ManagedOpenCodeProcess {
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
   stderrTail: string;
-  close: () => Promise<void>;
+  close: (options?: { deadline?: number }) => Promise<void>;
   verifyAlive?: () => Promise<boolean>;
 }
 
@@ -188,6 +188,9 @@ const WARMUP_DIRECTORY_LIMIT = 1;
 const WARMUP_REQUEST_TIMEOUT_MS = 30000;
 const MANAGED_STDERR_TAIL_MAX_BYTES = 32 * 1024;
 const HEALTH_FAILURE_DETAIL_MAX_LENGTH = 256;
+const MANAGED_SHUTDOWN_TIMEOUT_MS = 15000;
+const MANAGED_FORCE_TERMINATION_RESERVE_MS = 2000;
+const managedStartupInfo = z.object({ url: z.url({ protocol: /^https?$/ }) });
 
 const getBoundedTextTail = (value: string | null | undefined, maxBytes: number) => {
   const buffer = Buffer.from(String(value ?? ''));
@@ -284,22 +287,27 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   let managedProcessEnv: ProcessEnvironment | null = null;
   let connectedViaSharedService = false;
 
-  const killProcessOnPort = async (port: number | null) => {
-    if (!port || managedProcessRegistry?.supportsRecovery) return;
-    if (process.platform === 'win32') {
-      await stopWindowsProcessesListeningOnPort(port);
-      return;
-    }
+  const killProcessOnPort = (port: number | null, timeoutMs = 5000) => {
+    if (!port || process.platform === 'win32' || managedProcessRegistry?.supportsRecovery) return;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const remaining = () => Math.max(0, deadline - Date.now());
+    if (remaining() === 0) return;
     try {
-      const result = spawnSync('lsof', ['-ti', `:${port}`], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+      const result = spawnSync('lsof', ['-ti', `:${port}`], {
+        encoding: 'utf8',
+        timeout: remaining(),
+        windowsHide: true,
+      });
       const output = result.stdout || '';
       const myPid = process.pid;
       for (const pidStr of output.split(/\s+/)) {
         const pid = parseInt(pidStr.trim(), 10);
         if (pid && pid !== myPid) {
+          const killTimeout = remaining();
+          if (killTimeout === 0) return;
           try {
             console.warn('[lifecycle] force-stopping process on OpenCode port', { port, pid, ownerPid: myPid });
-            spawnSync('kill', ['-9', String(pid)], { stdio: 'ignore', timeout: 2000 });
+            spawnSync('kill', ['-9', String(pid)], { stdio: 'ignore', timeout: killTimeout });
           } catch {
             void 0;
           }
@@ -342,15 +350,16 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
   const waitForPortRelease = (port: number | null, timeoutMs: number, hostname = env.ENV_CONFIGURED_OPENCODE_HOSTNAME) => waitForManagedPortRelease(port, timeoutMs, hostname);
 
-  const terminateChildProcess = async (child: ChildProcess | null) => {
+  const terminateChildProcess = async (child: ChildProcess | null, timeoutMs: number) => {
     if (!child) {
-      return;
+      return true;
     }
 
     const pid = child.pid;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const remaining = () => Math.max(0, deadline - Date.now());
     if (!pid || (process.platform === 'win32' && hasChildProcessExited(child))) {
-      await waitForChildProcessClose(child, 250);
-      return;
+      return await waitForChildProcessClose(child, Math.min(250, remaining()));
     }
 
     const signalProcessTree = (signal: NodeJS.Signals) => {
@@ -369,35 +378,66 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       }
     };
 
+    const forceProcessTree = () => {
+      if (process.platform !== 'win32') {
+        signalProcessTree('SIGKILL');
+        return;
+      }
+
+      try {
+        spawnSync('taskkill', ['/pid', String(pid), '/f', '/t'], {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: Math.max(1, remaining()),
+        });
+      } catch {
+      }
+      try { if (!hasChildProcessExited(child)) child.kill('SIGKILL'); } catch {}
+    };
+
+    if (remaining() === 0) {
+      forceProcessTree();
+      return await waitForChildProcessClose(child, 0);
+    }
+
     if (process.platform === 'win32') {
-      await stopOpenCodeByClosingStdin(child, {
-        forceKillTree: (treePid: number | undefined) => {
-          try {
-            spawnSync('taskkill', ['/pid', String(treePid), '/f', '/t'], {
-              stdio: 'ignore',
-              timeout: 5000,
-              windowsHide: true,
-            });
-          } catch {
-            void 0;
-          }
-        },
-      });
-      return;
+      forceProcessTree();
+      return await waitForChildProcessClose(child, remaining());
     }
 
     signalProcessTree('SIGTERM');
-    await waitForChildProcessClose(child, 2500);
+    await waitForChildProcessClose(child, Math.min(2500, remaining()));
     signalProcessTree('SIGKILL');
 
-    await waitForChildProcessClose(child, 1000);
+    return await waitForChildProcessClose(child, remaining());
   };
 
-  const closeManagedOpenCodeChild = async (child: ChildProcess) => {
+  const closeManagedOpenCodeChild = async (child: ChildProcess, options: { deadline?: number } = {}) => {
     const pid = child?.pid;
     setActiveOpenCodeProxy(null);
+    const deadline = typeof options.deadline === 'number' && Number.isFinite(options.deadline)
+      ? options.deadline
+      : Date.now() + MANAGED_SHUTDOWN_TIMEOUT_MS;
+    const remaining = () => Math.max(0, deadline - Date.now());
     try {
-      await terminateChildProcess(child);
+      if (!hasChildProcessExited(child)) {
+        state.isOpenCodeReady = false;
+        state.openCodeNotReadySince = Date.now();
+        syncToHmrState();
+        if (process.platform === 'win32' && child.stdin?.writable) {
+          child.stdin.once?.('error', () => {});
+          try {
+            child.stdin.end();
+            const exited = await waitForChildProcessClose(child, Math.max(0, remaining() - MANAGED_FORCE_TERMINATION_RESERVE_MS));
+            if (exited) return;
+          } catch (error) {
+            console.warn('OpenCode control pipe shutdown failed:', optionalErrorFields(error)?.message ?? error);
+          }
+        }
+      }
+      if (!(await terminateChildProcess(child, remaining()))) {
+        throw Object.assign(new Error(`OpenCode process ${pid || '(unknown)'} did not exit before the shutdown deadline`), { code: 'OPENCHAMBER_OPENCODE_EXIT_UNCONFIRMED' });
+      }
     } finally {
       if (Number.isInteger(pid) && hasChildProcessExited(child)) {
         await managedProcessRegistry?.unregisterManagedProcess(pid).catch(() => {
@@ -522,14 +562,15 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       get exitCode() { return observedExitCode ?? child.exitCode; },
       get signalCode() { return observedSignalCode ?? child.signalCode; },
       get stderrTail() { return getManagedProcessSnapshot().stderrTail; },
-      close() {
-        if (!closePromise) closePromise = Promise.resolve(registration).then(() => closeManagedOpenCodeChild(child));
+      close(options) {
+        if (!closePromise) closePromise = Promise.resolve(registration).then(() => closeManagedOpenCodeChild(child, options));
         return closePromise;
       },
     };
 
     const readiness = new Promise<string | undefined>((resolve, reject) => {
       let stdout = '';
+      let stdoutCursor = 0;
       let stderr = '';
       let done = false;
       const finish = <Value,>(handler: (value: Value) => void, value: Value) => {
@@ -545,13 +586,27 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
       const onStdout = (chunk: Buffer) => {
         stdout += chunk.toString();
-        const lines = stdout.split('\n');
-        for (const line of lines) {
-          const match = line.match(/server listening on\s+(https?:\/\/\S+)/)
-            ?? line.match(/^\s*\{"url":"(https?:\/\/[^"\s]+)"\}\s*$/);
-          if (!match) continue;
+        let newline;
+        while ((newline = stdout.indexOf('\n', stdoutCursor)) !== -1) {
+          const line = stdout.slice(stdoutCursor, newline).trim();
+          stdoutCursor = newline + 1;
+          if (!stdinLease) {
+            const match = line.match(/server listening on\s+(https?:\/\/\S+)/);
+            if (match) {
+              attachRuntimeStderrCapture();
+              finish(resolve, match[1]);
+              return;
+            }
+          }
+          let announcement;
+          try {
+            announcement = managedStartupInfo.safeParse(JSON.parse(line));
+          } catch {
+            continue;
+          }
+          if (!announcement.success) continue;
           attachRuntimeStderrCapture();
-          finish(resolve, match[1]);
+          finish(resolve, announcement.data.url);
           return;
         }
       };
@@ -894,7 +949,8 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         return await startOpenCodeOnce(attempt);
       } catch (error) {
         lastError.cause = error;
-        if (state.isShuttingDown || isBinaryRejected(error)) {
+        if (state.isShuttingDown || isBinaryRejected(error)
+          || optionalErrorFields(error)?.code === 'OPENCHAMBER_OPENCODE_EXIT_UNCONFIRMED') {
           break;
         }
         if (attempt >= START_OPEN_CODE_MAX_ATTEMPTS) {
@@ -1348,6 +1404,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       !lastBootstrapError.cause
       || skipStartWithoutTarget
       || isBinaryRejected(lastBootstrapError.cause)
+      || optionalErrorFields(lastBootstrapError.cause)?.code === 'OPENCHAMBER_OPENCODE_EXIT_UNCONFIRMED'
       || state.openCodeProcess
       || state.isExternalOpenCode
       || state.isShuttingDown

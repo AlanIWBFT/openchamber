@@ -2,6 +2,8 @@
 
 ## Ownership
 
+On Windows, quitting the desktop stops its service unless the user explicitly enables background operation. The detached service uses the same setting after losing its last desktop connection.
+
 The desktop app's OpenChamber server as its own long-lived process. Packaged
 builds start it instead of running the server in the Electron main process,
 except the AppImage, whose mount point goes away when the app quits.

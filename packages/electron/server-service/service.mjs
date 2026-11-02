@@ -10,7 +10,7 @@ import { mutateDesktopSettings } from '../settings-writer.mjs';
 import { ServiceAlreadyRunning, startControlServer } from './control-server.mjs';
 import { PROTOCOL_VERSION } from './protocol.mjs';
 import { launchKeyFor, readServiceLaunch } from './launch.mjs';
-import { backgroundServerBlockedReason } from './background.mjs';
+import { backgroundServerBlockedReason, keepServerRunning } from './background.mjs';
 import { createNativeNotifier } from './notifier.mjs';
 import { closeInheritedDescriptors } from './inherited-descriptors.mjs';
 import { parseJsonFileText } from '@openchamber/web/server/lib/shared/json-values.js';
@@ -150,7 +150,7 @@ const keepsRunningWithoutWindow = async () => {
   if (launch.keepRunning) return true;
   const { readEnterprisePolicy } = await import('@openchamber/web/server/lib/enterprise-mode.js');
   return backgroundServerBlockedReason({ serviceEnabled: true, policy: readEnterprisePolicy }) === null
-    && readSettings().desktopKeepServerRunning !== false;
+    && keepServerRunning(readSettings());
 };
 
 const stopWithoutMainLater = () => {
