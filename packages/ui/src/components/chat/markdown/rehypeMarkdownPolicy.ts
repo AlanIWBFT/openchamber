@@ -3,6 +3,13 @@ import { z } from 'zod';
 import { isAppLinkUrl } from '@/lib/url';
 import { isSessionDeepLink } from '@/lib/sessionLinks';
 import { parseExtensionInstallLink } from '@/lib/guests/install-link';
+import { isBareFilePosition } from '../fileReferenceParser';
+
+declare module 'hast' {
+  interface ElementData {
+    bareFileReference?: string;
+  }
+}
 
 const allowedAttributes = new Set(['align', 'alt', 'checked', 'colSpan', 'controls', 'disabled', 'height', 'href', 'media', 'open', 'playsInline', 'preload', 'rel', 'rowSpan', 'src', 'srcSet', 'start', 'target', 'title', 'type', 'width']);
 const urlAttribute = z.string();
@@ -22,7 +29,7 @@ function relativeOrHttp(value: string): boolean {
 
 function safeLink(value: string, vscode: boolean): boolean {
   if (value !== value.trim() || /\s/.test(value)) return false;
-  return relativeOrHttp(value) || localFile(value) || isAppLinkUrl(value)
+  return relativeOrHttp(value) || isBareFilePosition(value) || localFile(value) || isAppLinkUrl(value)
     || /^(?:mailto|tel|sms|callto|cid|xmpp|irc|ircs|news|nntp|feed|webcal):/i.test(value)
     || (!vscode && (isSessionDeepLink(value) || parseExtensionInstallLink(value) !== null));
 }
@@ -103,7 +110,10 @@ export function rehypeRestoreMarkdownLinks() {
         if (node.type !== 'element') continue;
         if (node.tagName === 'a') {
           const href = urlAttribute.safeParse(node.properties.dataOcLinkSource);
-          if (href.success) node.properties.href = href.data;
+          if (href.success && isBareFilePosition(href.data)) {
+            node.properties.href = `./${href.data}`;
+            (node.data ??= {}).bareFileReference = href.data;
+          } else if (href.success) node.properties.href = href.data;
           else delete node.properties.href;
           delete node.properties.dataOcLinkSource;
         }

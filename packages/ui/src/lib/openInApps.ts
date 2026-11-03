@@ -38,6 +38,16 @@ export const DEFAULT_OPEN_IN_APP_ID = 'finder';
 export const OPEN_IN_ALWAYS_AVAILABLE_APP_IDS = new Set(['finder', 'terminal']);
 export const OPEN_IN_SSH_APP_IDS = new Set(['vscode', 'vscode-insiders', 'zed']);
 
+const FILE_LINE_EDITOR_IDS = new Set(['vscode', 'vscode-insiders', 'cursor']);
+
+export const getSelectedOpenInApp = (apps: OpenInApp[], selectedAppId: string) =>
+  apps.find((app) => app.id === selectedAppId) ?? apps.find((app) => app.id === DEFAULT_OPEN_IN_APP_ID) ?? apps[0] ?? OPEN_IN_APPS[0];
+
+export const getFileLineEditor = (state: { availableApps: OpenInApp[]; selectedAppId: string }) => {
+  const app = getSelectedOpenInApp(state.availableApps, state.selectedAppId);
+  return FILE_LINE_EDITOR_IDS.has(app.id) ? app : null;
+};
+
 export const openAndRememberApp = async <T,>(open: () => Promise<T>, remember: () => Promise<void>): Promise<T> => {
   const [opened] = await Promise.all([open(), remember()]);
   return opened;

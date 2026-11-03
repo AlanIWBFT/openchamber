@@ -23,6 +23,7 @@ Preview, file and other Markdown surfaces keep `MarkdownContent`.
   current runtime. Async completions cannot change a replaced block or open a
   file after an inline tap target was removed. The view delegates navigation
   and selection copy to the same helpers as `MarkdownContent`.
+- A local desktop file citation uses the shared external-open button beside the native link. A highlighted path has one button at its last token. Other runtimes keep their existing navigation, and a runtime switch refreshes the file targets.
 - Widget mount points carry `data-oc-island` and `display: contents`.
   Markdown edge spacing, table measurement and rich clipboard normalization
   account for those mount points. The code action wrapper and its Copy and

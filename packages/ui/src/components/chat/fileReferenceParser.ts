@@ -22,7 +22,17 @@ const KNOWN_BASENAME_PATTERN = Array.from(KNOWN_FILE_BASENAMES)
 
 export const normalizeReferencePath = (value: string): string => normalizeFilePath(value);
 
-export const localPathFromFileUrl = (value: string): string | null => {
+export const isBareFilePosition = (value: string): boolean => {
+    const match = /^([A-Za-z][A-Za-z\d+.-]*):(\d+)(?:([:-])(\d+))?$/.exec(value);
+    if (!match) return false;
+    const [, name, line, separator, end] = match;
+    return (/\.[A-Za-z\d_-]{1,16}$/.test(name) || KNOWN_FILE_BASENAMES.has(name.toLowerCase()))
+        && Number.isSafeInteger(Number(line)) && Number(line) > 0
+        && (!end || (Number.isSafeInteger(Number(end)) && Number(end) > 0))
+        && (separator !== '-' || Number(end) >= Number(line));
+};
+
+export const localFileUrl = (value: string): URL | null => {
     let parsed: URL;
     try {
         parsed = new URL(value.trim());
@@ -34,18 +44,20 @@ export const localPathFromFileUrl = (value: string): string | null => {
         return null;
     }
 
+    return parsed.pathname.startsWith('/') ? parsed : null;
+};
+
+export const localPathFromFileUrl = (value: string): string | null => {
+    const url = localFileUrl(value);
+    if (!url) return null;
     try {
-        const decodedPath = decodeURIComponent(parsed.pathname);
-        if (/^\/[A-Za-z]:\//.test(decodedPath)) {
-            return decodedPath.slice(1);
-        }
-        return decodedPath.startsWith('/') ? decodedPath : null;
+        return decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:\/)/, '');
     } catch {
         return null;
     }
 };
 
-const trimPathCandidate = (value: string): string => {
+export const trimPathCandidate = (value: string): string => {
     let next = (value || '').trim();
     if (!next) {
         return '';
@@ -57,14 +69,26 @@ const trimPathCandidate = (value: string): string => {
 
     next = next.replace(/[.,;!?]+$/g, '');
 
-    if (next.endsWith(')') && !next.includes('(')) {
-        next = next.slice(0, -1);
-    }
-    if (next.endsWith(']') && !next.includes('[')) {
-        next = next.slice(0, -1);
-    }
+    if (!next.endsWith(')') && !next.endsWith(']')) return next;
 
-    return next;
+    let parentheses = 0;
+    let brackets = 0;
+    for (const character of next) {
+        switch (character) {
+            case '(': parentheses += 1; break;
+            case ')': parentheses -= 1; break;
+            case '[': brackets += 1; break;
+            case ']': brackets -= 1; break;
+        }
+    }
+    let end = next.length;
+    while (end > 0) {
+        if (next[end - 1] === ')' && parentheses < 0) parentheses += 1;
+        else if (next[end - 1] === ']' && brackets < 0) brackets += 1;
+        else break;
+        end -= 1;
+    }
+    return next.slice(0, end);
 };
 
 const stripTrailingReference = (value: string): string => {
@@ -109,7 +133,8 @@ export const parseFileReference = (value: string): ParsedFileReference | null =>
         return null;
     }
 
-    const rangeMatch = withoutSemicolonSuffix.match(/^(.*?):(\d+)-(\d+)$/);
+    const rangeMatch = withoutSemicolonSuffix.match(/^(.*?):(\d+)-(\d+)$/)
+        ?? withoutSemicolonSuffix.match(/^(.*)#L(\d+)-L?(\d+)$/i);
     if (rangeMatch) {
         const path = stripTrailingReference(rangeMatch[1] ?? '');
         const line = Number.parseInt(rangeMatch[2] ?? '', 10);
@@ -161,4 +186,4 @@ export const parseFileReference = (value: string): ParsedFileReference | null =>
     return { path: pathOnly };
 };
 
-export const BLOCK_PATH_TOKEN_RE = /(?:[A-Za-z]:[\\/])?[\w.\-/@+]*[\w\-/@+]\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+)?(?::\d+)?)?/g;
+export const BLOCK_PATH_TOKEN_RE = /file:\/\/[^\s<>"'`]+|(?:[A-Za-z]:[\\/])?[\w.\-/@+]*[\w\-/@+]\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+|:\d+)?|#L\d+(?:C\d+|-L?\d+)?)?/gi;

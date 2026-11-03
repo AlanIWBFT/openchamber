@@ -205,19 +205,211 @@ test('a file:// folder link opens in the file manager in the desktop app only, a
   const files = { ...web.files, revealPath: async (path: string) => { revealed.push(path); return { success: true }; } };
   const content = React.createElement(Renderer.MarkdownContent, { content: '[Open the test folder](file:///Users/me/some_path/)', directory: '/project', enableFileReferences: true, settled: true });
   // Electron reports the web platform and differs from a browser only by its shell.
-  const surfaces = [['browser', 'web', false], ['vscode', 'vscode', false], ['desktop', 'web', true]] as const;
+  const surfaces = [['browser', 'web', false], ['vscode', 'vscode', false], ['desktop', 'web', true], ['remote desktop', 'web', true]] as const;
   try {
     for (const [surface, platform, electron] of surfaces) {
-      Object.assign(window, { __OPENCHAMBER_ELECTRON__: electron ? { runtime: 'electron' } : undefined });
+      Object.assign(window, {
+        __OPENCHAMBER_ELECTRON__: electron ? { runtime: 'electron' } : undefined,
+        __OPENCHAMBER_LOCAL_ORIGIN__: 'http://localhost', __OPENCHAMBER_API_BASE_URL__: surface === 'remote desktop' ? 'https://remote.example' : 'http://localhost',
+      });
       const apis = { ...web, files, runtime: { ...web.runtime, platform } };
       await act(() => root.render(React.createElement(I18nProvider, null, React.createElement(RuntimeAPIContext.Provider, { value: apis }, content))));
       const event = new window.MouseEvent('click', { bubbles: true, cancelable: true });
       host.querySelector('a')?.dispatchEvent(event);
       expect([surface, event.defaultPrevented]).toEqual([surface, electron]);
     }
-    expect(revealed).toEqual(['/Users/me/some_path/']);
+    expect(revealed).toEqual(['/Users/me/some_path/', '/Users/me/some_path/']);
   } finally {
-    Object.assign(window, { __OPENCHAMBER_ELECTRON__: undefined });
+    Object.assign(window, { __OPENCHAMBER_ELECTRON__: undefined, __OPENCHAMBER_LOCAL_ORIGIN__: undefined, __OPENCHAMBER_API_BASE_URL__: undefined });
+  }
+});
+
+test('local desktop file references reveal their files and open a cited line in the selected editor', async () => {
+  const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
+  const { createWebAPIs } = await import('../../../../web/src/api/index');
+  const { serializeRenderedMarkdown } = await import('./markdown/selectionMarkdown');
+  const { useOpenInAppsStore } = await import('@/stores/useOpenInAppsStore');
+  const { selectedAppId, availableApps } = useOpenInAppsStore.getState();
+  const { OPEN_IN_APPS } = await import('@/lib/openInApps');
+  const web = createWebAPIs();
+  const revealed: string[] = [];
+  type OpenPathArgs = { path?: string; app?: string };
+  const invoked: Array<{ command: string; args: OpenPathArgs }> = [];
+  const open = spyOn(state, 'openContextFile');
+  const atLine = spyOn(state, 'openContextFileAtLine');
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 404 }));
+  const apis = { ...web, files: { ...web.files, revealPath: async (path: string) => { revealed.push(path); return { success: true }; } } };
+  const source = '[file](/outside/report.ts#L42C3) and `/outside/inline.ts:12` and [`/outside/label.ts`](/outside/nested.ts) and [source](file:///project/src/a%23b.ts#L7-L11) and [手册](acme.docs://open/manual)\n\n```ts\nat run (file:///outside/(auth)/code%23test.ts:20:4)\n```';
+  try {
+    Object.assign(window, {
+      __OPENCHAMBER_ELECTRON__: { runtime: 'electron' },
+      __OPENCHAMBER_PLATFORM__: 'win32',
+      __OPENCHAMBER_LOCAL_ORIGIN__: 'http://localhost',
+      __OPENCHAMBER_API_BASE_URL__: 'http://localhost',
+      __OPENCHAMBER_DESKTOP__: { invoke: async (command: string, args: OpenPathArgs) => { if (command === 'desktop_open_path' || command === 'desktop_open_file_in_app') invoked.push({ command, args }); } },
+    });
+    const draw = (enabled: boolean, settled: boolean) => act(async () => root.render(React.createElement(I18nProvider, null, React.createElement(RuntimeAPIContext.Provider, { value: apis },
+      React.createElement(Renderer.MarkdownContent, { content: source, directory: '/project', enableFileReferences: enabled, settled })))));
+    await draw(false, true);
+    expect(host.querySelector('[data-openchamber-file-open]')).toBeNull();
+    await draw(true, false);
+    expect(host.querySelector('[data-openchamber-file-open]')).toBeNull();
+    await draw(true, true);
+    for (let i = 0; i < 50 && !host.querySelector('pre [data-openchamber-file-open]'); i++) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    }
+    const buttons = host.querySelectorAll<HTMLButtonElement>('[data-openchamber-file-open]');
+    expect(host.querySelector<HTMLAnchorElement>('a[href^="acme.docs:"]')?.title).toBe('');
+    expect(buttons).toHaveLength(5);
+    expect(host.querySelector('a')?.title).toBe('/outside/report.ts:42:3');
+    expect(host.querySelector<HTMLAnchorElement>('a[href^="file:"]')?.title).toBe('src/a#b.ts:7-11');
+    expect(host.querySelector('a button')).toBeNull();
+    const targets = [host.querySelector('a'), host.querySelector('code[data-openchamber-file-ref="/outside/inline.ts:12"]'), host.querySelector('pre [data-openchamber-file-ref]')];
+    expect(targets.map((target) => target?.getAttribute('title'))).toEqual(['/outside/report.ts:42:3', '/outside/inline.ts:12', '/outside/(auth)/code#test.ts:20:4']);
+    for (const target of targets) {
+      await act(async () => target?.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })));
+    }
+    expect(revealed).toEqual(['/outside/report.ts', '/outside/inline.ts', '/outside/(auth)/code#test.ts']);
+    expect(invoked).toHaveLength(0);
+    await act(async () => buttons[0].click());
+    expect(invoked).toEqual([{ command: 'desktop_open_path', args: { path: '/outside/report.ts', app: undefined, line: 42, column: 3 } }]);
+    await act(async () => useOpenInAppsStore.setState({ selectedAppId: 'vscode', availableApps: OPEN_IN_APPS }));
+    expect(buttons[3].title).toContain('VS Code');
+    await act(async () => { buttons[0].click(); buttons[2].click(); buttons[3].click(); buttons[4].click(); });
+    expect(invoked.slice(1)).toEqual([
+      { command: 'desktop_open_file_in_app', args: { filePath: '/outside/report.ts', appId: 'vscode', appName: 'Visual Studio Code', line: 42, column: 3 } },
+      { command: 'desktop_open_path', args: { path: '/outside/nested.ts', app: undefined } },
+      { command: 'desktop_open_file_in_app', args: { filePath: '/project/src/a#b.ts', appId: 'vscode', appName: 'Visual Studio Code', line: 7, column: undefined } },
+      { command: 'desktop_open_file_in_app', args: { filePath: '/outside/(auth)/code#test.ts', appId: 'vscode', appName: 'Visual Studio Code', line: 20, column: 4 } },
+    ]);
+    expect(revealed).toHaveLength(3);
+    expect(open.mock.calls).toHaveLength(0);
+    expect(atLine.mock.calls).toHaveLength(0);
+    await act(async () => host.querySelector<HTMLElement>('a code')?.click());
+    expect(revealed.at(-1)).toBe('/outside/nested.ts');
+    await act(async () => useOpenInAppsStore.setState({ availableApps: OPEN_IN_APPS.filter((app) => app.id !== 'vscode') }));
+    await act(async () => buttons[3].click());
+    expect(invoked.at(-1)).toEqual({ command: 'desktop_open_path', args: { path: '/project/src/a#b.ts', app: undefined, line: 7, column: undefined } });
+    expect(serializeRenderedMarkdown(host.querySelector('[data-markdown-content]')!, 'markdown')).toContain('`/outside/inline.ts:12`');
+    expect(serializeRenderedMarkdown(host.querySelector('[data-markdown-content]')!, 'plain')).not.toContain('Open in default app');
+    const { renderMarkdownForExport } = await import('./markdown/renderMarkdownForExport');
+    let exported: HTMLElement | undefined;
+    await act(async () => { exported = await renderMarkdownForExport(source, { purpose: 'copy' }); });
+    expect(exported?.querySelector('[data-openchamber-file-open]')).toBeNull();
+    await act(async () => {
+      Object.assign(window, { __OPENCHAMBER_API_BASE_URL__: 'https://remote.example' });
+      window.dispatchEvent(new window.CustomEvent('openchamber:runtime-endpoint-changed', { detail: {
+        apiBaseUrl: 'https://remote.example', previousApiBaseUrl: 'http://localhost', runtimeKey: 'url:https://remote.example', previousRuntimeKey: 'local',
+      } }));
+    });
+    expect(host.querySelector('[data-openchamber-file-open]')).toBeNull();
+    await act(async () => host.querySelector<HTMLElement>('a')?.click());
+    expect(atLine.mock.calls).toEqual([['/project', '/outside/report.ts', 42, 3]]);
+    expect(revealed).toHaveLength(4);
+  } finally {
+    Object.assign(window, { __OPENCHAMBER_ELECTRON__: undefined, __OPENCHAMBER_PLATFORM__: undefined, __OPENCHAMBER_DESKTOP__: undefined, __OPENCHAMBER_LOCAL_ORIGIN__: undefined, __OPENCHAMBER_API_BASE_URL__: undefined });
+    open.mockRestore();
+    atLine.mockRestore();
+    fetch.mockRestore();
+    await act(async () => useOpenInAppsStore.setState({ selectedAppId, availableApps }));
+  }
+});
+
+test('remote desktop, browser and VS Code preserve file navigation without native buttons', async () => {
+  const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
+  const { createWebAPIs } = await import('../../../../web/src/api/index');
+  const web = createWebAPIs();
+  const open = spyOn(state, 'openContextFileAtLine');
+  let nativeCalls = 0;
+  const native = async (command: string) => { if (command === 'desktop_open_path') nativeCalls += 1; };
+  const editorCalls: unknown[][] = [];
+  const editorOpen = async (path: string, line?: number, column?: number) => { editorCalls.push([path, line, column]); };
+  try {
+    for (const surface of ['remote', 'browser', 'vscode'] as const) {
+      Object.assign(window, {
+        __OPENCHAMBER_ELECTRON__: surface === 'remote' ? { runtime: 'electron' } : undefined,
+        __OPENCHAMBER_DESKTOP__: { invoke: native },
+        __OPENCHAMBER_LOCAL_ORIGIN__: 'http://localhost',
+        __OPENCHAMBER_API_BASE_URL__: surface === 'remote' ? 'https://remote.example' : 'http://localhost',
+      });
+      const apis = { ...web, runtime: { ...web.runtime, isVSCode: surface === 'vscode' }, editor: { openFile: editorOpen, openDiff: async () => undefined } };
+      await act(async () => root.render(React.createElement(I18nProvider, null, React.createElement(RuntimeAPIContext.Provider, { value: apis },
+        React.createElement(Renderer.MarkdownContent, { content: '[file](/outside/report.ts:42:3)', directory: '/project', enableFileReferences: true, settled: true })))));
+      expect(host.querySelector('[data-openchamber-file-open]')).toBeNull();
+      await act(async () => host.querySelector<HTMLElement>('a')?.click());
+    }
+    expect(open.mock.calls).toEqual([['/project', '/outside/report.ts', 42, 3], ['/project', '/outside/report.ts', 42, 3]]);
+    expect(editorCalls).toEqual([['/outside/report.ts', 42, 3]]);
+    expect(nativeCalls).toBe(0);
+  } finally {
+    Object.assign(window, { __OPENCHAMBER_ELECTRON__: undefined, __OPENCHAMBER_DESKTOP__: undefined, __OPENCHAMBER_LOCAL_ORIGIN__: undefined, __OPENCHAMBER_API_BASE_URL__: undefined });
+    open.mockRestore();
+  }
+});
+
+test('same-origin paired hosts and isolated space references stay in the active viewer', async () => {
+  const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
+  const { createWebAPIs } = await import('../../../../web/src/api/index');
+  const runtime = await import('@/lib/runtime-switch');
+  const web = createWebAPIs();
+  const native = mock(async () => undefined);
+  const revealPath = mock(async () => ({ success: true }));
+  const apis = { ...web, files: { ...web.files, revealPath } };
+  const open = spyOn(state, 'openContextFileAtLine');
+  const runtimeKey = spyOn(runtime, 'getRuntimeKey');
+  const space = '/spaces/a1b2c3d4e5f6/repo';
+  try {
+    Object.assign(window, {
+      __OPENCHAMBER_ELECTRON__: { runtime: 'electron' }, __OPENCHAMBER_DESKTOP__: { invoke: native },
+      __OPENCHAMBER_LOCAL_ORIGIN__: 'http://localhost', __OPENCHAMBER_API_BASE_URL__: 'http://localhost',
+    });
+    for (const [key, directory, path] of [
+      ['host:paired', '/project', '/outside/report.ts'],
+      ['local', space, '/outside/report.ts'],
+      ['local', '/project', `${space}/report.ts`],
+    ]) {
+      runtimeKey.mockReturnValue(key);
+      await act(async () => root.render(React.createElement(I18nProvider, null, React.createElement(RuntimeAPIContext.Provider, { value: apis },
+        React.createElement(Renderer.MarkdownContent, { content: `[source](${path}#L7C3)`, directory, enableFileReferences: true, settled: true })))));
+      expect(host.querySelectorAll('[data-openchamber-file-open]').length).toBe(0);
+      for (const ctrlKey of [false, true]) {
+        await act(async () => host.querySelector('a')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey })));
+        expect(open.mock.calls.at(-1)).toEqual([directory, path, 7, 3]);
+      }
+    }
+    expect(open).toHaveBeenCalledTimes(6);
+    expect(native).not.toHaveBeenCalled();
+    expect(revealPath).not.toHaveBeenCalled();
+  } finally {
+    runtimeKey.mockRestore(); open.mockRestore();
+    Object.assign(window, { __OPENCHAMBER_ELECTRON__: undefined, __OPENCHAMBER_DESKTOP__: undefined, __OPENCHAMBER_LOCAL_ORIGIN__: undefined, __OPENCHAMBER_API_BASE_URL__: undefined });
+  }
+});
+
+test('failed local desktop actions show errors without opening the internal viewer', async () => {
+  const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
+  const { createWebAPIs } = await import('../../../../web/src/api/index');
+  const { toast } = await import('@/components/ui');
+  const error = spyOn(toast, 'error').mockImplementation(() => 'test');
+  const open = spyOn(state, 'openContextFile');
+  const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+  const web = createWebAPIs();
+  const apis = { ...web, files: { ...web.files, revealPath: async () => { throw new Error('missing'); } } };
+  try {
+    Object.assign(window, {
+      __OPENCHAMBER_ELECTRON__: { runtime: 'electron' },
+      __OPENCHAMBER_DESKTOP__: { invoke: async () => { throw new Error('no default app'); } },
+      __OPENCHAMBER_LOCAL_ORIGIN__: 'http://localhost', __OPENCHAMBER_API_BASE_URL__: 'http://localhost',
+    });
+    await act(async () => root.render(React.createElement(I18nProvider, null, React.createElement(RuntimeAPIContext.Provider, { value: apis },
+      React.createElement(Renderer.MarkdownContent, { content: '[file](/outside/report.ts)', directory: '/project', enableFileReferences: true, settled: true })))));
+    await act(async () => host.querySelector<HTMLElement>('a')?.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-openchamber-file-open]')?.click());
+    expect(error.mock.calls).toHaveLength(2);
+    expect(open.mock.calls).toHaveLength(0);
+  } finally {
+    Object.assign(window, { __OPENCHAMBER_ELECTRON__: undefined, __OPENCHAMBER_DESKTOP__: undefined, __OPENCHAMBER_LOCAL_ORIGIN__: undefined, __OPENCHAMBER_API_BASE_URL__: undefined });
+    error.mockRestore(); open.mockRestore(); warn.mockRestore();
   }
 });
 

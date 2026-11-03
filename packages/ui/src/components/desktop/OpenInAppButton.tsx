@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import { useWaitingBlink } from '@/hooks/useDurationTicker';
 import { isDesktopLocalOriginActive, isDesktopShell, openDesktopPath, openDesktopProjectInApp } from '@/lib/desktop';
 import { isDesktopSshRuntimeActive, openDesktopProjectInAppOverSsh, type SshEditorOpenResult } from '@/lib/desktopSsh';
-import { DEFAULT_OPEN_IN_APP_ID, OPEN_IN_APPS, OPEN_IN_SSH_APP_IDS, openAndRememberApp } from '@/lib/openInApps';
+import { getSelectedOpenInApp, OPEN_IN_SSH_APP_IDS, openAndRememberApp } from '@/lib/openInApps';
 import { useOpenInAppsStore, type OpenInAppOption } from '@/stores/useOpenInAppsStore';
 import { useI18n } from '@/lib/i18n';
 
@@ -39,12 +39,7 @@ const OpenInAppButtonComponent = ({ directory, buttonClassName }: OpenInAppButto
     [availableApps, isDesktopSsh],
   );
 
-  const selectedApp = React.useMemo(() => {
-    return apps.find((app) => app.id === selectedAppId)
-      ?? apps.find((app) => app.id === DEFAULT_OPEN_IN_APP_ID)
-      ?? apps[0]
-      ?? OPEN_IN_APPS[0];
-  }, [apps, selectedAppId]);
+  const selectedApp = React.useMemo(() => getSelectedOpenInApp(apps, selectedAppId), [apps, selectedAppId]);
 
   if ((!isDesktopLocal && !isDesktopSsh) || !directory || apps.length === 0) {
     return null;

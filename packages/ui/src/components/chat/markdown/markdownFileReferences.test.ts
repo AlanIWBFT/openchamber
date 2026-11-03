@@ -52,6 +52,32 @@ describe('resolveMarkdownFile', () => {
     expect(resolveMarkdownFile('/C:/repo/%E4%B8%AD%E6%96%87.md', 'C:/repo', 'click', 'href')?.resolvedPath).toBe('C:/repo/中文.md');
   });
 
+  test('bare filename positions accept positive decimal numbers with leading zeros', () => {
+    expect(resolveMarkdownFile('editor.ts:0012:03', '/repo', 'click', 'href')).toMatchObject({ resolvedPath: '/repo/editor.ts', line: 12, column: 3 });
+    expect(resolveMarkdownFile('editor.ts:0012-014', '/repo', 'click', 'href')).toMatchObject({ resolvedPath: '/repo/editor.ts', line: 12, endLine: 14 });
+  });
+
+  test('code blocks confirm complete local file URLs and keep rejected URLs indivisible', async () => {
+    const raw = 'file:///repo/src/a%23b%25.ts#L7-L11';
+    const code = `"${raw}"\nfile://other/repo/src/remote.ts#L2\nfile:///repo/src/bad%ZZ.ts\n`;
+    const asked: string[] = [];
+    const paths = await confirmCodePaths(code, '/repo', 80, async (candidate) => {
+      asked.push(candidate);
+      return resolveMarkdownFile(candidate, '/repo')?.resolvedPath ?? null;
+    });
+    expect(asked).toEqual([raw]);
+    expect(paths).toEqual([{ raw, start: 1, end: raw.length + 1, path: '/repo/src/a#b%.ts', title: 'src/a#b%.ts:7-11' }]);
+  });
+
+  test('resolves dot segments against the POSIX, drive or share root', () => {
+    for (const [directory, raw, path] of [
+      ['/repo', '/repo/../outside/note.ts:12', '/outside/note.ts'],
+      ['C:/repo', 'C:/repo/../../outside/note.ts:12', 'C:/outside/note.ts'],
+      ['//server/share/repo', '../../outside/note.ts:12', '//server/share/outside/note.ts'],
+      ['//server/share/repo', '//server/share/../outside/note.ts:12', '//server/share/outside/note.ts'],
+    ]) expect(resolveMarkdownFile(raw, directory)?.resolvedPath).toBe(path);
+  });
+
   test('keeps escaped filename characters separate from reference suffixes', () => {
     for (const [href, path] of [
       ['docs/a%23b.md', '/repo/docs/a#b.md'],

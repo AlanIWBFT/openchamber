@@ -180,6 +180,7 @@ test('Windows shell rejects malformed paths before dispatch', windowsOnly, () =>
   const shell = loadWindowsShell({ isPackaged: false, appPath });
   for (const value of [undefined, null, 123, {}, '', `${appPath}\0ignored`]) {
     assert.throws(() => shell.openDirectory(value), TypeError);
+    assert.throws(() => shell.associatedCommand(value), TypeError);
   }
 });
 
@@ -188,6 +189,7 @@ test('Windows shell rejects missing directories and never executes a file', wind
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const shell = loadWindowsShell({ isPackaged: false, appPath });
   await assert.rejects(shell.openDirectory(path.join(directory, 'missing')), /Failed to access directory/);
+  assert.equal(await shell.associatedCommand(path.join(directory, 'missing.txt')), null);
 
   const marker = path.join(directory, 'executed.txt');
   const script = path.join(directory, 'must-not-run.cmd');

@@ -6,6 +6,7 @@ import { getRuntimeApiBaseUrl, getRuntimeKey, isSshForwardedRuntime } from '@/li
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isVSCodeBootstrapPresent } from '@/lib/vscodeBootstrap';
 import { isUpdateChannel, type UpdateChannel } from '@/lib/updateChannel';
+import { isAbsoluteFilePath } from '@/lib/path-utils';
 
 export type UpdateInfo = {
   available: boolean;
@@ -123,6 +124,9 @@ export const hasDesktopInvoke = (): boolean => {
 };
 
 export const canUseElectronDesktopIPC = (): boolean => isElectronShell() && hasDesktopInvoke();
+
+export const canUseLocalDesktopFiles = (): boolean =>
+  canUseElectronDesktopIPC() && getRuntimeKey() === 'local' && !isSshForwardedRuntime();
 
 export const createDesktopClipboardAPI = (): RuntimeAPIs['clipboard'] => {
   const bridge = getDesktopBridge()?.clipboard;
@@ -869,20 +873,21 @@ export const getDesktopLanAddress = async (): Promise<string | null> => {
   }
 };
 
-export const openDesktopPath = async (path: string, app?: string | null): Promise<boolean> => {
+export const openDesktopPath = async (path: string, app?: string | null, position?: { line: number; column?: number }): Promise<boolean> => {
   if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
     return false;
   }
 
-  const trimmed = path?.trim();
-  if (!trimmed) {
+  const target = isAbsoluteFilePath(path, { preserveWhitespace: true }) ? path : path?.trim();
+  if (!target) {
     return false;
   }
 
   try {
     await invokeDesktop('desktop_open_path', {
-      path: trimmed,
+      path: target,
       app: typeof app === 'string' && app.trim().length > 0 ? app.trim() : undefined,
+      ...(getElectronPlatform() === 'win32' ? position : undefined),
     });
     return true;
   } catch (error) {
@@ -970,24 +975,26 @@ export const openDesktopFileInApp = async (
   filePath: string,
   appId: string,
   appName: string,
+  position?: { line: number; column?: number },
 ): Promise<boolean> => {
   if (!hasDesktopInvoke() || !isDesktopLocalOriginActive()) {
     return false;
   }
 
-  const trimmedFilePath = filePath?.trim();
+  const target = isAbsoluteFilePath(filePath, { preserveWhitespace: true }) ? filePath : filePath?.trim();
   const trimmedAppId = appId?.trim();
   const trimmedAppName = appName?.trim();
 
-  if (!trimmedFilePath || !trimmedAppId || !trimmedAppName) {
+  if (!target || !trimmedAppId || !trimmedAppName) {
     return false;
   }
 
   try {
     await invokeDesktop('desktop_open_file_in_app', {
-      filePath: trimmedFilePath,
+      filePath: target,
       appId: trimmedAppId,
       appName: trimmedAppName,
+      ...position,
     });
     return true;
   } catch (error) {

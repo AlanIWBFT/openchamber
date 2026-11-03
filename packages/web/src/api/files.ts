@@ -19,6 +19,9 @@ import { parseFileTextEncoding } from '@openchamber/ui/lib/api/files-api';
 import { runtimeFetch } from '@openchamber/ui/lib/runtime-fetch';
 import { spaceIdOfDirectory, spaceRootDirectory } from '@openchamber/ui/lib/spaces/space-route';
 import { shareFileFromNativeApp } from '@openchamber/ui/lib/nativeFileShare';
+import { canUseLocalDesktopFiles, invokeDesktop } from '@openchamber/ui/lib/desktop';
+import { resolveLexicalFilePath } from '@openchamber/ui/lib/path-utils';
+import { isWindows } from '@openchamber/ui/lib/utils';
 
 const normalizePath = (path: string): string => path.replace(/\\/g, '/');
 
@@ -436,10 +439,17 @@ export const createWebFilesAPI = ({ getDirectory, searchFiles = defaultSearchFil
     };
   },
 
-  async revealPath(targetPath: string): Promise<{ success: boolean }> {
+  async revealPath(targetPath, options): Promise<{ success: boolean }> {
+    const target = resolveLexicalFilePath('', targetPath, { preserveWhitespace: true });
+    const headers = directoryHeaders(() => options?.directory || getDirectory?.(), undefined, target);
+    // Share Explorer's native selection path; an isolated space still belongs to its server.
+    if (isWindows() && canUseLocalDesktopFiles() && spaceIdOfDirectory(headers?.['x-opencode-directory']) === null) {
+      await invokeDesktop('desktop_reveal_path', { path: targetPath });
+      return { success: true };
+    }
     const response = await runtimeFetch('/api/fs/reveal', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...directoryHeaders(getDirectory, undefined, targetPath) },
+      headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify({ path: normalizePath(targetPath) }),
     });
 

@@ -86,10 +86,11 @@ export function activateMarkdownHref(
     t: ReturnType<typeof useI18n>['t'];
   },
   documentLink = false,
+  fileSource = href,
 ): void {
   const { directory } = presentation;
   const { app, attachment, desktopMailto, extensionInstall, external, file, folder, probeHref, session, skill, agent } =
-    classifyMarkdownHref(href, presentation, revealPath);
+    classifyMarkdownHref(href, presentation, revealPath, fileSource);
   const textFile = Boolean(path && !probeHref);
   if (textFile && path) {
     activateMarkdownFile(event, (openExternally) => { void openFile(text, path, openExternally); });
@@ -121,7 +122,7 @@ export function activateMarkdownHref(
   }
   if (skill) return;
   if (file) {
-    activateMarkdownFile(event, (openExternally) => { void openFile(href, path ?? undefined, openExternally, 'href'); });
+    activateMarkdownFile(event, (openExternally) => { void openFile(fileSource, path ?? undefined, openExternally, 'href'); });
     return;
   }
   if (folder && revealPath) {
@@ -163,14 +164,14 @@ export function activateMarkdownHref(
   }
 }
 
-export function classifyMarkdownHref(href: string, presentation: Pick<MarkdownPresentation, 'directory' | 'fileNavigation'>, revealPath: ReturnType<typeof useRevealMarkdownPath>) {
+export function classifyMarkdownHref(href: string, presentation: Pick<MarkdownPresentation, 'directory' | 'fileNavigation'>, revealPath: ReturnType<typeof useRevealMarkdownPath>, fileSource = href) {
   const skill = parseSkillHref(href);
   const agent = parseAgentHref(href);
   const attachment = parseAttachmentHref(href);
   const session = isVSCodeRuntime() ? null : parseSessionLink(href, appOwnOrigins());
   const extensionInstall = isVSCodeRuntime() ? null : parseExtensionInstallLink(href);
   const app = isAppLinkUrl(href);
-  const file = presentation.fileNavigation && resolveMarkdownFile(href, presentation.directory, 'click', 'href');
+  const file = presentation.fileNavigation && resolveMarkdownFile(fileSource, presentation.directory, 'click', 'href');
   const folder = presentation.fileNavigation && !file && revealPath ? localPathFromFileUrl(href) : null;
   const probeHref = Boolean(file || folder || app || session || skill || agent || attachment);
   const external = isExternalHttpUrl(href);
