@@ -547,7 +547,7 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
     }
 
     return (
-        <div className="relative space-y-2">
+        <div className="relative space-y-1">
             {inputCode ? renderScrollableBlock(
                 <div dir="ltr">
                     <HighlightedCode
