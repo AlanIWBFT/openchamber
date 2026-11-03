@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shellapi.h>
 #include <winhttp.h>
 #include <dwrite_1.h>
@@ -95,6 +96,78 @@ Napi::Value OpenDirectory(const Napi::CallbackInfo& info) {
   const auto promise = worker->Promise();
   worker->Queue();
   worker.release(); // AsyncWorker destroys itself after settling the promise.
+  return promise;
+}
+
+std::wstring AssociationString(IQueryAssociations* associations, ASSOCSTR kind) {
+  DWORD count = 0;
+  associations->GetString(ASSOCF_NONE, kind, nullptr, nullptr, &count);
+  if (!count) return {};
+  std::vector<wchar_t> buffer(count);
+  return associations->GetString(ASSOCF_NOTRUNCATE, kind, nullptr, buffer.data(), &count) == S_OK ? buffer.data() : std::wstring{};
+}
+
+class AssociatedCommandWorker : public Napi::AsyncWorker {
+public:
+  AssociatedCommandWorker(Napi::Env env, const std::u16string& path)
+      : Napi::AsyncWorker(env, "OpenChamber:associatedCommand"), deferred(Napi::Promise::Deferred::New(env)), file(path.begin(), path.end()) {}
+
+  Napi::Promise Promise() { return deferred.Promise(); }
+
+  void Execute() override {
+    ShellComApartment apartment;
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    Microsoft::WRL::ComPtr<IQueryAssociations> associations;
+    if (FAILED(apartment.result) || FAILED(SHCreateItemFromParsingName(file.c_str(), nullptr, IID_PPV_ARGS(&item))) ||
+        FAILED(item->BindToHandler(nullptr, BHID_AssociationArray, IID_PPV_ARGS(&associations)))) return;
+
+    const auto command = AssociationString(associations.Get(), ASSOCSTR_COMMAND);
+    if (command.empty()) return;
+    int count = 0;
+    std::unique_ptr<wchar_t*, decltype(&LocalFree)> argv(CommandLineToArgvW(command.c_str(), &count), LocalFree);
+    if (!argv || count < 2) return;
+    arguments.assign(argv.get(), argv.get() + count);
+    auto& program = arguments.front();
+    if (program.find_first_of(L"\\/:") == std::wstring::npos) {
+      const auto executable = AssociationString(associations.Get(), ASSOCSTR_EXECUTABLE);
+      const auto lastSlash = executable.find_last_of(L"\\/");
+      if (lastSlash == std::wstring::npos || _wcsicmp(program.c_str(), executable.c_str() + lastSlash + 1) != 0) arguments.clear();
+      else program = executable;
+    }
+  }
+
+  void OnOK() override {
+    if (arguments.empty()) { deferred.Resolve(Env().Null()); return; }
+    auto result = Napi::Array::New(Env(), arguments.size());
+    for (size_t index = 0; index < arguments.size(); ++index) {
+      const auto& arg = arguments[index];
+      result.Set(static_cast<uint32_t>(index), Napi::String::New(Env(), std::u16string(arg.begin(), arg.end())));
+    }
+    deferred.Resolve(result);
+  }
+  void OnError(const Napi::Error& error) override { deferred.Reject(error.Value()); }
+
+private:
+  Napi::Promise::Deferred deferred;
+  std::wstring file;
+  std::vector<std::wstring> arguments;
+};
+
+Napi::Value AssociatedCommand(const Napi::CallbackInfo& info) {
+  const auto env = info.Env();
+  if (info.Length() != 1 || !info[0].IsString()) {
+    Napi::TypeError::New(env, "associatedCommand requires one file path").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  const auto path = info[0].As<Napi::String>().Utf16Value();
+  if (path.empty() || path.find(u'\0') != std::u16string::npos) {
+    Napi::TypeError::New(env, "Invalid file path").ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
+  auto worker = std::make_unique<AssociatedCommandWorker>(env, path);
+  const auto promise = worker->Promise();
+  worker->Queue();
+  worker.release();
   return promise;
 }
 
@@ -225,6 +298,7 @@ Napi::Value ListMonospaceFonts(const Napi::CallbackInfo& info) {
 }
 
 Napi::Object InitializeWindowsShell(Napi::Env env, Napi::Object exports) {
+  exports.Set("associatedCommand", Napi::Function::New(env, AssociatedCommand));
   exports.Set("listMonospaceFonts", Napi::Function::New(env, ListMonospaceFonts));
   exports.Set("openDirectory", Napi::Function::New(env, OpenDirectory));
   exports.Set("readEnvironmentPaths", Napi::Function::New(env, ReadEnvironmentPaths));

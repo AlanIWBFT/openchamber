@@ -51,7 +51,7 @@ export function useMarkdownCodeHighlight(source: string, language: string, incom
     const result = plugin.highlight(input, publish);
     if (result) publish(result);
   }, [plugin, input, lineage]);
-  return display.result.tokens;
+  return display.result;
 }
 
 export function useExportMarkdownCode(

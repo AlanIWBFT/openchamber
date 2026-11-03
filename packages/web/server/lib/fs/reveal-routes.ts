@@ -27,12 +27,17 @@ export function registerRevealRoutes(app: Application, { fsPromises, path, platf
       reject(new Error('Failed to launch file browser', { cause: error }));
     };
     const onSpawn = () => {
-      child.removeListener('error', onError);
       child.unref();
-      resolve();
+      if (platform !== 'darwin') resolve();
     };
     child.once('error', onError);
     child.once('spawn', onSpawn);
+    if (platform === 'darwin') {
+      child.once('close', (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`File browser launcher failed with ${signal ? `signal ${signal}` : `exit code ${code}`}`));
+      });
+    }
   });
 
   app.get('/api/fs/reveal', async (_req, res) => {

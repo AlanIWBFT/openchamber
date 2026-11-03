@@ -8,7 +8,7 @@ test('file annotations use source offsets after CRLF and Unicode', async () => {
   const start = code.indexOf('src/a.ts');
   const original = await markdownCodeHighlighter.highlight(code, 'typescript', false);
   const plugin = createMarkdownCodePlugin({ isVSCode: false, resolvePaths: async () => [
-    { start, end: code.length, raw: 'src/a.ts', path: '/project/src/a.ts' },
+    { start, end: code.length, raw: 'src/a.ts', path: '/project/src/a.ts', title: 'src/a.ts' },
   ] });
   const annotated = await new Promise<HighlightResult>((resolve) => {
     plugin.highlight({ code, language: 'typescript', themes: plugin.getThemes() }, (result) => {
@@ -36,7 +36,7 @@ test('a warm plugin returns the cached result synchronously without redundant em
 test('annotated results are reused within one resolver and never leak into another directory', async () => {
   const code = 'src/a.ts';
   await markdownCodeHighlighter.highlight(code, 'typescript', false);
-  const plugin = createMarkdownCodePlugin({ isVSCode: false, resolvePaths: async () => [{ start: 0, end: code.length, raw: code, path: '/project-a/src/a.ts' }] });
+  const plugin = createMarkdownCodePlugin({ isVSCode: false, resolvePaths: async () => [{ start: 0, end: code.length, raw: code, path: '/project-a/src/a.ts', title: code }] });
   const options = { code, language: 'typescript', themes: plugin.getThemes() };
   const annotated = await new Promise<HighlightResult>((resolve) => { plugin.highlight(options, resolve); });
   expect(annotated.tokens.flat().some((token) => token.htmlAttrs?.['data-openchamber-file-path'] === '/project-a/src/a.ts')).toBe(true);

@@ -24,6 +24,7 @@ export interface ConfirmedCodePath {
   end: number;
   raw: string;
   path: string;
+  title: string;
 }
 
 function annotateCodePaths(result: HighlightResult, paths: readonly ConfirmedCodePath[]): HighlightResult {
@@ -49,18 +50,24 @@ function annotateCodePaths(result: HighlightResult, paths: readonly ConfirmedCod
       return offsets.slice(0, -1).map((offset, index) => {
         const next = offsets[index + 1];
         const path = matches.find((candidate) => candidate.start <= offset && candidate.end >= next);
-        return {
-          ...token,
-          offset,
-          content: token.content.slice(offset - start, next - start),
-          htmlAttrs: path ? {
+        let htmlAttrs = token.htmlAttrs;
+        if (path) {
+          htmlAttrs = {
             ...token.htmlAttrs,
             'data-openchamber-file-link': 'true',
             'data-openchamber-file-ref': path.raw,
             'data-openchamber-file-path': path.path,
+            title: path.title,
             role: 'button',
             tabIndex: '0',
-          } : token.htmlAttrs,
+          };
+          if (next === path.end) htmlAttrs['data-openchamber-file-end'] = 'true';
+        }
+        return {
+          ...token,
+          offset,
+          content: token.content.slice(offset - start, next - start),
+          htmlAttrs,
         };
       });
     });
@@ -72,6 +79,7 @@ function annotateCodePaths(result: HighlightResult, paths: readonly ConfirmedCod
 
 export interface MarkdownCodePlugin extends CodeHighlighterPlugin {
   cached: (input: HighlightOptions) => HighlightResult | null;
+  hasFileReferences: (result: HighlightResult) => boolean;
 }
 
 export function createMarkdownCodePlugin(options: {
@@ -97,6 +105,7 @@ export function createMarkdownCodePlugin(options: {
     getThemes: () => themes,
     supportsLanguage: () => true,
     cached,
+    hasFileReferences: (result) => annotated.get(result) === result,
     highlight(input, callback) {
       const finish = (result: HighlightResult) => {
         const cached = annotated.get(result);

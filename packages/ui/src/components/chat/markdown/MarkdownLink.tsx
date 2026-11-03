@@ -20,7 +20,8 @@ import { INLINE_REFERENCE_CHIP_CLASS, INTERACTIVE_REFERENCE_CHIP_CLASS, REFERENC
 import { useConfirmedInlineFile, useOpenTappedMarkdownFile } from '@/hooks/useMarkdownFileLink';
 import { useOpenChatLink } from '../useOpenChatLink';
 import { useMarkdownPresentation } from './MarkdownPresentationContext';
-import { activateMarkdownFile, resolveMarkdownFile, useRevealMarkdownPath } from './markdownFileReferences';
+import { activateMarkdownFile, fileReferenceTitle, resolveMarkdownFile, useRevealMarkdownPath } from './markdownFileReferences';
+import { MarkdownFileOpenButton } from './MarkdownFileOpenButton';
 import { wholeBareLinkUrl } from './remarkBareLinks';
 import { MarkdownMediaLinkContext, useMarkdownMedia } from './markdown-media-context';
 import { openMarkdownDocumentLink } from '@/components/views/files/previews/useMarkdownLocalAssets';
@@ -37,15 +38,17 @@ import { markdownInlineWidgetLink, openInlineWidgetUrl } from './markdownInlineW
 
 export function MarkdownInlineCode({ children, node: _node, ...props }: React.ComponentProps<'code'> & ExtraProps) {
   const raw = _node?.children.map((child) => child.type === 'text' ? child.value : '').join('') ?? '';
-  const path = useConfirmedInlineFile(raw);
+  const insideLink = React.useContext(MarkdownMediaLinkContext);
+  const path = useConfirmedInlineFile(insideLink ? '' : raw);
   const openTapped = useOpenTappedMarkdownFile();
   const { directory, fileNavigation, fileReferences } = useMarkdownPresentation();
   const activate = (event: React.MouseEvent | React.KeyboardEvent) => {
     if (path) activateMarkdownFile(event, (external) => { void openTapped(raw, undefined, 'path', external, path); });
   };
-  const checksOnTap = fileNavigation && !fileReferences && resolveMarkdownFile(raw, directory) !== null;
+  const checksOnTap = !insideLink && fileNavigation && !fileReferences && resolveMarkdownFile(raw, directory) !== null;
   const tap = (event: React.MouseEvent) => activateTappedInlineCode(event, () => { void openTapped(raw); });
   return (
+    <>
     <code
       {...props}
       dir="ltr"
@@ -54,6 +57,7 @@ export function MarkdownInlineCode({ children, node: _node, ...props }: React.Co
       data-openchamber-file-link={path ? 'true' : undefined}
       data-openchamber-file-ref={path ? raw : undefined}
       data-openchamber-file-path={path ?? undefined}
+      title={path ? fileReferenceTitle(path, directory, resolveMarkdownFile(raw, directory)) : props.title}
       role={path ? 'button' : undefined}
       tabIndex={path ? 0 : undefined}
       onClick={path ? activate : checksOnTap ? tap : undefined}
@@ -61,6 +65,8 @@ export function MarkdownInlineCode({ children, node: _node, ...props }: React.Co
     >
       {children}
     </code>
+      {path && <MarkdownFileOpenButton raw={raw} path={path} />}
+    </>
   );
 }
 
@@ -132,20 +138,24 @@ function ScreenMarkdownHref({ href, children: originalChildren, node, ...props }
   const openLinksInBrowserPanel = useUIStore((state) => state.openLinksInBrowserPanel);
   const text = markdownLinkText(node);
   const revealPath = useRevealMarkdownPath();
-  const route = classifyMarkdownHref(href, presentation, revealPath);
-  const { skill, agent, attachment, session, extensionInstall, app, probeHref, external, desktopMailto } = route;
+  const fileSource = node?.data?.bareFileReference ?? href;
+  const route = classifyMarkdownHref(href, presentation, revealPath, fileSource);
+  const { skill, agent, attachment, session, extensionInstall, app, file, probeHref, external, desktopMailto } = route;
   const mentionChips = React.useContext(SessionMentionChipsContext);
   const mentionChip = session ? mentionChips.get(sessionLinkKey(session)) : undefined;
   const referenceLink = React.useContext(ReferenceLinkChipsContext).get(href);
-  const probe = probeHref ? href : text;
+  const probe = file ? fileSource : probeHref ? '' : text;
   const path = useConfirmedInlineFile(probe, probeHref ? 'href' : 'path');
+  const textFile = Boolean(path && !probeHref);
+  const filePath = path ?? (file ? file.resolvedPath : null);
+  const location = !media?.documentAssets && filePath ? fileReferenceTitle(filePath, directory, file || resolveMarkdownFile(text, directory)) : null;
   const reference = node?.properties.dataOcReference !== undefined || node?.properties.dataOcBareLink !== undefined;
   const showPreview = presentation.loopbackPreview && isLoopbackHttpUrl(href) && directory
     && !(isDesktopShell() && openLinksInBrowserPanel);
   const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     const assets = media?.documentAssets;
     if (assets && openMarkdownDocumentLink(event, assets)) return;
-    activateMarkdownHref(event, href, text, path, presentation, { openTapped, openChatLink, revealPath, t, guestAttachTarget }, Boolean(assets));
+    activateMarkdownHref(event, href, text, path, presentation, { openTapped, openChatLink, revealPath, t, guestAttachTarget }, Boolean(assets), fileSource);
   };
   if (attachment) {
     ensureFileTypeSymbol(attachment.iconId);
@@ -215,7 +225,7 @@ function ScreenMarkdownHref({ href, children: originalChildren, node, ...props }
         dir={text === href || wholeBareLinkUrl(text) === href ? 'ltr' : props.dir}
         className={skill ? INTERACTIVE_REFERENCE_CHIP_CLASS : props.className}
         data-skill-name={skill ?? undefined}
-        title={skill ? `$${skill}` : props.title}
+        title={skill ? `$${skill}` : [props.title, location].filter(Boolean).join('\n') || undefined}
         data-openchamber-file-link={path ? 'true' : undefined}
         data-openchamber-file-ref={path ? probe : undefined}
         data-openchamber-file-path={path ?? undefined}
@@ -226,6 +236,9 @@ function ScreenMarkdownHref({ href, children: originalChildren, node, ...props }
         {skill && <Icon name="book-open" className="size-[1.1em] shrink-0" />}
         {skill ? <span className={REFERENCE_CHIP_LABEL_CLASS}>{skill}</span> : children}
       </a>
+      {!media?.documentAssets && (file || textFile) && filePath && (
+        <MarkdownFileOpenButton raw={probe} path={filePath} inputKind={probeHref ? 'href' : 'path'} />
+      )}
       {showPreview && (
         <HoverTooltip label={t('terminalView.preview.openTitle')}>
           <Button
