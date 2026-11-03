@@ -18,6 +18,8 @@ Object.assign(globalThis, {
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (input) => {
   const url = String(input);
+  if (url.includes('/api/fs/stat') && url.includes('NestedReference.specification.test.ts')) return Response.json({ exists: false });
+  if (url.includes('/api/fs/find-by-name?name=NestedReference.specification.test.ts')) return Response.json({ paths: ['/repo/src/NestedReference.specification.test.ts'] });
   if (url.includes('/api/fs/stat')) return Response.json({ exists: true });
   if (url.includes('/api/location')) return Response.json({ directory: '/repo', project: { directory: '/repo' } });
   return Response.json([]);
@@ -36,26 +38,34 @@ afterAll(async () => {
 });
 
 test('local href clicks prevent browser navigation and open decoded files through MarkdownLink', async () => {
-  for (const [href, path] of [
+  for (const [href, path, line] of [
     ['docs/%E4%B8%AD%E6%96%87.md', '/repo/docs/中文.md'],
     ['docs/a%20%20b.md', '/repo/docs/a  b.md'],
     ['report.md', '/repo/report.md'],
+    ['editor.ts:12', '/repo/editor.ts', 12],
+    ['editor.ts:0012', '/repo/editor.ts', 12],
+    ['MarkdownRendererImpl.performance.test.ts:12', '/repo/MarkdownRendererImpl.performance.test.ts', 12],
+    ['NestedReference.specification.test.ts:15', '/repo/src/NestedReference.specification.test.ts', 15],
+    ['/repo/../outside/note.ts:12', '/outside/note.ts', 12],
     ['%20%20report.md', '/repo/  report.md'],
     ['report.md%20%20', '/repo/report.md  '],
     ['docs/a%3Cb.md', '/repo/docs/a<b.md'],
     ['docs/a%3Eb.md', '/repo/docs/a>b.md'],
     ['docs/a%3A%2F%2Fb.md', '/repo/docs/a:/b.md'],
     ['docs/50%2525off.md', '/repo/docs/50%25off.md'],
-  ]) {
+  ] as const) {
     await act(() => root.render(<I18nProvider>
       <MarkdownContent content={`[Open file](${href})`} directory="/repo" mode="static" />
     </I18nProvider>));
     const link = host.querySelector('a');
     if (!link) throw new Error(`Missing rendered link for ${href}`);
+    if (href.startsWith('NestedReference.')) expect(link.getAttribute('href')).toBe(`./${href}`);
+    if (line) expect(link.title).toBe(`${path.startsWith('/repo/') ? path.slice(6) : path}:${line}`);
     const click = new window.MouseEvent('click', { bubbles: true, cancelable: true });
     await act(() => { link.dispatchEvent(click); });
     expect(click.defaultPrevented).toBe(true);
-    expect(useUIStore.getState().pendingFileFocusPath).toBe(path);
+    if (line) expect(useUIStore.getState().pendingFileNavigation).toMatchObject({ path, line });
+    else expect(useUIStore.getState().pendingFileFocusPath).toBe(path);
     const panel = useUIStore.getState().contextPanelByDirectory['/repo'];
     expect(panel.tabs.find((tab) => tab.id === panel.activeTabId)?.targetPath).toBe(path);
   }

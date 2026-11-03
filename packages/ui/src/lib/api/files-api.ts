@@ -58,7 +58,7 @@ export interface FilesAPI {
   uploadFile?(path: string, file: Blob, options?: { overwrite?: boolean; directory?: string }): Promise<{ success: boolean; path: string }>;
   delete?(path: string): Promise<{ success: boolean }>;
   rename?(oldPath: string, newPath: string): Promise<{ success: boolean; path: string }>;
-  revealPath?(path: string): Promise<{ success: boolean }>;
+  revealPath?(path: string, options?: { directory?: string }): Promise<{ success: boolean }>;
   getFileManager?(signal: AbortSignal): Promise<FileManager | null>;
   downloadFile?(path: string, options?: FileReadOptions, transfer?: FileDownloadTransfer): Promise<FileDownloadResult | void>;
 }

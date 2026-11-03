@@ -156,7 +156,7 @@ import {
   setLinuxAutostartEnabled,
 } from './linux-autostart.mjs';
 import { reconcileAppImageDesktopEntry } from './linux-desktop-entry.mjs';
-import { unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
+import { editorFileLineUrl, tryOpenAssociatedCodeAtLine, unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
 import { flushWindowStorage, RENDERER_STORAGE_FLUSH_TIMEOUT_MS } from './renderer-storage.mjs';
 import {
   applyBrowserPanelUserAgent, browserPanelUserAgentOptions, keepCameraFromAppWindows,
@@ -3210,13 +3210,24 @@ const buildPlatformInstalledApps = async (apps) => {
   return buildInstalledApps(apps);
 };
 
-const openValidatedPath = async (validated) => {
+const windowsShellAddon = () => loadWindowsShell({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
+const openValidatedPath = async (validated, line, column) => {
   if (process.platform === 'win32' && validated.stats.isDirectory()) {
-    await loadWindowsShell({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }).openDirectory(validated.path);
+    await windowsShellAddon().openDirectory(validated.path);
     return;
   }
+  if (process.platform === 'win32' && line !== undefined && validated.stats.isFile()
+    && await tryOpenAssociatedCodeAtLine(validated.path, line, column, (file) => windowsShellAddon().associatedCommand(file))) return;
   const errorMessage = await shell.openPath(validated.path);
   if (errorMessage) throw new Error(`Failed to open path: ${errorMessage}`);
+};
+
+const revealValidatedPath = async (validated) => {
+  if (validated.stats.isDirectory()) {
+    await openValidatedPath(validated);
+    return;
+  }
+  shell.showItemInFolder(validated.path);
 };
 
 const parseSshConfigImports = () => {
@@ -3476,7 +3487,7 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
     }
     case 'desktop_list_monospace_fonts': {
       if (process.platform !== 'win32') throw new Error('Local font discovery is unavailable');
-      return loadWindowsShell({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }).listMonospaceFonts();
+      return windowsShellAddon().listMonospaceFonts();
     }
     case 'desktop_pick_theme_file': {
       const { pickThemeFile } = await import('./theme-file-picker.mjs');
@@ -3952,18 +3963,17 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
       return null;
 
     case 'desktop_open_path': {
-      const targetPath = typeof args.path === 'string' ? args.path.trim() : '';
+      const targetPath = typeof args.path === 'string' ? args.path : '';
       const appName = typeof args.app === 'string' ? args.app.trim() : '';
       const validated = await validateLocalPath(targetPath);
-      if (process.platform === 'darwin') {
-        const openArgs = appName ? ['-a', appName, validated.path] : [validated.path];
-        spawn('open', openArgs, { detached: true, stdio: 'ignore' }).unref();
+      if (process.platform === 'darwin' && appName) {
+        spawn('open', ['-a', appName, validated.path], { detached: true, stdio: 'ignore' }).unref();
         return null;
       }
       if (appName && process.platform !== 'linux' && process.platform !== 'win32') {
         throw new Error(unsupportedAppSpecificOpenError('paths'));
       }
-      await openValidatedPath(validated);
+      await openValidatedPath(validated, appName ? undefined : args.line, args.column);
       return null;
     }
 
@@ -3984,13 +3994,8 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
     }
 
     case 'desktop_reveal_path': {
-      const validated = await validateLocalPath(typeof args.path === 'string' ? args.path.trim() : '');
-      if (validated.stats.isDirectory()) {
-        await openValidatedPath(validated);
-        return null;
-      }
-
-      shell.showItemInFolder(validated.path);
+      const validated = await validateLocalPath(typeof args.path === 'string' ? args.path : '');
+      await revealValidatedPath(validated);
       return null;
     }
 
@@ -4004,7 +4009,7 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
       const validated = await validateLocalPath(projectPath, 'Project path');
       if (process.platform === 'win32') {
         if (appId === 'finder') {
-          await openValidatedPath(validated);
+          await revealValidatedPath(validated);
           return null;
         }
         await runSpecChain(await buildWindowsOpenProjectSpecs({ projectPath: validated.path, appId, appName }), appName);
@@ -4039,20 +4044,21 @@ const handleInvoke = async (browserWindow, command, args = {}, senderWebContents
       });
 
     case 'desktop_open_file_in_app': {
-      const filePath = typeof args.filePath === 'string' ? args.filePath.trim() : '';
+      const filePath = typeof args.filePath === 'string' ? args.filePath : '';
       const appId = typeof args.appId === 'string' ? args.appId.trim().toLowerCase() : '';
       const appName = typeof args.appName === 'string' ? args.appName.trim() : '';
       if (!filePath || !appId || !appName) {
         throw new Error('File path, app id, and app name are required');
       }
       const validated = await validateLocalPath(filePath, 'File path');
+      if (args.line !== undefined) {
+        if (!validated.stats.isFile()) throw new Error('Expected a file');
+        await shell.openExternal(editorFileLineUrl(appId, validated.path, args.line, args.column));
+        return null;
+      }
       if (process.platform === 'win32') {
         if (appId === 'finder') {
-          if (validated.stats.isDirectory()) {
-            await openValidatedPath(validated);
-          } else {
-            shell.showItemInFolder(validated.path);
-          }
+          await revealValidatedPath(validated);
           return null;
         }
         await runSpecChain(await buildWindowsOpenFileSpecs({ filePath: validated.path, appId, appName }), appName);

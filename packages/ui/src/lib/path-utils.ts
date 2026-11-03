@@ -65,6 +65,16 @@ const applyRelativeParts = (baseParts: string[], relativePath: string): string[]
   return stack;
 };
 
+export const resolveLexicalFilePath = (directory: string, path: string, options?: FilePathOptions): string => {
+  const target = normalizeFilePath(path, options);
+  const base = normalizeFilePath(directory);
+  const joined = !base || isAbsoluteFilePath(target, options) ? target : `${base.replace(/\/$/, '')}/${target}`;
+  if (!/(?:^|\/)\.{1,2}(?:\/|$)/.test(joined)) return joined;
+  const root = /^(?:\/\/[^/]+\/[^/]+|[A-Za-z]:\/|\/)/.exec(joined)?.[0] ?? '';
+  const rest = applyRelativeParts([], joined.slice(root.length)).join('/');
+  return root && rest && !root.endsWith('/') ? `${root}/${rest}` : root + rest;
+};
+
 export const toAbsoluteFilePath = (basePath: string | null | undefined, targetPath: string | null | undefined, options?: FilePathOptions): string => {
   const normalizedTarget = normalizeFilePath(targetPath, options);
   if (!normalizedTarget) {

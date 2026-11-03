@@ -10,7 +10,7 @@ export function useConfirmedInlineFile(raw: string, inputKind: FileReferenceSour
   const runtimeKey = getRuntimeKey();
   const [confirmed, setConfirmed] = React.useState<{ raw: string; inputKind: FileReferenceSource; directory: string; runtimeKey: string; path: string } | null>(null);
   React.useEffect(() => {
-    if (!fileReferences) return;
+    if (!fileReferences || !raw) return;
     let active = true;
     void confirmFile(raw, inputKind).then((path) => {
       if (active && runtimeKey === getRuntimeKey()) setConfirmed(path ? { raw, inputKind, directory, runtimeKey, path } : null);

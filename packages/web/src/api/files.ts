@@ -26,6 +26,9 @@ import { spaceRootDirectory } from '@openchamber/ui/lib/spaces/space-route';
 import { localProjectRootOf } from '@openchamber/ui/lib/locations/localProjectRoots';
 import { shareFileFromNativeApp } from '@openchamber/ui/lib/nativeFileShare';
 import { downloadRuntimeFile } from './file-download';
+import { canUseLocalDesktopFiles, invokeDesktop } from '@openchamber/ui/lib/desktop';
+import { resolveLexicalFilePath } from '@openchamber/ui/lib/path-utils';
+import { isWindows } from '@openchamber/ui/lib/utils';
 
 const normalizePath = (path: string): string => path.replace(/\\/g, '/');
 
@@ -483,10 +486,16 @@ export const createWebFilesAPI = ({ urls, getDirectory, searchFiles = defaultSea
       return z.object({ fileManager: z.enum(['finder', 'explorer', 'other']).nullable() }).parse(answer).fileManager;
     },
 
-    async revealPath(targetPath: string): Promise<{ success: boolean }> {
+    async revealPath(targetPath, options): Promise<{ success: boolean }> {
+      const target = resolveLexicalFilePath('', targetPath, { preserveWhitespace: true });
+      const directory = resolveDirectory(options?.directory, target);
+      if (locationOf(directory).kind === 'local' && locationOf(target).kind === 'local' && isWindows() && canUseLocalDesktopFiles()) {
+        await invokeDesktop('desktop_reveal_path', { path: targetPath });
+        return { success: true };
+      }
       const response = await runtimeFetch('/api/fs/reveal', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...directoryHeaders(undefined, targetPath) },
+        headers: { 'Content-Type': 'application/json', ...directoryHeaders(directory, target) },
         body: JSON.stringify({ path: normalizePath(targetPath) }),
       });
 
