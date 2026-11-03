@@ -751,6 +751,10 @@ The server (`packages/web/server/lib/fs/ripgrep.js`) looks for ripgrep in this o
   Popups close with the window that opened them and do not count as app windows
   when closing the last one hides the app on macOS.
 
+## Local file actions
+
+`desktop_open_path` retains whitespace in resolved absolute filenames through the renderer bridge and local path validation; relative pasted paths still get their surrounding whitespace trimmed. Default file opening uses Electron's `shell.openPath` and propagates its error to the renderer, including on macOS. A successful handoff does not promise that the application will keep running or navigate to a source line.
+
 ## Windows fonts and directory actions
 
 The code-font picker discovers local Windows monospace families through DirectWrite
@@ -769,6 +773,20 @@ desktop apply the same stack but do not enumerate local fonts.
 The local `native/windows-shell` N-API module calls `ShellExecuteExW` with the default verb on a COM STA worker.
 Registered file managers such as Directory Opus receive the request. The promise settles after dispatch, without waiting for the file manager to close.
 Main-process IPC and path validation remain the entry boundary.
+
+Windows local-desktop `FilesAPI.revealPath` uses `desktop_reveal_path`, so chat links,
+the file panel, and "Open in Explorer" share `revealValidatedPath` in main. Files use
+Electron's `shell.showItemInFolder`; directories use the native default-handler
+module above. The renderer adapter checks the active runtime at call time and
+keeps isolated-space paths on their owning server. Native failures reject without
+an HTTP or default-application fallback. macOS/Linux and other runtime surfaces
+keep the server reveal transport.
+
+### Why Windows desktop reveal uses IPC
+
+The HTTP route's PowerShell/Explorer command is a separate shell handoff from the
+working "Open in Explorer" action. Reusing that action's native implementation
+keeps file selection and registered directory handlers consistent across entrypoints.
 
 `rebuild:native` compiles this module against the installed Electron headers using the existing node-gyp and node-addon-api toolchain.
 Windows packages place it in `resources/native`; `after-pack.cjs` checks it against the packaged executable's architecture.

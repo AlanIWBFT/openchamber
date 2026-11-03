@@ -7,7 +7,7 @@ import type { ConfirmedCodePath } from './streamdownCode';
 import React from 'react';
 import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
-import { isBrowserClientRuntime, isDesktopLocalOriginActive, openDesktopPath } from '@/lib/desktop';
+import { hasDesktopInvoke, isBrowserClientRuntime, isDesktopLocalOriginActive, openDesktopPath } from '@/lib/desktop';
 import { useI18n } from '@/lib/i18n';
 import { toast } from '@/components/ui';
 import { useUIStore } from '@/stores/useUIStore';
@@ -18,6 +18,7 @@ import { runNextTask } from '@/lib/timing/runNextTask';
 
 const DRAG_START_DISTANCE_PX = 4;
 let press: { reference: HTMLElement; tabIndex: string; x: number; y: number; dragged: boolean } | null = null;
+import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 
 export function activateMarkdownFile(event: React.MouseEvent | React.KeyboardEvent, open: (external: boolean) => void): void {
   if ('key' in event && event.key !== 'Enter' && event.key !== ' ') return;
@@ -66,23 +67,44 @@ export function releaseFileReferenceTabStop(event: React.PointerEvent): void {
 
 const codePathCandidates = new HighlightResultCache<Array<{ raw: string; start: number }>>({ maxEntries: 64, maxBytes: 1024 * 1024 });
 
+export function useNativeMarkdownFiles(): boolean {
+  const { fileNavigation } = useMarkdownPresentation();
+  const apis = React.useContext(RuntimeAPIContext);
+  // The native bridge can stay present when the active instance becomes remote.
+  const localDesktop = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, isDesktopLocalOriginActive, () => false);
+  return fileNavigation && !apis?.runtime.isVSCode && hasDesktopInvoke() && localDesktop;
+}
+
 export function useOpenMarkdownFile() {
   const { directory } = useMarkdownPresentation();
   const apis = React.useContext(RuntimeAPIContext);
   const editor = apis?.editor;
   const isVSCode = apis?.runtime.isVSCode;
   const mobileActions = useMobileAppActions();
+  const { t } = useI18n();
   return React.useCallback(async (raw: string, path?: string, external = false, inputKind: FileReferenceSource = 'path') => {
     const reference = resolveMarkdownFile(raw, directory, 'click', inputKind);
     if (!reference) return;
     const target = path ?? reference.resolvedPath;
-    if (external && isDesktopLocalOriginActive() && await openDesktopPath(target)) return;
+    if (!isVSCode && hasDesktopInvoke() && isDesktopLocalOriginActive()) {
+      if (external) {
+        if (!await openDesktopPath(target)) toast.error(t('contextFileOpen.failure.unreadable', { name: target }));
+      } else {
+        try {
+          const result = await apis?.files.revealPath?.(target);
+          if (!result?.success) toast.error(t('sidebarFilesTree.toast.revealFailed'));
+        } catch {
+          toast.error(t('sidebarFilesTree.toast.revealFailed'));
+        }
+      }
+      return;
+    }
     if (isVSCode && editor) { void editor.openFile(target, reference.line, reference.column); return; }
     const ui = useUIStore.getState();
     if (reference.line) ui.openContextFileAtLine(directory, target, reference.line, reference.column ?? 1);
     else ui.openContextFile(directory, target);
     mobileActions?.openFiles();
-  }, [directory, editor, isVSCode, mobileActions]);
+  }, [directory, editor, isVSCode, mobileActions, apis, t]);
 }
 
 export function useOpenTappedMarkdownFile() {

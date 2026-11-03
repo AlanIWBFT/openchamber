@@ -16,7 +16,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { HoverTooltip } from '@/components/ui/row-tooltip';
 import { useI18n } from '@/lib/i18n';
 import { MarkdownSvgFailureContext, useMarkdownPresentation, type MarkdownPresentation } from './MarkdownPresentationContext';
-import { activateMarkdownFile, useOpenMarkdownFile } from './markdownFileReferences';
+import { activateMarkdownFile, useNativeMarkdownFiles, useOpenMarkdownFile } from './markdownFileReferences';
 import { stripAnsi } from './highlightsEngine';
 import type { MarkdownCodePlugin } from './streamdownCode';
 import { MarkdownDiff } from './MarkdownDiff';
@@ -28,6 +28,7 @@ import type { RenderedCommand } from './ReplyCommand';
 import { CODE_LINE_CLASS, codeBlockHtml, codeLineHtml, codeLineInnerHtml } from './codeBlockHtml';
 import { useSettledCodeLines } from '@/hooks/useSettledCodeLines';
 import { splitCodeCellRuns } from './codeCellSpacing';
+import { MarkdownFileOpenButton } from './MarkdownFileOpenButton';
 
 const CodeLine = React.memo(function CodeLine({ tokens }: { tokens: HighlightToken[] }) {
   const empty = tokens.length === 0 || (tokens.length === 1 && tokens[0].content === '');
@@ -40,9 +41,16 @@ const CodeLine = React.memo(function CodeLine({ tokens }: { tokens: HighlightTok
           backgroundColor: token.bgColor,
         };
         const runs = splitCodeCellRuns(token.content);
-        return <span key={index} style={style} {...token.htmlAttrs}>{typeof runs === 'string' ? runs : runs.map((run, runIndex) => (
-          run.wide ? <span key={runIndex} data-md-code-wide="">{run.text}</span> : run.text
-        ))}</span>;
+        const raw = token.htmlAttrs?.['data-openchamber-file-ref'];
+        const path = token.htmlAttrs?.['data-openchamber-file-path'];
+        return (
+          <React.Fragment key={index}>
+            <span style={style} {...token.htmlAttrs}>{typeof runs === 'string' ? runs : runs.map((run, runIndex) => (
+              run.wide ? <span key={runIndex} data-md-code-wide="">{run.text}</span> : run.text
+            ))}</span>
+            {raw && path && token.htmlAttrs?.['data-openchamber-file-end'] === 'true' && <MarkdownFileOpenButton raw={raw} path={path} />}
+          </React.Fragment>
+        );
       })}
     </span>
   );
@@ -68,6 +76,7 @@ const MarkdownCodeBody = React.memo(function MarkdownCodeBody({ source, language
     themes: plugin.getThemes(),
   }), [source, language, incomplete, plugin]);
   const initial = React.useMemo(() => plugin.cached(input), [plugin, input]);
+  const nativeFiles = useNativeMarkdownFiles();
   const [mountedSettled] = React.useState(!incomplete);
   type Display = { input: typeof input; result: HighlightResult };
   const [resolved, setResolved] = React.useState<(Display & { lineage: symbol }) | null>(null);
@@ -115,7 +124,7 @@ const MarkdownCodeBody = React.memo(function MarkdownCodeBody({ source, language
   return (
     <div data-streamdown="code-block-body" data-language={language}>
       <pre>
-        {mountedSettled ? (
+        {mountedSettled && !(nativeFiles && plugin.hasFileReferences(display.result)) ? (
           <SettledCode lines={display.result.tokens} />
         ) : (
           <code className="[counter-increment:line_0] [counter-reset:line]">

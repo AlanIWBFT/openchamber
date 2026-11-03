@@ -135,12 +135,19 @@ The shared renderer classifies and confirms local references before opening them
 - Encoded edge spaces remain part of the filename during resolution, existence checks, and file-tab navigation.
 - In the desktop shell, a link to `/api/fs/raw?download=true` on the window's own protocol and host saves the file through the runtime files API's `downloadFile`, the Files view's save path, so it uses the active runtime and its credentials. A link whose text names an existing project file still opens that file first, as on the web. Other runtimes leave the link to the browser, which follows it to the server's attachment answer.
 - A drag that starts on an inline-code or fenced-code file reference selects text as it does in surrounding prose, and the click at the end of that drag opens nothing (`activateMarkdownFile`), also when the pointer moved more than a few pixels at any point of the press but the browser selected nothing. Only a click a pointer produced ends a press (`detail > 0`), so `element.click()` and keyboard activation still open the file after a press released elsewhere. A file reference has no chip padding, so its edge starts a selection like the text around it. A plain click focuses the reference before opening it, as before, so Enter or Space works on it next. The code reference gives up its tab stop for the press (`releaseFileReferenceTabStop`), because Chromium moves focus to a tab stop on mousedown and a drag from a focused element never becomes a selection. A file reference drawn as a link keeps the browser's link behavior: a drag from it starts a link drag.
+- On Electron's local instance, file references reveal the file in its folder and a trailing button opens it with the default application. Remote instances, browsers, hosted/Capacitor mobile, and VS Code retain their file viewer/editor navigation.
+- Native action failures show an error without opening the internal viewer. Default-application buttons are excluded from copied/exported content and appear once per fenced-code reference, even when highlighting splits the path across tokens. A settled block uses the component renderer when it has confirmed paths and native file actions are available; other settled blocks keep the HTML renderer.
+- Linux reveal confirms that `xdg-open` started, not that its handler succeeded. It does not wait for the file manager to close; failures after launch are outside the request's feedback contract.
 
 ## Decisions
 
 ### Why the phone checks inline code on tap and not ahead of time
 
 The phone makes no file requests before the user acts, so path-looking inline code cannot show that it is a file. A tap asks once and either opens the file or shows a toast. The answer skips the stat cache: a cached miss would keep saying "not found" after the file appears, and the cache records a failed request as a miss.
+
+### Why local desktop references reveal files
+
+The narrow internal file pane makes desktop file inspection awkward. The system file manager and default application provide full-sized views; line/column suffixes remain parsed but native opening does not navigate to them. Remote paths stay in the active runtime's viewer because they do not identify files on the desktop machine.
 
 ### Why explicit href input and not decoding every reference
 

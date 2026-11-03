@@ -3390,6 +3390,14 @@ const openValidatedPath = async (validated) => {
   if (errorMessage) throw new Error(`Failed to open path: ${errorMessage}`);
 };
 
+const revealValidatedPath = async (validated) => {
+  if (validated.stats.isDirectory()) {
+    await openValidatedPath(validated);
+    return;
+  }
+  shell.showItemInFolder(validated.path);
+};
+
 const parseSshConfigImports = () => {
   const sshConfigPath = path.join(os.homedir(), '.ssh', 'config');
   if (!fs.existsSync(sshConfigPath)) return [];
@@ -4163,12 +4171,11 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       return null;
 
     case 'desktop_open_path': {
-      const targetPath = typeof args.path === 'string' ? args.path.trim() : '';
+      const targetPath = typeof args.path === 'string' ? args.path : '';
       const appName = typeof args.app === 'string' ? args.app.trim() : '';
       const validated = await validateLocalPath(targetPath);
-      if (process.platform === 'darwin') {
-        const openArgs = appName ? ['-a', appName, validated.path] : [validated.path];
-        spawn('open', openArgs, { detached: true, stdio: 'ignore' }).unref();
+      if (process.platform === 'darwin' && appName) {
+        spawn('open', ['-a', appName, validated.path], { detached: true, stdio: 'ignore' }).unref();
         return null;
       }
       if (appName && process.platform !== 'linux' && process.platform !== 'win32') {
@@ -4195,13 +4202,8 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
     }
 
     case 'desktop_reveal_path': {
-      const validated = await validateLocalPath(typeof args.path === 'string' ? args.path.trim() : '');
-      if (validated.stats.isDirectory()) {
-        await openValidatedPath(validated);
-        return null;
-      }
-
-      shell.showItemInFolder(validated.path);
+      const validated = await validateLocalPath(typeof args.path === 'string' ? args.path : '');
+      await revealValidatedPath(validated);
       return null;
     }
 
@@ -4215,7 +4217,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       const validated = await validateLocalPath(projectPath, 'Project path');
       if (process.platform === 'win32') {
         if (appId === 'finder') {
-          await openValidatedPath(validated);
+          await revealValidatedPath(validated);
           return null;
         }
         await runSpecChain(await buildWindowsOpenProjectSpecs({ projectPath: validated.path, appId, appName }), appName);
@@ -4250,7 +4252,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       });
 
     case 'desktop_open_file_in_app': {
-      const filePath = typeof args.filePath === 'string' ? args.filePath.trim() : '';
+      const filePath = typeof args.filePath === 'string' ? args.filePath : '';
       const appId = typeof args.appId === 'string' ? args.appId.trim().toLowerCase() : '';
       const appName = typeof args.appName === 'string' ? args.appName.trim() : '';
       if (!filePath || !appId || !appName) {
@@ -4259,11 +4261,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
       const validated = await validateLocalPath(filePath, 'File path');
       if (process.platform === 'win32') {
         if (appId === 'finder') {
-          if (validated.stats.isDirectory()) {
-            await openValidatedPath(validated);
-          } else {
-            shell.showItemInFolder(validated.path);
-          }
+          await revealValidatedPath(validated);
           return null;
         }
         await runSpecChain(await buildWindowsOpenFileSpecs({ filePath: validated.path, appId, appName }), appName);
