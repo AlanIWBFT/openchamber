@@ -55,6 +55,11 @@ export function useGitComparison(
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  const requests = useRef(new Set<AbortController>());
+  const abortComparisons = useCallback(() => {
+    for (const request of requests.current) request.abort();
+    requests.current.clear();
+  }, []);
   const [prCache] = useState(() => new PullRequestSnapshotCache());
   const [pushRevision, setPushRevision] = useState(0);
   useEffect(() => subscribeGitPush((scope) => {
@@ -69,6 +74,9 @@ export function useGitComparison(
     const { key: targetKey, source: target, enabled: active, readContext: context, authority: targetAuthority } = sourceRef.current;
     if (!enabled || !active || !key || targetKey !== key || !directory || !target) return;
     const request = ++generation.current;
+    abortComparisons();
+    const controller = new AbortController();
+    requests.current.add(controller);
     const runtime = getRuntimeKey();
     if (
       !skipRemoteRefresh
@@ -78,18 +86,21 @@ export function useGitComparison(
     ) {
       const baseOidKey = `${runtime}\0${directory}\0${target.baseRef}`;
       const priorOid = lastBaseOidRef.current.get(baseOidKey);
-      void refreshGitRemoteRef(directory, { ref: target.baseRef, force })
+      const refreshController = new AbortController();
+      requests.current.add(refreshController);
+      void refreshGitRemoteRef(directory, { ref: target.baseRef, force, signal: refreshController.signal })
         .then(({ updated, oid }) => {
           const moved = updated || Boolean(oid && priorOid && priorOid !== oid);
           if (oid) lastBaseOidRef.current.set(baseOidKey, oid);
           if (!moved) return;
-          if (!mountedRef.current || getRuntimeKey() !== runtime) return;
+          if (refreshController.signal.aborted || !mountedRef.current || getRuntimeKey() !== runtime) return;
           const activeTarget = sourceRef.current;
           if (!activeTarget.enabled || activeTarget.directory !== directory) return;
           if (activeTarget.source?.kind !== 'branch' || activeTarget.source.baseRef !== target.baseRef) return;
           void readRef.current(false, { skipRemoteRefresh: true });
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => requests.current.delete(refreshController));
     }
     setResult((previous) => previous?.key === key && previous.status === 'ready' ? { ...previous, refreshing: true } : { key, status: 'loading' });
     try {
@@ -98,7 +109,7 @@ export function useGitComparison(
         if (!context) throw new Error(t(changeRequestCopy('session.githubPrPicker.empty.notConnected', changeRequestTerm)));
         files = await prCache.load(pushScope, target, () => fetchPullRequestDiff(directory, target, context), force, targetAuthority);
       } else if (target.kind === 'branch') {
-        files = (await getGitRangeFiles(directory, { base: target.baseRef, head: target.headRef, includeWorkingTree: true }))
+        files = (await getGitRangeFiles(directory, { base: target.baseRef, head: target.headRef, includeWorkingTree: true, signal: controller.signal }))
           .map((file) => ({ ...file, insertions: 0, deletions: 0 }));
       } else {
         files = (await getCommitFiles(directory, target.hash)).files
@@ -111,15 +122,17 @@ export function useGitComparison(
     } catch (error) {
       if (generation.current !== request || getRuntimeKey() !== runtime) return;
       setResult({ key, status: 'error', message: error instanceof Error ? error.message : t('diffView.state.failedToLoadDiff') });
+    } finally {
+      requests.current.delete(controller);
     }
-  }, [changeRequestTerm, directory, enabled, key, prCache, pushScope, t]);
+  }, [abortComparisons, changeRequestTerm, directory, enabled, key, prCache, pushScope, t]);
   readRef.current = read;
   const refresh = useCallback(() => read(true), [read]);
 
   useEffect(() => {
     void read(false);
-    return () => { generation.current += 1; };
-  }, [read, revision, pushRevision]);
+    return () => { generation.current += 1; abortComparisons(); };
+  }, [abortComparisons, read, revision, pushRevision]);
 
   const current = result?.key === key ? result : null;
   const files = current?.status === 'ready' ? current.files : null;
@@ -132,9 +145,14 @@ export function useGitComparison(
       if (file.patch === undefined) throw new Error(t('diffView.state.failedToLoadDiff'));
       return { diff: file.patch };
     }
-    return target.kind === 'branch'
-      ? getGitRangeDiff(directory, { base: target.baseRef, head: target.headRef, path: filePath, previousPath: file.previousPath, contextLines, includeWorkingTree: true })
-      : getGitCommitDiff(directory, { hash: target.hash, path: filePath, previousPath: file.previousPath, contextLines });
+    if (target.kind !== 'branch') return getGitCommitDiff(directory, { hash: target.hash, path: filePath, previousPath: file.previousPath, contextLines });
+    const controller = new AbortController();
+    requests.current.add(controller);
+    try {
+      return await getGitRangeDiff(directory, { base: target.baseRef, head: target.headRef, path: filePath, previousPath: file.previousPath, contextLines, includeWorkingTree: true, signal: controller.signal });
+    } finally {
+      requests.current.delete(controller);
+    }
   }, [directory, enabled, filesByPath, key, t]);
 
   const fetchFullFile = useCallback(async (filePath: string): Promise<{ original: string; modified: string }> => {

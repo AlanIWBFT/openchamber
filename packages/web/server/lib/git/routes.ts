@@ -252,6 +252,7 @@ export function registerGitRoutes(app: Application, {
     REMOTE_CHANGED: 'Git remote or transport binding changed',
     REMOTE_URL_USERINFO: 'Remove the name before @ from remote URL',
     AUTHENTICATION_REQUIRED: 'Git authentication is required',
+    SOURCE_CONTROL_BINDING_REQUIRED: 'Configure the repository connection before fetching the missing comparison branch.',
     DESTINATION_SELECTION_REQUIRED: 'Contributor push destination selection is required',
     CONTRIBUTOR_MANAGED_TRANSPORT_REQUIRED: 'Contributor transfers require managed credentials',
     TIMEOUT: 'Git network operation timed out',
@@ -261,7 +262,7 @@ export function registerGitRoutes(app: Application, {
   type PublicNetworkCode = keyof typeof NETWORK_ERROR_MESSAGES;
   const PRESERVED_NETWORK_CODES: readonly PublicNetworkCode[] = [
     'STALE_REPOSITORY', 'STALE_BINDING', 'STALE_CONFIG', 'REMOTE_CHANGED',
-    'AUTHENTICATION_REQUIRED', 'TIMEOUT', 'RUNTIME_UNSUPPORTED',
+    'AUTHENTICATION_REQUIRED', 'SOURCE_CONTROL_BINDING_REQUIRED', 'TIMEOUT', 'RUNTIME_UNSUPPORTED',
     'DESTINATION_SELECTION_REQUIRED', 'CONTRIBUTOR_MANAGED_TRANSPORT_REQUIRED',
   ];
   const sendNetworkOperationError = <Cause>(req: Request, res: Response, error: Cause) => {
@@ -1075,8 +1076,7 @@ export function registerGitRoutes(app: Application, {
     }
   });
 
-  registerGitRangeRoutes(app, getGitLibraries, { networkOperations, getSourceControlBinding });
-
+  registerGitRangeRoutes(app, getGitLibraries, { networkOperations, getSourceControlBinding, sendNetworkOperationError });
   app.post('/api/git/revert', async (req, res) => {
     const { revertFile } = await getGitLibraries();
     try {

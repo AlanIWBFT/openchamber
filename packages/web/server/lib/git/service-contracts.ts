@@ -221,6 +221,7 @@ export interface DiffOptions {
   previousPath?: string | undefined;
 }
 export interface RangeOptions extends DiffOptions {
+  fetchMissingRef?: (ref: { directory: string; remote: string; branch: string }) => Promise<void>;
   base?: string;
   head?: string;
   includeWorkingTree?: boolean;

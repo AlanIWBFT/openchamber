@@ -19,10 +19,10 @@ export interface RefreshRemoteRefResult {
   oid: string;
 }
 
-export type RemoteBranchFetcher = (
+type PrepareRemoteFetch = (
   directory: string,
   target: ParsedRemoteBranchRef,
-) => Promise<boolean>;
+) => Promise<{ scope: string; fetch: (signal: AbortSignal) => Promise<void> }>;
 
 interface RefreshRemoteRefDeps {
   createRepositoryGitContext: (directory: string) => Promise<{ git: SimpleGit; repoRoot: string }>;
@@ -39,7 +39,27 @@ const readCommitOid = async (git: SimpleGit, ref: string) => git
   .catch(() => '');
 
 export function createRemoteRefRefresher({ createRepositoryGitContext, runGitCommand }: RefreshRemoteRefDeps) {
-  const inFlight = new Map<string, Promise<RefreshRemoteRefResult>>();
+  type Flight = { result: Promise<RefreshRemoteRefResult>; controller: AbortController; waiters: number };
+  const inFlight = new Map<string, Flight>();
+  const join = (flight: Flight, signal?: AbortSignal) => new Promise<RefreshRemoteRefResult>((resolve, reject) => {
+    flight.waiters++;
+    let waiting = true;
+    const leave = () => {
+      if (!waiting) return false;
+      waiting = false;
+      signal?.removeEventListener('abort', cancel);
+      flight.waiters--;
+      return true;
+    };
+    const cancel = () => {
+      if (!leave()) return;
+      if (flight.waiters === 0) flight.controller.abort();
+      resolve({ updated: false, oid: '' });
+    };
+    flight.result.then((value) => { if (leave()) resolve(value); }, (error) => { if (leave()) reject(error); });
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+  });
   const cooldown = new Map<string, { lastAttemptAt: number; ttlMs: number; oid: string }>();
 
   const recordCooldown = (scopeKey: string, entry: { lastAttemptAt: number; ttlMs: number; oid: string }) => {
@@ -54,7 +74,7 @@ export function createRemoteRefRefresher({ createRepositoryGitContext, runGitCom
   return async function refreshRemoteRef(
     directory: string,
     ref: string,
-    { force = false, fetchBranch }: { force?: boolean; fetchBranch?: RemoteBranchFetcher | undefined } = {},
+    { force = false, prepareFetch, signal }: { force?: boolean; prepareFetch?: PrepareRemoteFetch; signal?: AbortSignal } = {},
   ): Promise<RefreshRemoteRefResult> {
     const trimmed = String(ref || '').trim();
     if (!trimmed || trimmed.startsWith('refs/heads/')) {
@@ -80,23 +100,28 @@ export function createRemoteRefRefresher({ createRepositoryGitContext, runGitCom
       .raw(['rev-parse', '--path-format=absolute', '--git-common-dir'])
       .then((value) => String(value || '').trim())
       .catch(() => '');
-    const scopeKey = `${commonDirRaw ? path.resolve(commonDirRaw) : path.resolve(repoRoot)}\0${remoteRef.remote}\0${remoteRef.branch}`;
+    if (signal?.aborted) return { updated: false, oid: '' };
+    const prepared = await prepareFetch?.(directory, remoteRef);
+    const scopeKey = `${commonDirRaw ? path.resolve(commonDirRaw) : path.resolve(repoRoot)}\0${remoteRef.remote}\0${remoteRef.branch}\0${prepared?.scope ?? ''}`;
 
     const pending = inFlight.get(scopeKey);
-    if (pending) {
-      return pending;
+    if (signal?.aborted) return { updated: false, oid: '' };
+    if (pending && !pending.controller.signal.aborted) {
+      return join(pending, signal);
     }
     const cached = cooldown.get(scopeKey);
     if (!force && cached && Date.now() - cached.lastAttemptAt < cached.ttlMs) {
       return { updated: false, oid: cached.oid };
     }
 
+    const controller = new AbortController();
     const task = (async (): Promise<RefreshRemoteRefResult> => {
       const before = await readCommitOid(git, remoteRef.fullRef);
       let succeeded = false;
       try {
-        if (fetchBranch) {
-          succeeded = await fetchBranch(directory, remoteRef);
+        if (prepared) {
+          await prepared.fetch(controller.signal);
+          succeeded = true;
         } else {
           const refspec = `+refs/heads/${remoteRef.branch}:${remoteRef.fullRef}`;
           const result = await runGitCommand(
@@ -122,19 +147,20 @@ export function createRemoteRefRefresher({ createRepositoryGitContext, runGitCom
 
       const after = succeeded ? await readCommitOid(git, remoteRef.fullRef) : before;
       const finishedAt = Date.now();
-      recordCooldown(scopeKey, {
+      if (!controller.signal.aborted) recordCooldown(scopeKey, {
         lastAttemptAt: finishedAt,
         ttlMs: succeeded ? REMOTE_REF_REFRESH_TTL_MS : REMOTE_REF_REFRESH_ERROR_TTL_MS,
         oid: after,
       });
       return { updated: Boolean(succeeded && after && after !== before), oid: after };
     })().finally(() => {
-      if (inFlight.get(scopeKey) === task) {
+      if (inFlight.get(scopeKey)?.controller === controller) {
         inFlight.delete(scopeKey);
       }
     });
 
-    inFlight.set(scopeKey, task);
-    return task;
+    const flight = { controller, result: task, waiters: 0 };
+    inFlight.set(scopeKey, flight);
+    return join(flight, signal);
   };
 }
