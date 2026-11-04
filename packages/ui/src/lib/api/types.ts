@@ -296,12 +296,9 @@ export type GitPathDiffBatchEntry =
   | { path: string; ok: true; diff: GitPathDiffResponse }
   | { path: string; ok: false; error: string; reason: GitPathUnavailableReason | null };
 
-export interface GetGitRangeDiffOptions {
-  base: string;
-  head: string;
+export interface GetGitRangeDiffOptions extends GetGitRangeFilesOptions {
   path?: string;
   contextLines?: number;
-  includeWorkingTree?: boolean;
   previousPath?: string;
 }
 
@@ -309,6 +306,7 @@ export interface GetGitRangeFilesOptions {
   base: string;
   head: string;
   includeWorkingTree?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface GitRangeFileEntry {

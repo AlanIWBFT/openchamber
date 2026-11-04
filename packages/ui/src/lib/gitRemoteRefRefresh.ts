@@ -8,7 +8,7 @@ const refreshRemoteRefSchema = z.object({
 
 export async function refreshGitRemoteRef(
   directory: string,
-  options: { ref: string; force?: boolean },
+  options: { ref: string; force?: boolean; signal?: AbortSignal },
 ): Promise<{ updated: boolean; oid: string }> {
   if (!directory || !options.ref) {
     return { updated: false, oid: '' };
@@ -16,6 +16,7 @@ export async function refreshGitRemoteRef(
 
   const response = await runtimeFetch('/api/git/refresh-remote-ref', {
     query: { directory },
+    ...(options.signal && { signal: options.signal }),
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ref: options.ref, force: options.force === true }),

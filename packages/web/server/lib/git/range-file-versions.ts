@@ -35,17 +35,17 @@ async function readWorkingFileVersion(repoRoot: string, repoPath: string) {
 
 interface RangeFileVersionsDeps {
   createRepositoryGitContext: (directory: string) => Promise<RepositoryGitContext & { directoryPath: string }>;
-  assertRangeRefsResolve: (git: SimpleGit, repoRoot: string, refs: string[]) => Promise<void>;
+  assertRangeRefsResolve: (git: SimpleGit, repoRoot: string, refs: string[], fetchMissingRef?: RangeOptions['fetchMissingRef']) => Promise<void>;
   getGitBinary: () => string;
 }
 
 export function createRangeFileVersionsReader({ createRepositoryGitContext, assertRangeRefsResolve, getGitBinary }: RangeFileVersionsDeps) {
-  return async function getRangeFileVersions(directory: string, { base, head, path: filePath, previousPath, includeWorkingTree = false }: RangeOptions = {}) {
+  return async function getRangeFileVersions(directory: string, { base, head, path: filePath, previousPath, includeWorkingTree = false, fetchMissingRef }: RangeOptions = {}) {
     const { directoryPath, repoRoot, git } = await createRepositoryGitContext(directory);
     const baseRef = String(base ?? '').trim();
     const headRef = String(head ?? '').trim();
     if (!baseRef || !headRef || !filePath) throw new Error('base, head and path are required');
-    await assertRangeRefsResolve(git, repoRoot, [baseRef, headRef]);
+    await assertRangeRefsResolve(git, repoRoot, [baseRef, headRef], fetchMissingRef);
     const checkout = includeWorkingTree ? await pinCheckedOutBranch(git, headRef) : null;
     const headCommit = checkout?.headCommit ?? (await git.raw(['rev-parse', '--verify', '--end-of-options', `${headRef}^{commit}`])).trim();
     const mergeBase = (await git.raw(['merge-base', baseRef, headCommit])).trim();
