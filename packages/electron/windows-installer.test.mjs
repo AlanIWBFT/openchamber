@@ -9,9 +9,8 @@ import {
   TEST_APP, buildTestInstaller, installedVersion, isRunning, killTree, leftovers, runInstaller, runOnceCommand, shortcutTargets, snapshot, startInstaller, startedVersion, uninstall, waitForExit,
 } from './scripts/windows-installer-harness.mjs';
 
-// Builds small installers from the real NSIS files and runs them, so it needs
-// Windows. .github/workflows/windows-installer.yml runs it.
-const windows = { skip: process.platform !== 'win32' && 'needs Windows' };
+// Installs machine-wide and mounts disposable volumes in windows-installer.yml.
+const windows = { skip: !(process.platform === 'win32' && process.env.CI) && 'needs a disposable elevated Windows runner' };
 const PRODUCT = TEST_APP.productName;
 const VERSION = "require('./resources/app.json').version";
 const UPDATE = ['--updated', '/S'];
@@ -114,8 +113,32 @@ test('an update replaces every file, keeps the folder and the shortcuts, and lea
   await installOld();
   await updateLater(installDir);
   const exe = path.join(installDir, `${PRODUCT}.exe`).toLowerCase();
-  assert.deepEqual(shortcutTargets(PRODUCT).map((target) => target.toLowerCase()), [exe, exe]);
+  assert.deepEqual(shortcutTargets(PRODUCT, { perMachine: true }).map((target) => target.toLowerCase()), ['', exe]);
   assert.ok(fs.existsSync(path.join(installDir, 'OpenCode.exe')));
+});
+
+test('a per-user install moves to the machine folder with its startup arguments', { ...windows, timeout: 300_000 }, async () => {
+  const userDir = path.join(root, 'previous user install');
+  const installer = await buildTestInstaller({
+    appDir: path.join(root, 'payload-old'), outDir: path.join(root, 'dist-user'), version: '1.0.0', perMachine: false,
+  });
+  const runKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+  const startup = (dir) => `"${path.join(dir, `${PRODUCT}.exe`)}" --hidden --profile "Test User"`;
+  const reg = (action, ...args) => execFileSync('reg.exe', [action, runKey, '/v', TEST_APP.appId, ...args], { encoding: 'utf8' });
+  await uninstall(installDir, PRODUCT);
+  await installFresh(installer, userDir);
+  try {
+    reg('add', '/t', 'REG_SZ', '/d', startup(userDir), '/f');
+    assert.equal(await runInstaller(installers.new, ['/S', `/D=${installDir}`]), 0);
+    assertWhole(installDir, 'new');
+    assert.equal(fs.existsSync(path.join(userDir, `${PRODUCT}.exe`)), false);
+    assert.deepEqual(shortcutTargets(PRODUCT), ['', '']);
+    assert.deepEqual(shortcutTargets(PRODUCT, { perMachine: true }), ['', path.join(installDir, `${PRODUCT}.exe`)]);
+    assert.equal(reg('query').split('REG_SZ').at(-1).trim(), startup(installDir));
+  } finally {
+    reg('delete', '/f');
+    await uninstall(userDir, PRODUCT);
+  }
 });
 
 test('an update killed while it swaps versions leaves one whole version', windows, async (t) => {
@@ -182,24 +205,12 @@ test('a full disk leaves the old version', windows, async () => {
   });
 });
 
-test('on a volume without transactions, Windows finishes an interrupted swap at the next sign-in', windows, async (t) => {
+test('on a volume without transactions an update leaves the original installation intact', windows, async () => {
   await withVolume('exfat', 1500, async (dir) => {
     await installOld(dir);
-    const child = startInstaller(installers.new, UPDATE);
-    while (isRunning(child) && fs.existsSync(path.join(dir, `${PRODUCT}.exe`))) await nextTurn();
-    assert.ok(isRunning(child), 'the swap ended before it could be interrupted');
-    await killTree(child);
-    t.diagnostic(`after the kill: ${installedVersion(dir, expectedFiles(dir))}`);
-    const [, command, args] = /^"(.+?)" (.+)$/.exec(runOnceCommand());
-    // Interrupted again before it unpacked the new version: the old one is back.
-    const again = startInstaller(command, args.split(' '));
-    while (isRunning(again) && runOnceCommand() !== '') await nextTurn();
-    assert.ok(isRunning(again), `the repair ended with ${again.exitCode} before it could be interrupted`);
-    await killTree(again);
+    assert.equal(await runInstaller(installers.new, UPDATE), 2);
+    assertWhole(dir, 'old');
     assert.equal(startedVersion(dir, PRODUCT, VERSION), '1.0.0');
-    assert.equal(await runInstaller(command, args.split(' ')), 0);
-    assertWhole(dir, 'new');
-    assert.deepEqual(leftovers(dir), []);
     assert.equal(runOnceCommand(), '');
   });
 });

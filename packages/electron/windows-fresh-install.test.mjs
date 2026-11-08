@@ -48,7 +48,8 @@ const buildInstaller = async (name, include) => {
       electronVersion: require('electron/package.json').version,
       directories: { output: outDir },
       win: { artifactName: `${NAME}-${name}.\${ext}` },
-      nsis: { oneClick: nsis.oneClick, perMachine: nsis.perMachine, include, uninstallerIcon: path.join(ELECTRON_DIR, nsis.uninstallerIcon) },
+      // Only the per-user template contains the folder lookup exercised here.
+      nsis: { oneClick: nsis.oneClick, perMachine: false, include, uninstallerIcon: path.join(ELECTRON_DIR, nsis.uninstallerIcon) },
     },
   });
   return path.join(outDir, `${NAME}-${name}.exe`);

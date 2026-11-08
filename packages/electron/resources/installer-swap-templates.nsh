@@ -7,14 +7,24 @@
 !macroundef extractUsing7za
 !macroundef installApplicationFiles
 
-# The old uninstaller runs only when the old version is in another folder,
-# which takes a manual install with /D.
+# installSection normally writes the icon directly into the old installation.
+# Extract it only in staging and restore the define for registryAddInstallInfo.
+!define STAGED_UNINSTALLER_ICON "${UNINSTALLER_ICON}"
+!undef UNINSTALLER_ICON
+
 !macro uninstallOldVersion ROOT_KEY
-  StrCpy $ownsInstallDir "0"
-  ReadRegStr $R0 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
-  ${if} $R0 == $INSTDIR
-    StrCpy $ownsInstallDir "1"
-  ${else}
+  !if "${ROOT_KEY}" == "SHELL_CONTEXT"
+    StrCpy $ownsInstallDir "0"
+    ReadRegStr $R0 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${if} $R0 == $INSTDIR
+      StrCpy $ownsInstallDir "1"
+    ${endIf}
+  !endif
+!macroend
+
+!macro uninstallOtherFolder ROOT_KEY
+  ReadRegStr $R0 ${ROOT_KEY} "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${if} $R0 != $INSTDIR
     Push "${ROOT_KEY}"
     Call uninstallOldVersion
     Push "${ROOT_KEY}"
@@ -37,7 +47,6 @@
 !endif
 
 !macro installApplicationFiles
-  Call undoInterruptedSwap
   # Left by an interrupted install.
   RMDir /r "${STAGED_DIR}"
   RMDir /r "${RETIRED_DIR}"
@@ -64,6 +73,7 @@
   ${endIf}
 
   File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
+  !define UNINSTALLER_ICON "${STAGED_UNINSTALLER_ICON}"
   File /oname=uninstallerIcon.ico "${UNINSTALLER_ICON}"
   !insertmacro linkProcessNames "${STAGED_DIR}"
   # Windows refuses to move a folder that is some process's current one.
@@ -85,6 +95,11 @@
       ${if} $swapError == 0
         Goto swapped
       ${endIf}
+      ${if} $swapError >= ${ERROR_TRANSACTIONAL_CONFLICT}
+      ${andIf} $swapError <= ${LAST_TRANSACTION_ERROR}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Windows could not replace OpenChamber in a file transaction. The previous installation is unchanged. Check that the installation drive supports NTFS transactions." /SD IDOK
+        Call abandonInstall
+      ${endIf}
       ${if} $R9 < 5
         Sleep 1000
         Goto trySwap
@@ -94,6 +109,14 @@
     Call abandonInstall
   swapped:
   RMDir "${STAGED_DIR}"
+  # electron-builder tests $appExe to choose --keep-shortcuts. The newly
+  # placed executable must not preserve links pointing at a different folder.
+  StrCpy $appExe ""
+  !insertmacro uninstallOtherFolder SHELL_CONTEXT
+  ${if} $installMode == "all"
+    !insertmacro uninstallOtherFolder HKEY_CURRENT_USER
+  ${endIf}
+  StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   SetOutPath $INSTDIR
 
   # The next update downloads only what differs from this file.

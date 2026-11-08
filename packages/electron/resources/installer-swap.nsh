@@ -133,72 +133,6 @@ Function swapInTransaction
   StrCpy $swapTransaction 0
 FunctionEnd
 
-# For volumes without transactions, such as ReFS and exFAT. An error is undone
-# here. An interruption is finished by Windows: it starts this installer again
-# at the next sign-in.
-Function swapWithoutTransaction
-  StrCpy $swapTransaction 0
-  ${if} $ownsInstallDir == "1"
-    WriteRegStr HKCU "${RUN_ONCE_KEY}" "${RUN_ONCE_NAME}" '"$EXEPATH" --updated /S'
-  ${endIf}
-  Call retireOldVersion
-  ${if} $swapError == 0
-    Call placeNewVersion
-    StrCpy $R8 $swapError
-    ${if} $swapError != 0
-    ${andIf} $ownsInstallDir == "1"
-      StrCpy $R0 "$INSTDIR"
-      StrCpy $R1 "${STAGED_DIR}"
-      StrCpy $R2 ""
-      Call moveEntries
-    ${endIf}
-  ${else}
-    StrCpy $R8 $swapError
-  ${endIf}
-  ${if} $R8 != 0
-    StrCpy $R0 "${RETIRED_DIR}"
-    StrCpy $R1 "$INSTDIR"
-    StrCpy $R2 ""
-    Call moveEntries
-  ${endIf}
-  StrCpy $swapError $R8
-  DeleteRegValue HKCU "${RUN_ONCE_KEY}" "${RUN_ONCE_NAME}"
-FunctionEnd
-
-# A swap without a transaction that was interrupted has left its RunOnce entry.
-# The old version comes back first, so a second interruption or a failed unpack
-# still leaves an app. A name that is in both folders is the new version's.
-Function undoInterruptedSwap
-  ReadRegStr $R0 HKCU "${RUN_ONCE_KEY}" "${RUN_ONCE_NAME}"
-  ${if} $R0 == ""
-    Return
-  ${endIf}
-  StrCpy $swapTransaction 0
-  # electron-builder has already written this one again, so it can be in all
-  # three folders.
-  ${if} ${FileExists} "${RETIRED_DIR}\uninstallerIcon.ico"
-    Delete "$INSTDIR\uninstallerIcon.ico"
-  ${endIf}
-  CreateDirectory "${STAGED_DIR}"
-  StrCpy $R0 "$INSTDIR"
-  StrCpy $R1 "${STAGED_DIR}"
-  StrCpy $R2 "${RETIRED_DIR}"
-  Call moveEntries
-  ${if} $swapError == 0
-    StrCpy $R0 "${RETIRED_DIR}"
-    StrCpy $R1 "$INSTDIR"
-    StrCpy $R2 ""
-    Call moveEntries
-  ${endIf}
-  ${if} $swapError != 0
-    # Something holds a file. Nothing is deleted, and the entry is left alone,
-    # so the next run can try again.
-    SetErrorLevel 2
-    Quit
-  ${endIf}
-  DeleteRegValue HKCU "${RUN_ONCE_KEY}" "${RUN_ONCE_NAME}"
-FunctionEnd
-
 Function swapVersions
   RMDir /r "${RETIRED_DIR}"
   ${if} ${FileExists} "${RETIRED_DIR}\*.*"
@@ -213,12 +147,26 @@ Function swapVersions
   IntOp $R6 $R6 & ${FILE_SUPPORTS_TRANSACTIONS}
   ${if} $R6 != 0
     Call swapInTransaction
-    # A broken transaction log or an encrypted folder refuses transactions on
-    # a volume that has them.
-    ${if} $swapError <= ${ERROR_TRANSACTIONAL_CONFLICT}
-    ${orIf} $swapError > ${LAST_TRANSACTION_ERROR}
+    Return
+  ${endIf}
+
+  # Only a first install into an empty destination can move files without TxF.
+  StrCpy $swapError ${LAST_TRANSACTION_ERROR}
+  ${if} $ownsInstallDir == "1"
+    Return
+  ${endIf}
+  FindFirst $R3 $R4 "$INSTDIR\*.*"
+  ${doWhile} $R4 != ""
+    ${if} $R4 != "."
+    ${andIf} $R4 != ".."
+    ${andIf} "$INSTDIR\$R4" != "${STAGED_DIR}"
+    ${andIf} "$INSTDIR\$R4" != "${RETIRED_DIR}"
+      FindClose $R3
       Return
     ${endIf}
-  ${endIf}
-  Call swapWithoutTransaction
+    FindNext $R3 $R4
+  ${loop}
+  FindClose $R3
+  StrCpy $swapTransaction 0
+  Call placeNewVersion
 FunctionEnd

@@ -15,7 +15,7 @@ export const TEST_APP = {
   productName: 'OpenChamber Update Test',
 };
 
-export const buildTestInstaller = async ({ appDir, outDir, version }) => {
+export const buildTestInstaller = async ({ appDir, outDir, version, arch = process.arch, include, perMachine }) => {
   const require = createRequire(import.meta.url);
   const { build, Platform, Arch } = require('electron-builder');
   const release = JSON.parse(fs.readFileSync(path.join(ELECTRON_DIR, 'package.json'), 'utf8'));
@@ -39,7 +39,8 @@ export const buildTestInstaller = async ({ appDir, outDir, version }) => {
       win: { icon: resource(release.build.win.icon), artifactName: 'update-test-${version}.${ext}' },
       nsis: {
         ...release.build.nsis,
-        include: resource(release.build.nsis.include),
+        perMachine: perMachine ?? release.build.nsis.perMachine,
+        include: include ?? resource(release.build.nsis.include),
         installerIcon: resource(release.build.nsis.installerIcon),
         uninstallerIcon: resource(release.build.nsis.uninstallerIcon),
         installerHeaderIcon: resource(release.build.nsis.installerHeaderIcon),
@@ -97,9 +98,9 @@ export const startedVersion = (dir, productName, script) => {
   return result.status === 0 ? result.stdout.trim() : 'does not start';
 };
 
-export const shortcutTargets = (productName) => JSON.parse(powershell(`
+export const shortcutTargets = (productName, { perMachine = false } = {}) => JSON.parse(powershell(`
   $shell = New-Object -ComObject WScript.Shell
-  $targets = @('Desktop', 'Programs') | ForEach-Object {
+  $targets = @(${perMachine ? "'CommonDesktopDirectory', 'CommonPrograms'" : "'Desktop', 'Programs'"}) | ForEach-Object {
     $link = Join-Path ([Environment]::GetFolderPath($_)) '${productName}.lnk'
     if (Test-Path -LiteralPath $link) { $shell.CreateShortcut($link).TargetPath } else { '' }
   }
