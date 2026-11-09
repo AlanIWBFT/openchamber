@@ -19,6 +19,7 @@ import { noteQuestionFormSnapshot } from "./recoverable-questions"
 import { readDirectoryWindowChildren } from "./session-lineage-loader"
 import { hasKnownCost } from "@/components/chat/work-status/subagentCost"
 import { streamGapRevision } from "./stream-gap"
+import { normalizePath } from "@/lib/pathNormalization"
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -162,8 +163,14 @@ async function initializeDirectory(input: DirectoryBootstrapInput, sessions: Pro
               commit({ session, limit: Math.max(session.length, current.limit) })
             }
           }
-          return selectHeldSessionStatuses(statuses, store.getState().session)
-        }, (session_status) => childCoverage && commit({ session_status, sessionStatusReady: true }))
+          const owned = store.getState().session.filter((session) => normalizePath(session.directory) === normalizePath(directory))
+          return selectHeldSessionStatuses(statuses, owned)
+        }, (session_status) => {
+          if (!childCoverage || input.isStale?.()) return false
+          const owners = new Map(store.getState().session.map((session) => [session.id, normalizePath(session.directory)]))
+          const scoped = Object.fromEntries(Object.entries(session_status).filter(([id]) => !owners.has(id) || owners.get(id) === normalizePath(directory)))
+          return commit({ session_status: scoped, sessionStatusReady: true })
+        })
       }, "active-session")
     }),
     read(async () => {
