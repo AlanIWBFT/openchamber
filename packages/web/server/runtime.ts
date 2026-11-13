@@ -2253,6 +2253,7 @@ const gracefulShutdownRuntime = createGracefulShutdownRuntime({
   sessionWarmingRuntime,
   sessionTodosRuntime,
   usageHistoryRuntime,
+  memoryDreaming,
   autoReviewRuntime,
   prWatchRuntime,
   extensionWaitsRuntime,
