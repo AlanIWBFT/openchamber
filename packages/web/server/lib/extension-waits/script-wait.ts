@@ -2,14 +2,12 @@ import { z } from 'zod';
 
 import { WAIT_SUMMARY_MAX } from '@openchamber/sdk';
 
-import { isOpenCodeOlderThan } from '../opencode/compatibility.js';
 import type { JsonValue } from '../shared/json-values.js';
 
 export const SCRIPT_SOURCE = 'script';
 export const SCRIPT_CODE_MAX = 8_000;
 const SCRIPT_AUTOMATION_NAME = 'OpenChamber script wait';
 export const scriptAutomationName = (owner: string) => `${SCRIPT_AUTOMATION_NAME} ${owner}`;
-const SCRIPT_MINIMUM_OPENCODE = '2.4.0';
 const MINUTES_MAX = 24 * 60;
 const HOURS_DEFAULT = 24;
 const HOURS_MAX = 7 * 24;
@@ -78,7 +76,7 @@ const automationSchema = z.object({
   state: z.object({ wake: z.string().optional(), error: z.string().optional() }).passthrough().nullish().catch(null),
 });
 const listedSchema = z.array(z.object({ id: z.string().min(1), name: z.string(), time: z.object({ created: z.number() }) }).passthrough());
-const infoSchema = z.object({ version: z.string() });
+const infoSchema = z.object({ version: z.string(), distribution: z.string(), capabilities: z.object({ scriptWait: z.boolean().optional() }).optional() });
 const errorBodySchema = z.object({ message: z.string().min(1) });
 const failureSchema = z.object({ status: z.number().optional(), detail: z.string().optional(), message: z.string().optional() });
 
@@ -98,13 +96,12 @@ export const openCodeRefusal = (cause: Parameters<typeof failureSchema.safeParse
 
 export const failureStatusOf = (cause: Parameters<typeof failureSchema.safeParse>[0]) => failureSchema.safeParse(cause).data?.status;
 
-export const readOpenCodeVersion = async (request: ScriptAutomationRequest) => infoSchema.safeParse(await request('/api/info', { method: 'GET' })).data?.version ?? null;
-
-export const supportsScripts = (version: string | null) => version !== null && !isOpenCodeOlderThan(version, SCRIPT_MINIMUM_OPENCODE);
-
-export const scriptsUnsupported = (version: string | null) => (version
-  ? `Script waits need OpenCode ${SCRIPT_MINIMUM_OPENCODE} or newer; this one is ${version}`
-  : 'Script waits need OpenCode, which could not be asked its version');
+export const readScriptCapability = async (request: ScriptAutomationRequest) => infoSchema.safeParse(await request('/api/info', { method: 'GET' })).data ?? null;
+type ScriptCapability = Awaited<ReturnType<typeof readScriptCapability>>;
+export const supportsScripts = (info: ScriptCapability) => info?.distribution === 'openchamber' && info.capabilities?.scriptWait === true;
+export const scriptsUnsupported = (info: ScriptCapability) => info
+  ? `This OpenCode backend (${info.version}) does not advertise script waits.`
+  : 'OpenCode could not be asked whether it supports script waits.';
 
 export const createScriptAutomation = async (request: ScriptAutomationRequest, input: { sessionID: string; args: ScriptArgs; owner: string }) => {
   const created = await request('/api/experimental/automation', {

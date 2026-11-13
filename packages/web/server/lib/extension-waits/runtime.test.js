@@ -68,10 +68,10 @@ const createOpenCode = () => {
   const admissions = eventLog();
   // `automations` holds the script waits' automations by id; `automationRefusal` set: creating one answers it.
   // `deleteFailures` counts the next deletes that answer 503; `hold` delays the next automation create until released.
-  const state = { active: {}, sessions: {}, admitted: admissions.events, seen: new Set(), automations: new Map(), created: [], automationRefusal: null, version: '2.4.1', deleteFailures: 0, hold: null };
+  const state = { active: {}, sessions: {}, admitted: admissions.events, seen: new Set(), automations: new Map(), created: [], automationRefusal: null, version: '2.4.1', scriptWait: true, deleteFailures: 0, hold: null };
   const fetchImpl = vi.fn(async (url, init = {}) => {
     const { pathname } = new URL(url);
-    if (pathname === '/api/info') return json({ version: state.version });
+    if (pathname === '/api/info') return json({ distribution: 'openchamber', version: state.version, capabilities: { scriptWait: state.scriptWait } });
     if (pathname === '/api/experimental/automation' && init.method !== 'POST') return json({ data: Array.from(state.automations.values()) });
     if (pathname === '/api/experimental/automation' && init.method === 'POST') {
       if (state.automationRefusal) return json(state.automationRefusal.body, state.automationRefusal.status);
@@ -123,7 +123,7 @@ const createService = ({ start = () => ({ ok: true, state: { checks: 0 }, label:
   return { calls: requests.events, proxyServiceRequest, checked: () => requests.waitFor((call) => call.path === '/waits/check') };
 };
 
-const createRuntime = async ({ dataDir, catalog = [guest()], service = createService(), openCode = createOpenCode(), timers, insideSpace, isSessionArchived = () => false, retryDelayMs = () => 5 } = {}) => {
+const createRuntime = async ({ dataDir, catalog = [guest()], service = createService(), openCode = createOpenCode(), timers, insideSpace, isSessionArchived, retryDelayMs = () => 5 } = {}) => {
   let eventHandler = () => {};
   const clock = { now: 1_000_000 };
   // `catalogError` set: the catalog read fails with it.
@@ -145,7 +145,8 @@ const createRuntime = async ({ dataDir, catalog = [guest()], service = createSer
     quietMs: 0,
     retryDelayMs,
     warn: () => {},
-    timers,
+    isSessionArchived,
+    ...(timers ? { timers } : {}),
     insideSpace,
     isSessionArchived,
   });
@@ -210,6 +211,29 @@ describe('isWaitProvider', () => {
 });
 
 describe('createExtensionWaitsRuntime', () => {
+  for (const state of ['unknown', 'invalid', 'archived', 'missing']) {
+    it(`never wakes a session whose archive state is ${state}`, async () => {
+      const isSessionArchived = vi.fn(async () => {
+        if (state === 'unknown') throw new Error('network unavailable');
+        if (state === 'missing') throw Object.assign(new Error('gone'), { _tag: 'SessionNotFoundError', status: 404 });
+        return state === 'archived' ? true : undefined;
+      });
+      const service = createService({ check: (body) => ({ results: body.waits.map((wait) => ({ id: wait.id, fired: true, summary: 'Ready' })) }) });
+      const { runtime, openCode, advance } = await createRuntime({ service, isSessionArchived });
+      await runtime.startWait({ sessionID: SESSION, directory: DIRECTORY, source: 'wait-kit/timer', args: { seconds: 5 } });
+      await advance();
+      if (state === 'unknown' || state === 'invalid') {
+        expect(await until(() => isSessionArchived.mock.calls.length > 8)).toBe(true);
+        expect(runtime.snapshot().waits).toHaveLength(1);
+        expect(openCode.state.admitted).toEqual([]);
+        isSessionArchived.mockResolvedValue(true);
+      }
+      expect(await until(() => runtime.snapshot().waits.length === 0)).toBe(true);
+      expect(openCode.state.admitted).toEqual([]);
+      if (state === 'missing' || state === 'archived') expect(isSessionArchived).toHaveBeenCalledTimes(1);
+    });
+  }
+
   it('starts a wait on the service, checks it, and wakes the session once when it fires', async () => {
     const service = createService({
       check: (body) => ({ results: body.waits.map((wait) => ({ id: wait.id, fired: true, summary: 'Five seconds passed' })) }),
@@ -737,10 +761,10 @@ describe('createExtensionWaitsRuntime', () => {
 
     it('is neither offered nor started on an OpenCode before 2.4', async () => {
       const { runtime, openCode } = await createRuntime({ catalog: [] });
-      openCode.state.version = '2.3.2';
+      openCode.state.scriptWait = false;
       expect((await runtime.listWaits(SESSION)).sources.map((source) => source.source)).toEqual(['timer']);
       await expect(startScript(runtime, { code: CODE, minutes: 5 })).rejects.toMatchObject({
-        status: 400, message: 'Script waits need OpenCode 2.4.0 or newer; this one is 2.3.2',
+        status: 400, message: 'This OpenCode backend (2.4.1) does not advertise script waits.',
       });
       expect(openCode.state.created).toHaveLength(0);
     });

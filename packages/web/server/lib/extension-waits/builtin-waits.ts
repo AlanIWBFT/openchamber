@@ -11,7 +11,7 @@ import {
   listScriptAutomations,
   openCodeRefusal,
   parseScriptArgs,
-  readOpenCodeVersion,
+  readScriptCapability,
   removeScriptAutomation,
   scriptsUnsupported,
   supportsScripts,
@@ -80,20 +80,20 @@ interface BuiltInWaitsOptions {
 }
 
 export function createBuiltInWaits({ request, owner, storedWaits, isSessionArchived, dropWait, timers, now, createId, isCurrent, endWait, failingReason, failureLimitMs, warn }: BuiltInWaitsOptions) {
-  let version: { value: string | null; at: number } | null = null;
+  let version: { value: Awaited<ReturnType<typeof readScriptCapability>>; at: number } | null = null;
   let collectTimer: CollectTimer | null = null;
   let collecting = false;
 
-  const openCodeVersion = async () => {
+  const scriptCapability = async () => {
     if (version && now() - version.at < VERSION_TTL_MS) return version.value;
-    const value = await readOpenCodeVersion(request).catch(() => null);
+    const value = await readScriptCapability(request).catch(() => null);
     version = value === null ? null : { value, at: now() };
     return value;
   };
 
   const sources = async () => {
     const builtIns: Array<typeof TIMER | typeof SCRIPT> = [TIMER];
-    if (supportsScripts(await openCodeVersion())) builtIns.push(SCRIPT);
+    if (supportsScripts(await scriptCapability())) builtIns.push(SCRIPT);
     return builtIns.map((source) => ({ ...source, params: { ...source.params } }));
   };
 
@@ -132,7 +132,7 @@ export function createBuiltInWaits({ request, owner, storedWaits, isSessionArchi
     const parsed = parseScriptArgs(readArgs(input.rawArgs));
     if (!parsed.ok) throw httpError(parsed.error, 400);
     const { args } = parsed;
-    const current = await openCodeVersion();
+    const current = await scriptCapability();
     if (!supportsScripts(current)) throw httpError(scriptsUnsupported(current), 400);
     let automationID;
     try {
@@ -184,8 +184,15 @@ export function createBuiltInWaits({ request, owner, storedWaits, isSessionArchi
 
   const checkScripts = async (due: Wait[]) => {
     const scripts = due.filter(isScript);
-    const archived = await Promise.all(scripts.map((wait) => Promise.resolve(isSessionArchived(wait.sessionID)).catch(() => false)));
-    await Promise.all(scripts.map((wait, index) => (archived[index] === true ? dropWait(wait).catch(() => undefined) : checkScript(wait))));
+    await Promise.all(scripts.map(async (wait) => {
+      let archived: unknown;
+      try { archived = await isSessionArchived(wait.sessionID); }
+      catch (cause) { archived = cause instanceof Error && '_tag' in cause && cause._tag === 'SessionNotFoundError' ? true : null; }
+      if (!isCurrent(wait)) return;
+      if (archived === true) return dropWait(wait).catch(() => undefined);
+      if (archived === false) return checkScript(wait);
+      wait.nextCheckAt = now() + scriptPollMs(wait);
+    }));
   };
 
   const release = (ended: Wait[]) => {
@@ -211,7 +218,7 @@ export function createBuiltInWaits({ request, owner, storedWaits, isSessionArchi
     if (collecting) return;
     collecting = true;
     try {
-      const current = await openCodeVersion();
+      const current = await scriptCapability();
       if (!supportsScripts(current)) {
         if (current === null) collectLater();
         return;

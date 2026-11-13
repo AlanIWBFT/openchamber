@@ -104,6 +104,7 @@ request, and each wait request carries that same idle stop.
   attempt's end. Attempts are spaced by `QUIET_MS` (500 ms). The id is saved
   before the send because a second attempt would otherwise mint another and
   OpenCode would admit the wake twice.
+- Unreadable or invalid archive state postpones delivery without spending a send attempt. Confirmed archive or a tagged missing session ends its waits without waking it.
 
 ## Persistence
 
