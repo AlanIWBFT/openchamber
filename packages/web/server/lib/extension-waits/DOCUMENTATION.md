@@ -105,6 +105,7 @@ request, and each wait request carries that same idle stop.
   before the send because a second attempt would otherwise mint another and
   OpenCode would admit the wake twice.
 - Unreadable or invalid archive state postpones delivery without spending a send attempt. Confirmed archive or a tagged missing session ends its waits without waking it.
+- Stop closes admission, unsubscribes, aborts outstanding requests and disarms timers. Flush joins service checks and wake attempts before the last write, within the host shutdown deadline.
 
 ## Persistence
 
