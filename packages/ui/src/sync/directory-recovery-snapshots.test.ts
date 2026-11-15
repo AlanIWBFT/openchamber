@@ -224,6 +224,17 @@ describe("directory recovery snapshots", () => {
     expect(await snapshot).toEqual({})
   })
 
+  test("deleting one session during a snapshot preserves the other session's pending request", async () => {
+    const store = source()
+    const response = deferred<FormRequest[]>()
+    const snapshot = readDirectoryFormSnapshot(store, () => response.promise, { sessionIDs: ["gone", "here"] })
+    store.setState({ sessionDeletedRevision: { gone: 2 } })
+    const here = { ...form, id: "form_here", sessionID: "here" }
+    response.resolve([{ ...form, sessionID: "gone" }, here])
+    await snapshot
+    expect(store.getState().form).toEqual({ here: [here] })
+  })
+
   test("new asks survive empty snapshots and supersede older copies of the same request", async () => {
     const store = source()
     const response = deferred<FormRequest[]>()

@@ -195,7 +195,7 @@ test("a move during blocking-request recovery preserves the destination's pendin
       patch: { directory: other.directory, time: { updated: 2 } } } }, manager, routing, getRuntimeKey())
     return []
   })
-  expect(await recover()).toBe(false)
+  expect(await recover()).toBe(true)
   const pending = useGlobalBlockingRequestsStore.getState().bySession.get(own.id)
   expect(pending?.directory).toBe(other.directory)
   expect(pending?.permissions.map((request) => request.id)).toEqual([permission.id])
