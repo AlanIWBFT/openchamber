@@ -188,7 +188,8 @@ function readBlockingSnapshot<T extends BlockingRequest>(
         if (request) snapshot.set(id, request)
         else snapshot.delete(id)
       }
-      return [...snapshot.values()].filter((request) => !removedSessions.has(request.sessionID) && (!isLive || isLive(request)))
+      const deleted = source.getState().sessionDeletedRevision
+      return [...snapshot.values()].filter((request) => !removedSessions.has(request.sessionID) && !deleted?.[request.sessionID] && (!isLive || isLive(request)))
     }
     const settled = options.settle ? await options.settle(reconcile()) : undefined
     if (invalidated) throw new Error("Location recovery invalidated")
