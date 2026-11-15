@@ -179,6 +179,57 @@ describe('share pages runtime', () => {
     expect(relayFake.relay.states).toHaveBeenCalledTimes(2);
   });
 
+  it('stops polling and new work, then retries an unconfirmed delivery under its saved id after restart', async () => {
+    const entered = Promise.withResolvers();
+    const delivery = Promise.withResolvers();
+    const first = await createHarness({ postSynthetic: vi.fn(async (_id, message) => {
+      entered.resolve(message.id);
+      return delivery.promise;
+    }) });
+    await first.runtime.createGroup({ sessionId: 'ses_1', callId: 'call_1', title: 'T', share: share({ recipients: ['Yulia'] }) });
+    const uploaded = await first.runtime.uploadDocument('ses_1', 'call_1', { html: '<p>Choose</p>' });
+    const recipient = uploaded.recipients[0];
+    await first.relayFake.answer(recipient.link, recipient.pin, { data: { pick: 'B' }, summary: 'B' });
+    const polling = first.runtime.poll();
+    const messageId = await entered.promise;
+    first.runtime.stop();
+    expect(first.heartbeats.size).toBe(0);
+    await expect(first.runtime.createGroup({ sessionId: 'ses_1', callId: 'new', title: 'T', share: share() })).rejects.toMatchObject({ statusCode: 503 });
+    delivery.reject(new Error('connection closed before acknowledgment'));
+    await polling;
+    await first.runtime.flush();
+    await first.runtime.poll();
+    expect(first.postSynthetic).toHaveBeenCalledOnce();
+    expect(first.relayFake.relay.close).not.toHaveBeenCalled();
+    const second = await createHarness({ dataDir: first.directory, relayFake: first.relayFake, postSynthetic: vi.fn(async () => {
+      throw Object.assign(new Error('already admitted'), { status: 409 });
+    }) });
+    await second.runtime.start();
+    expect(second.postSynthetic).toHaveBeenCalledExactlyOnceWith('ses_1', expect.objectContaining({ id: messageId }));
+    expect(second.relayFake.relay.close).toHaveBeenCalledOnce();
+    second.runtime.stop();
+    await second.runtime.flush();
+  });
+
+  it('retries the same delivery when saving its acknowledgment failed', async () => {
+    let fail = false;
+    const h = await createHarness({ failSaves: () => fail, postSynthetic: vi.fn(async () => { fail = true; }) });
+    await h.runtime.createGroup({ sessionId: 'ses_1', callId: 'call_1', title: 'T', share: share({ recipients: ['Yulia'] }) });
+    const uploaded = await h.runtime.uploadDocument('ses_1', 'call_1', { html: '<p>Choose</p>' });
+    const recipient = uploaded.recipients[0];
+    await h.relayFake.answer(recipient.link, recipient.pin, { summary: 'B' });
+    await h.runtime.poll();
+    expect(h.relayFake.relay.close).not.toHaveBeenCalled();
+    const messageId = h.postSynthetic.mock.calls[0][1].id;
+    fail = false;
+    h.postSynthetic.mockImplementation(async () => { throw Object.assign(new Error('already admitted'), { status: 409 }); });
+    await h.runtime.poll();
+    expect(h.postSynthetic.mock.calls[1][1].id).toBe(messageId);
+    expect(h.relayFake.relay.close).toHaveBeenCalledOnce();
+    h.runtime.stop();
+    await h.runtime.flush();
+  });
+
   it('uploads one sealed page per recipient, delivers an answer into the session, and closes it', async () => {
     const harness = await createHarness();
     const { runtime, relayFake, postSynthetic, broadcast } = harness;

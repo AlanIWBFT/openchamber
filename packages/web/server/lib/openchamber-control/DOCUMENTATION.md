@@ -251,6 +251,10 @@ constructor retains its existing `Object.assign` behavior.
   answered, `undelivered` while delivery fails); every change broadcasts `openchamber:render-later.updated`
   `{ revision, sessionID, pages[] }`, and the chat reads it through
   `packages/ui/src/sync/later-pages.ts` (`usePageAsk`).
+  Host shutdown closes admission, cancels archive/delivery requests and removes
+  timers and event subscriptions synchronously. Accepted answers and delivery ids
+  drain within the host's existing deadline. A restart retries saved undelivered
+  answers under the same ids; shutdown never waits for an unanswered page.
   Known limits: the OpenChamber server inside an isolated space refuses
   `answerLater` with `503`, as it refuses extension waits and `pr.watch`
   (`index.js` gives it no `laterPages`), because the host's chat reads later

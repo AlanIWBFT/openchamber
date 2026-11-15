@@ -111,7 +111,7 @@ trigger's own id. Before a wake is posted, `routeWake` (given by the server)
 is asked; it takes a trigger's wake and the wait ends as if delivered, and a
 throw is retried like a failed delivery. The server answers "not archived" for
 such an id. The extension sees that id as the wait's session.
-- Unreadable or invalid archive state postpones delivery without spending a send attempt. Confirmed archive or a tagged missing session ends its waits without waking it.
+
 - Stop closes admission, unsubscribes, aborts outstanding requests and disarms timers. Flush joins service checks and wake attempts before the last write, within the host shutdown deadline.
 
 ## Persistence

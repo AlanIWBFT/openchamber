@@ -1391,7 +1391,7 @@ const receivedPagesRuntime = createReceivedPagesRuntime({
   allowedBases: async () => allowedReceiveBases(await readSettingsFromDiskMigrated().catch(() => null)),
   broadcast: (event) => broadcastOpenChamberUiEvent(event),
 });
-globalMessageStreamHub.subscribeStatus((status) => {
+const stopBackgroundReportSubscription = globalMessageStreamHub.subscribeStatus((status) => {
   if (status?.type !== 'connect') return;
   void workflowRuntime.deliverPending();
   void workflowRuntime.resumeInterrupted();
@@ -2257,6 +2257,10 @@ const gracefulShutdownRuntime = createGracefulShutdownRuntime({
   autoReviewRuntime,
   prWatchRuntime,
   extensionWaitsRuntime,
+  laterPagesRuntime,
+  sharePagesRuntime,
+  notificationTriggerRuntime,
+  stopBackgroundReportSubscription,
   messageQueueRuntime,
   mergeFollowRuntime,
   dispatchResultsRuntime,
