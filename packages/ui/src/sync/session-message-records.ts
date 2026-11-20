@@ -2,6 +2,7 @@ import React, { useRef, useCallback } from "react"
 import type { StoreApi } from "zustand"
 import type { Message, Part } from "@/lib/opencode/model"
 import { isVSCodeRuntime } from "@/lib/desktop"
+import { isInvisibleText } from "@/lib/invisibleText"
 import { isShownInPlace } from "@/lib/opencode/tools"
 import { hasUiBlock } from "@/components/chat/lib/turns/liveActivity"
 import { isMobileSurfaceRuntime } from "@/lib/runtimeSurface"
@@ -155,7 +156,7 @@ const hasTaskSessionIdentityChange = (previous: Part[], current: Part[] | undefi
   return previousTaskCount !== currentTaskCount
 }
 
-const isShownPart = (part: Part): boolean => (part.type === "text" && hasUiBlock(part.text)) || (part.type === "tool" && isShownInPlace(part.tool, part.state))
+const isShownPart = (part: Part): boolean => part.type === "text" ? !isInvisibleText(part.text) : part.type === "tool" && isShownInPlace(part.tool, part.state)
 
 const hasMessageStructureChange = (previous: Part[], current: Part[] | undefined): boolean => {
   if (previous === current) return false
@@ -165,6 +166,7 @@ const hasMessageStructureChange = (previous: Part[], current: Part[] | undefined
   return before.length !== after.length || before.some((part, index) => {
     const next = after[index]
     return part.id !== next.id || part.type !== next.type
+      || (part.type === "text" && next.type === "text" && hasUiBlock(part.text) !== hasUiBlock(next.text))
       || (part.type === "tool" && next.type === "tool" && part.state.status !== next.state.status)
   })
 }
