@@ -48,7 +48,11 @@ describe('chat quote anchors', () => {
             const scope = renderRoot('<div data-message-id="source"><div data-ui-render-message="source" data-ui-render-part="first">the same text</div><div data-ui-render-message="source" data-ui-render-part="second">the same text</div></div>');
             const first = findUiRenderQuoteRoot(scope, 'source', 'first')!;
             const second = findUiRenderQuoteRoot(scope, 'source', 'second')!;
-            const anchor = chatQuoteAnchorSchema.parse({ ...captureChatQuoteAnchor(second, selectText(second, 'same text'))!, page: { partId: 'second', kind: 'ui' } });
+            const anchor = chatQuoteAnchorSchema.parse(captureChatQuoteAnchor([scope], selectText(second, 'same text')));
+            expect(anchor.page).toEqual({ partId: 'second', kind: 'ui' });
+            first.before('newly expanded tool output'.repeat(10));
+            const source = findUiRenderQuoteRoot(scope, 'source', anchor.page!.partId)!;
+            expect(resolveChatQuoteAnchor(source, anchor)?.startContainer.parentElement === second).toBe(true);
 
             scope.innerHTML = '<div data-message-id="final"><div data-chat-quote-root></div></div>';
             const finalRoot = scope.querySelector('[data-chat-quote-root]')!;
