@@ -6,6 +6,19 @@ import { explicitServiceBundler } from './service-bundler.mjs';
 export const sourceRootFor = (repo, env) => fs.realpathSync(env.OPENCHAMBER_OPENCODE_SOURCE_DIR || path.resolve(repo, '..', 'opencode'));
 export const cachePath = (electron) => path.join(electron, '.cache', 'opencode-server', 'fork-inputs.json');
 
+export const serviceRecipe = (repo) => [
+  'packages/electron/scripts/prepare-opencode-server.mjs',
+  'packages/electron/scripts/run-prepare-opencode-server.mjs',
+  'packages/electron/scripts/target-architecture.mjs',
+  'packages/web/scripts/prepare-opencode-server.mjs',
+  'packages/web/scripts/retry-kind-plugin.mjs',
+  'packages/web/scripts/wildcard-match-plugin.mjs',
+  'scripts/lib/bun-executable.mjs',
+  'scripts/lib/service-bundler.mjs',
+  'scripts/lib/fork-server-inputs.mjs',
+  'scripts/lib/fork-server-helpers.mjs',
+].map(file => path.join(repo, file));
+
 const hashLines = (output, count) => {
   const hashes = [...output.matchAll(/^\\?([0-9a-f]{32})\s/gim)].map(match => match[1]);
   if (hashes.length !== count) throw new Error('xxhsum did not hash every OpenCode bundle input');
@@ -68,7 +81,8 @@ export function recordForkInputs(electron, source, inputs, extra, bundler = expl
   const sorted = [...files].sort();
   const ids = inputIds(sorted, source);
   const stamp = execFileSync('git', ['hash-object', '--stdin'], { cwd: source, input: JSON.stringify([sorted, ids]), encoding: 'utf8', windowsHide: true }).trim();
-  const commit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: source, encoding: 'utf8', windowsHide: true }).trim();
+  const commit = process.env.OPENCHAMBER_OPENCODE_SOURCE_COMMIT || execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: source, encoding: 'utf8', windowsHide: true }).trim();
+  if (!/^[a-f\d]{40}$/i.test(commit)) throw new Error('Expected the full OpenCode source commit');
   const dest = cachePath(electron);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, JSON.stringify({ root: source, stamp, ids, files: sorted, bundler }));

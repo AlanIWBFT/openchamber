@@ -117,10 +117,6 @@ Web and Electron resolve both the @parcel/watcher wrapper and its native binary 
 OpenCode calls a plugin's `session.retry` hook for turns and for compaction summaries alike and does not say which one failed, although the request builder knows and passes `kind` to its other hooks. Limit failover needs it (`server/lib/limit-failover/DOCUMENTATION.md`, *Why the retry event names the request kind*). `retryKindPlugin` in `packages/web/scripts/retry-kind-plugin.mjs` adds the same `kind` to the retry event. For a summary it also adds `sessionModel`, the model the session itself resolved to, because OpenCode may run the summary on the `compaction` agent's model or fall back to the session's, and only `selectModel` in `session/compaction.ts` knows which. It writes to the event itself, because OpenCode reads the hook's decision back from that object. Bundling fails when either place changes: port the rewrite, or drop each field once OpenCode's `SessionRetry` carries it. External OpenCode binaries do not include this patch.
 
 
-### Why the server closes a Windows folder watch itself
-
-On Windows, `fs.watch` on a folder that is then deleted reports the folder's own absolute path without end, in Node and in Bun, and takes a whole core, mostly in the kernel (measured on 2026-11-25: Node 24.20, Bun 1.4.3, OpenCode 2.3.0). OpenCode watches `.git` and the parents of its config files this way, so deleting a project or worktree it has open was enough. `windows-folder-watch.mjs` wraps `fs.watch` before OpenCode loads and closes the watch at the first such event; ordinary events carry a relative name. A folder recreated at the same path is not watched again by that subscription, which matches a deleted folder on other platforms. Turning OpenCode's watcher off instead (`OPENCODE_DISABLE_FILEWATCHER`) would lose live config, skill and branch updates. The wrapper works on Node, which runs the bundle, and leaves watches with a non-UTF-8 encoding alone, where a relative name can decode to an absolute-looking one. An OpenCode the app does not bundle, including the Bun CLI, is not covered.
-
 ### Why the server checks for a free inotify instance on Linux
 
 Linux gives each user a fixed number of inotify instances (`fs.inotify.max_user_instances`, often 128). With none left, `@parcel/watcher` (2.5.1, unchanged in 2.6.0) blocks the calling thread for ever: `Backend::run()` waits for a start signal that `InotifyBackend::start()` skips when `inotify_init1` fails (parcel-bundler/watcher#159). In OpenCode that is the main thread, so it stops answering and ignores SIGTERM, and its own 10 second limit on the call never fires.
@@ -131,9 +127,9 @@ The native watcher drops its instance with its last subscription, and every new 
 
 An OpenCode the app does not bundle has no guard. When no instance is free at its launch, `launch-notices.ts` starts it with `OPENCODE_FILEWATCHER_DISABLE=1`. It can still freeze if the instances run out later.
 
-### Why an unchanged `HEAD` is not reported on Windows
+### Why Windows folder subscriptions and Git HEAD notifications are filtered
 
-Windows reports an access-time update as a change, so reading `.git/HEAD` can look like a branch switch, and OpenCode answers every `HEAD` event with git commands that read the file again (8 per event, measured on 2.3.0 and 2.4.1). The bundler rewrites OpenCode's own file watch to ask `createHeadGuard`, which drops the event when the file's identity, size and modification time are unchanged. The check sits in OpenCode's callback and not in the `fs.watch` wrapper, so plugins' watches keep every event. It compares metadata and not content, because reading the file would move its access time again. The first event always passes, so a switch made while the watch starts is not lost, and the filter applies only under a `.git` folder. A reftable repository keeps a placeholder in `HEAD` and is left unfiltered. Bundling fails when the code it rewrites is gone.
+On Windows a native folder watch can report its own absolute path repeatedly after deletion. The fork closes that subscription on the first such event. Reads of `.git/HEAD` can also resemble branch updates: the fork compares the inode, size and modification time of a normal HEAD, letting the first event and real changes through. A reftable placeholder is never filtered. These rules live in OpenCode's `packages/core/src/filesystem/watch-parent.ts`, used by its native watcher for both CLI and packaged service. No global `fs.watch` wrapper or build-time source rewrite is required.
 
 ### Why the bundle carries OpenCode's 1.x import
 
@@ -217,6 +213,8 @@ Before a shell command runs, OpenCode checks it against the permission pattern i
 ### Bundling from the local OpenCode fork
 
 Set `OPENCHAMBER_OPENCODE_BUN_RUNTIME` to choose the Bun executable that makes the service package. An invalid path fails before preparation. A change to the selected executable invalidates an automatically prepared fork bundle. The packaged server still runs on Electron's Node runtime.
+
+With no explicit CLI or service selection on Windows, dev tooling checks each helper's sources and output before reusing the service bundle. Core builds the Recycle Bin DLL. Editing one helper rebuilds only that helper.
 
 The fork checkout already applies `patches/pacote@21.5.1.patch`, including the Git fallback for private repositories. The bundler consumes that patched dependency directly.
 
