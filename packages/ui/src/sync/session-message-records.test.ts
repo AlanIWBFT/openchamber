@@ -180,8 +180,8 @@ describe('buildSessionMessageRecordsSnapshot', () => {
       'assistant_1',
     );
 
-    const assistant1FinalParts = [textPart('assistant_1_final', 'final')];
-    const assistant2LiveParts = [textPart('assistant_2_live', 'live')];
+    const assistant1FinalParts = [textPart('assistant_1_initial', 'final')];
+    const assistant2LiveParts = [textPart('assistant_2_initial', 'live')];
     const next = buildSessionMessageRecordsSnapshot(
       state({
         message: { ses_1: messages },
@@ -198,6 +198,20 @@ describe('buildSessionMessageRecordsSnapshot', () => {
 
     expect(next.byId.get('assistant_1')?.parts).toBe(assistant1FinalParts);
     expect(next.byId.get('assistant_2')?.parts).toBe(assistant2InitialParts);
+  });
+
+  test('publishes the first visible prose after a Steer without publishing every token', () => {
+    const assistant = message('answer', 'assistant');
+    const messages = [message('original', 'user'), assistant, message('steer', 'user', undefined, 2)];
+    const tools: Part[] = ['a', 'b'].map(id => ({ type: 'tool', id, callID: id, tool: 'read', sessionID: 'ses_1', messageID: assistant.id,
+      state: { status: 'completed', input: {}, output: '', metadata: {}, time: { start: 1, end: 2 } } }));
+    const snapshot = (text: string, previous?: ReturnType<typeof buildSessionMessageRecordsSnapshot>) => buildSessionMessageRecordsSnapshot(
+      state({ message: { ses_1: messages }, part: { answer: [...tools, { ...textPart('prose', text), messageID: assistant.id }] } }), 'ses_1', previous, true, assistant.id);
+    const before = snapshot('');
+    const appeared = snapshot('Update', before);
+    expect(before.byId.get(assistant.id)?.parts.at(-1)).toMatchObject({ text: '' });
+    expect(appeared.byId.get(assistant.id)?.parts.at(-1)).toMatchObject({ text: 'Update' });
+    expect(snapshot('Updated again', appeared)).toBe(appeared);
   });
 
   test('publishes task session identity while other streaming part updates are suspended', () => {
