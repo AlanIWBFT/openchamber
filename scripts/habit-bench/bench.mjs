@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { GIT_ENV, REPO_ROOT, api, createInstance, git, interruptAll, listFiles, log, parseModel, scrubCredentials, sleep, stopAndWait } from '../lib/bench-instance.mjs';
+import { GIT_ENV, REPO_ROOT, api, assertLiveBenchmarkSupported, createInstance, git, interruptAll, listFiles, log, parseModel, scrubCredentials, sleep, stopAndWait } from '../lib/bench-instance.mjs';
 import { CASES } from './cases.mjs';
 
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -313,6 +313,7 @@ const selectCases = (options) => {
 };
 
 const runBench = async (options) => {
+  assertLiveBenchmarkSupported();
   const model = parseModel(String(options.model ?? 'claude-agent/opus'));
   const cases = selectCases(options);
   const samples = Number.parseInt(options.samples ?? '3', 10);

@@ -56,7 +56,12 @@ export const listFiles = (root, skip) => {
 
 // `instances` gets the instance before anything can fail, so the one cleanup
 // path stops its server and deletes its folder, credential copies included.
+export const assertLiveBenchmarkSupported = () => {
+  if (process.platform === 'win32') throw new Error('Live model benchmarks are not supported on Windows: stopping an instance requires POSIX process groups. Use saved runs instead.');
+};
+
 export const createInstance = async ({ mode, apiPort, models, instances, writeProject, writeConfig, folderPrefix = 'tool-use-bench', env: extraEnv = {} }) => {
+  assertLiveBenchmarkSupported();
   const providers = [...new Set(models.map((model) => model.providerID))];
   const apiBase = `http://localhost:${apiPort}`;
   if (await fetch(apiBase).then(() => true, () => false)) throw new Error(`Port ${apiPort} is taken; pass another --port`);

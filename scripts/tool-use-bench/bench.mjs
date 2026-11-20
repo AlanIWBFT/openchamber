@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { api, createInstance, git, interruptAll, listFiles, log, parseModel, scrubCredentials, sleep, stopAndWait } from '../lib/bench-instance.mjs';
+import { api, assertLiveBenchmarkSupported, createInstance, git, interruptAll, listFiles, log, parseModel, scrubCredentials, sleep, stopAndWait } from '../lib/bench-instance.mjs';
 
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CASES = JSON.parse(fs.readFileSync(path.join(BENCH_DIR, 'cases.json'), 'utf8'));
@@ -245,6 +245,7 @@ const runError = (stop) => {
 // ---------------------------------------------------------------- commands
 
 const run = async (options) => {
+  assertLiveBenchmarkSupported();
   if (!options.models) throw new Error('--models provider/model[#variant],... is required');
   const models = String(options.models).split(',').map(parseModel);
   // OpenChamber puts its tools behind Code Mode with no setting for it; the
