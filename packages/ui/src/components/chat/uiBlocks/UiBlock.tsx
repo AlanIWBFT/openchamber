@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { MarkdownContent } from '../MarkdownRenderer';
 import { MarkdownPresentationContext } from '../markdown/MarkdownPresentationContext';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { blockNumber, display, formatNumber, formatWithUnit, unitLeads, unitSuffix } from './numberFormat';
 import { axisTicks } from './axisTicks';
 import { ExtensionBlockFrame } from './ExtensionBlockFrame';
 import { useExtensionBlocks } from './useExtensionBlocks';
@@ -105,17 +106,6 @@ const toneFill = {
   warning: 'bg-[var(--status-warning-background)]',
   error: 'bg-[var(--status-error-background)]',
 } satisfies Record<Tone, string>;
-
-const numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 20 });
-const formatNumber = (value: number) => numberFormat.format(value).replace(/,/g, ' ');
-const unitSuffix = (unit?: string) => (!unit ? '' : /^[%°]/.test(unit) ? unit : ` ${unit}`);
-const unitLeads = (unit?: string) => unit === '$' || unit === '£';
-const formatWithUnit = (value: number, unit?: string) => (unitLeads(unit) ? `${unit}${formatNumber(value)}` : `${formatNumber(value)}${unitSuffix(unit)}`);
-const number = z.number();
-const display = (value: string | number) => {
-  const parsed = number.safeParse(value);
-  return parsed.success ? formatNumber(parsed.data) : String(value);
-};
 
 function useBlockProps<S extends z.ZodType>(schema: S, props: BlockValue): z.infer<S> | null {
   const parsed = schema.safeParse(props);
@@ -393,14 +383,14 @@ function KeyValue({ props }: NodeProps) {
   );
 }
 
-const tableCell = (cell: string | number | undefined) => (cell === undefined ? '' : number.safeParse(cell).success
+const tableCell = (cell: string | number | undefined) => (cell === undefined ? '' : blockNumber.safeParse(cell).success
   ? display(cell)
   : String(cell).replace(/(\\*)\|/g, (match, slashes: string) => (slashes.length % 2 ? match : `${slashes}\\|`)).replace(/\r?\n/g, ' '));
 
 function Table({ props }: NodeProps) {
   const value = useBlockProps(blockProps.Table, props);
   if (!value || value.columns.length === 0) return null;
-  const numeric = value.columns.map((_, index) => value.rows.length > 0 && value.rows.every((row) => number.safeParse(row[index]).success));
+  const numeric = value.columns.map((_, index) => value.rows.length > 0 && value.rows.every((row) => blockNumber.safeParse(row[index]).success));
   const lines = [
     `| ${value.columns.map((column) => tableCell(column)).join(' | ')} |`,
     `| ${numeric.map((isNumeric) => (isNumeric ? '---:' : '---')).join(' | ')} |`,

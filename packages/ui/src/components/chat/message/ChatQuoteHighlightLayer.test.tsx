@@ -84,7 +84,7 @@ test('loads an older quote source before scrolling to it', async () => {
                         events.push(`scroll:${messageId}`);
                         return true;
                     }}
-                    scrollToUiPageRow={() => { pageRowScrolls += 1; return true; }}
+                    scrollToUiPageRow={(messageId, partId) => { events.push(`page:${messageId}:${partId}`); pageRowScrolls += 1; return true; }}
                 />
                 </ChatColumnSessionContext.Provider>,
             );
@@ -160,6 +160,7 @@ test('loads an older quote source before scrolling to it', async () => {
             revealHandler?.('page-source', { text: 'rendered text', prefix: '', suffix: '', start: 0, page: { partId: 'page', kind: 'ui' } });
         });
         expect(pageRowScrolls).toBe(1);
+        expect(events).toContain('page:page-source:page');
         const pageRow = document.createElement('div');
         pageRow.innerHTML = '<div data-ui-render-message="page-source" data-ui-render-part="page"><pre data-chat-quote-pending>raw program</pre></div>';
         scrollNode.append(pageRow);

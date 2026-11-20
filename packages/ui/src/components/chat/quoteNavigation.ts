@@ -1,5 +1,45 @@
 import type { MessageListHandle } from './MessageList';
 import type { LinkedMessageState } from '@/hooks/useChatTimelineScroll';
+import type { RenderRow } from './timeline/types';
+import { getLiveFinalMessage, getShownPages } from './lib/turns/liveActivity';
+import type { TurnRecord } from './lib/turns/types';
+import { isEmptyTextPart } from './message/partUtils';
+
+export function findPageRow(rows: readonly RenderRow[], turn: TurnRecord | undefined, folded: boolean, messageId: string, partId: string): number {
+    if (folded && turn) {
+        const final = getLiveFinalMessage(turn.assistantMessages);
+        const hoisted = getShownPages(turn.assistantMessages, final).some(part => part.id === partId && part.messageID === messageId);
+        if (hoisted) {
+            if (final) {
+                const firstText = final.parts.find(part => part.type === 'text' && !isEmptyTextPart(part));
+                if (firstText && rows.some(row => row.kind === 'turn-message' && row.final && row.messageId === final.info.id)) {
+                    return findPageSliceRow(rows, final.info.id, firstText.id);
+                }
+            } else {
+                const pageRow = rows.findIndex(row => row.kind === 'turn-pages' && row.entry.turn.turnId === turn.turnId);
+                if (pageRow >= 0) return pageRow;
+            }
+        }
+    }
+    return findPageSliceRow(rows, messageId, partId);
+}
+
+function findPageSliceRow(rows: readonly RenderRow[], messageId: string, partId: string): number {
+    return rows.findIndex(row => {
+        if (row.kind !== 'turn-message' || row.messageId !== messageId) return false;
+        const parts = row.entry.turn.assistantMessages.find(message => message.info.id === messageId)?.parts;
+        const position = parts?.findIndex(part => part.id === partId) ?? -1;
+        if (!parts || position < 0) return false;
+        const { from, to } = row.slice ?? {};
+        if (from) {
+            const start = parts.findIndex(part => part.id === from.partId);
+            if (start < 0 || position < start) return false;
+        }
+        if (!to) return true;
+        const end = parts.findIndex(part => part.id === to.partId);
+        return position < end || (position === end && to.offset > 0);
+    });
+}
 
 type SessionKeyRef = { current: string | null };
 type LoadHistoryUntilMessage = (messageId: string, options: { maxBatches: number }) => Promise<boolean>;

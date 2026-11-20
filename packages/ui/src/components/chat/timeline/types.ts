@@ -32,7 +32,7 @@ export type TimelineScrollContainerProps = {
 
 export interface MessageListHandle {
     resolveUiPageMessageId: (messageId: string, partId: string) => string;
-    scrollToUiPageRow: (messageId: string) => boolean;
+    scrollToUiPageRow: (messageId: string, partId: string) => boolean;
     scrollToTurnId: (turnId: string, options?: { behavior?: ScrollBehavior }) => boolean;
     scrollToMessageId: (messageId: string, options?: { behavior?: ScrollBehavior }) => boolean;
     captureViewportAnchor: () => MessageViewportAnchor | null;

@@ -59,7 +59,7 @@ interface ChatQuoteHighlightLayerProps {
     loadHistoryUntilMessage: (messageId: string) => Promise<boolean>;
     scrollToMessage: (messageId: string, options?: { behavior?: ScrollBehavior }) => Promise<boolean>;
     resolveUiPageMessageId?: (messageId: string, partId: string) => string;
-    scrollToUiPageRow?: (messageId: string) => boolean;
+    scrollToUiPageRow?: (messageId: string, partId: string) => boolean;
 }
 
 function markAtPoint(ranges: Map<string, Range[]>, x: number, y: number): string | null {
@@ -254,9 +254,11 @@ export const ChatQuoteHighlightLayer = React.memo(function ChatQuoteHighlightLay
             const loaded = await loadHistoryUntilMessageRef.current(messageId).catch(() => false);
             if (!loaded || !isCurrent()) return;
 
+            const targetMessageId = anchor.page ? resolveUiPageMessageIdRef.current?.(messageId, anchor.page.partId) ?? messageId : messageId;
+            const scrollToPage = () => anchor.page !== undefined && scrollToUiPageRowRef.current?.(messageId, anchor.page.partId) === true;
             if (anchor.page && anchor.page.kind !== 'ui') {
                 const { partId } = anchor.page;
-                await scrollToMessage(messageId, { behavior: 'auto' }).catch(() => false);
+                if (!scrollToPage()) await scrollToMessage(targetMessageId, { behavior: 'auto' }).catch(() => false);
                 for (let attempt = 0; attempt < REVEAL_ATTEMPTS; attempt += 1) {
                     await nextFrame();
                     if (!isCurrent()) return;
@@ -264,12 +266,9 @@ export const ChatQuoteHighlightLayer = React.memo(function ChatQuoteHighlightLay
                 }
                 return;
             }
-            const targetMessageId = anchor.page?.kind === 'ui'
-                ? resolveUiPageMessageIdRef.current?.(messageId, anchor.page.partId) ?? messageId
-                : messageId;
             const uiRoot = anchor.page && scrollNode ? findUiRenderQuoteRoot(scrollNode, messageId, anchor.page.partId) : null;
             const mounted = uiRoot !== null || (scrollNodeRef.current ? findChatQuoteRoots(scrollNodeRef.current, messageId).length > 0 : false);
-            let pageRowRequested = anchor.page?.kind === 'ui' && uiRoot === null && scrollToUiPageRowRef.current?.(messageId) === true;
+            let pageRowRequested = uiRoot === null && scrollToPage();
             const scrolled = uiRoot !== null || pageRowRequested
                 || await scrollToMessage(targetMessageId, { behavior: 'auto' }).catch(() => false);
             if (!isCurrent() || !scrollNode) return;
@@ -280,7 +279,7 @@ export const ChatQuoteHighlightLayer = React.memo(function ChatQuoteHighlightLay
                 if (!isCurrent()) { cancel(); return; }
                 const pageRoot = anchor.page ? findUiRenderQuoteRoot(scrollNode, messageId, anchor.page.partId) : null;
                 const roots = anchor.page ? pageRoot ? [pageRoot] : [] : findChatQuoteRoots(scrollNode, messageId);
-                if (anchor.page?.kind === 'ui' && roots.length === 0 && !pageRowRequested && scrollToUiPageRowRef.current?.(messageId)) {
+                if (roots.length === 0 && !pageRowRequested && scrollToPage()) {
                     pageRowRequested = true;
                     return;
                 }

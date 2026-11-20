@@ -49,8 +49,8 @@ export const useColumnQuoteNavigation = ({
     const resolveUiPageMessageId = React.useCallback((messageId: string, partId: string) => (
         messageListRef.current?.resolveUiPageMessageId(messageId, partId) ?? messageId
     ), [messageListRef]);
-    const scrollToUiPageRow = React.useCallback((messageId: string) => (
-        messageListRef.current?.scrollToUiPageRow(messageId) ?? false
+    const scrollToUiPageRow = React.useCallback((messageId: string, partId: string) => (
+        messageListRef.current?.scrollToUiPageRow(messageId, partId) ?? false
     ), [messageListRef]);
 
     return { chatQuoteHighlights, loadQuoteSource, scrollToQuoteSource, resolveUiPageMessageId, scrollToUiPageRow };

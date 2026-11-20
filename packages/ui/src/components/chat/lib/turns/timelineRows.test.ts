@@ -5,6 +5,7 @@ import { projectTurnRecords } from './projectTurnRecords';
 import { buildTimelineRows, type TimelineRowsOptions } from './timelineRows';
 import type { TimelineEntry } from './timelineEntries';
 import type { ChatMessageEntry } from './types';
+import { findPageRow } from '../../quoteNavigation';
 
 const paragraph = (index: number) => `Paragraph ${index} explains one more step of the call sequence in plain words, long enough to wrap.\n\n`;
 const longAnswer = Array.from({ length: 60 }, (_, index) => paragraph(index)).join('');
@@ -98,6 +99,24 @@ describe('buildTimelineRows', () => {
         const rows = buildTimelineRows([turnEntry([assistant('step', calls)])], summary, []);
         expect(rows.map((row) => row.key)).toEqual(['turn:user', 'step:step', 'step:step:read-24:0']);
         expect(rows[1]?.kind === 'turn-message' && rows[1].slice).toEqual({ to: { partId: 'read-24', offset: 0 }, index: 0, count: 2 });
+    });
+
+    test('a quote on a later page targets its virtual slice', () => {
+        const calls = Array.from({ length: 24 }, (_, index) => ({ ...readPart, id: `read-${index}` }));
+        const page = { ...readPart, tool: 'openchamber_render', id: 'page' };
+        const rows = buildTimelineRows([turnEntry([assistant('step', [...calls, page])])], summary, []);
+        expect(rows[findPageRow(rows, undefined, false, 'step', page.id)]?.key).toBe('step:step:page:0');
+        expect(findPageRow(rows, undefined, false, 'other-message', page.id)).toBe(-1);
+    });
+
+    test('a page hoisted within the same final message belongs to the first slice of the answer text', () => {
+        const calls = Array.from({ length: 24 }, (_, i) => ({ ...readPart, id: `read-${i}`, messageID: 'answer' }));
+        const page: ToolPart = { ...readPart, id: 'page', messageID: 'answer', tool: 'openchamber_render',
+            state: { status: 'completed', input: { action: 'render.page', parameters: { html: '<p>Result</p>' } }, output: '', metadata: { openchamber: { ok: true } }, time: { start: 1, end: 2 } } };
+        const entry = turnEntry([assistant('answer', [...calls, textPart('prose', longAnswer), page], 'stop')]);
+        if (entry.kind !== 'turn') throw new Error('Expected a turn');
+        const rows = buildTimelineRows([entry], collapsed, []);
+        expect(rows[findPageRow(rows, entry.turn, true, 'answer', 'page')]?.key).toBe('step:answer:prose:0');
     });
 
     test('keeps an answer still being written in one row', () => {

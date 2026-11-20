@@ -243,3 +243,5 @@ because they would tint ordinary prose across their entire subtree.
 The worker tokenizes the flattened diff once, and unchanged lines retain their
 ready colors while updates finish. Cold lines reserve their layout until ready,
 avoiding a visible plain-to-colored flash unless highlighting fails.
+
+Once execute returns a background job receipt, its transcript preview is frozen; follow the live command in the command list.

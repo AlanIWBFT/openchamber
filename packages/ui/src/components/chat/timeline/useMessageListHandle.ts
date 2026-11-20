@@ -2,6 +2,7 @@ import React from 'react';
 import type { LegendListRef } from '@legendapp/list/react';
 
 import { uiPageMessageId } from '../lib/turns/liveActivity';
+import { findPageRow } from '../quoteNavigation';
 import { isReasoningRevealTarget } from '../search/reasoningReveal';
 import {
     captureMessageViewportAnchor,
@@ -9,7 +10,7 @@ import {
     type ViewportAnchorAlignment,
 } from '../lib/scroll/messageViewportAnchor';
 import type { useTurnRecords } from '../hooks/useTurnRecords';
-import type { MessageListHandle } from './types';
+import type { MessageListHandle, RenderRow } from './types';
 import type { useTimelineRowIndexes } from './useTimelineRowIndexes';
 import { useNavigationSettle } from './useNavigationSettle';
 
@@ -28,7 +29,7 @@ export const useMessageListHandle = (
     }: {
         sessionKey: string;
         listRef: React.MutableRefObject<LegendListRef | null>;
-        rows: readonly unknown[];
+        rows: readonly RenderRow[];
         projection: TurnProjection;
         defaultActivityExpanded: boolean;
         indexes: ReturnType<typeof useTimelineRowIndexes>;
@@ -40,11 +41,6 @@ export const useMessageListHandle = (
     const resolveScrollContainer = React.useCallback((): HTMLElement | null => {
         return listRef.current?.getScrollableNode() ?? null;
     }, [listRef]);
-
-    const uiPageProjectionRef = React.useRef({ projection, defaultActivityExpanded });
-    React.useLayoutEffect(() => {
-        uiPageProjectionRef.current = { projection, defaultActivityExpanded };
-    }, [projection, defaultActivityExpanded]);
 
     const anchorRowIndex = React.useCallback((anchor: MessageViewportAnchor): number | undefined => {
         if (anchor.kept) return rowIndexByKey.get(anchor.kept.row);
@@ -143,22 +139,18 @@ export const useMessageListHandle = (
         return Math.abs(container.scrollTop - before) < 0.5 ? 'aligned' : 'moved';
     }, [anchorRowIndex, findAnchorElement, resolveScrollContainer, revealFoldedMessage, scrollHistoryIndexIntoView]);
 
-    React.useLayoutEffect(() => {
-        if (!ref) {
-            return;
-        }
-
+    React.useImperativeHandle(ref, () => {
         const handle: MessageListHandle = {
             resolveUiPageMessageId: (messageId, partId) => {
-                const { projection: current, defaultActivityExpanded: expanded } = uiPageProjectionRef.current;
-                const turnId = current.indexes.messageToTurnId.get(messageId);
-                const turn = turnId ? current.indexes.turnById.get(turnId) : undefined;
-                return uiPageMessageId(turn, expanded, messageId, partId);
+                const turnId = projection.indexes.messageToTurnId.get(messageId);
+                const turn = turnId ? projection.indexes.turnById.get(turnId) : undefined;
+                return uiPageMessageId(turn, defaultActivityExpanded, messageId, partId);
             },
-            scrollToUiPageRow: (messageId) => {
-                const turnId = uiPageProjectionRef.current.projection.indexes.messageToTurnId.get(messageId);
-                const index = turnId ? rowIndexByKey.get(`pages:${turnId}`) : undefined;
-                if (index === undefined) return false;
+            scrollToUiPageRow: (messageId, partId) => {
+                const turnId = projection.indexes.messageToTurnId.get(messageId);
+                const turn = turnId ? projection.indexes.turnById.get(turnId) : undefined;
+                const index = findPageRow(rows, turn, !defaultActivityExpanded, messageId, partId);
+                if (index < 0) return false;
                 cancelNavigationRef.current?.();
                 return scrollHistoryIndexIntoView(index);
             },
@@ -236,17 +228,6 @@ export const useMessageListHandle = (
             },
         };
 
-        if (typeof ref === 'function') {
-            ref(handle);
-            return () => {
-                ref(null);
-            };
-        }
-
-        const objectRef = ref;
-        objectRef.current = handle;
-        return () => {
-            if (objectRef.current === handle) objectRef.current = null;
-        };
-    }, [alignViewportAnchor, cancelNavigationRef, findAnchorElement, findMessageElement, listRef, messageIndexMap, resolveScrollContainer, revealFoldedMessage, rowIndexByKey, scrollHistoryIndexIntoView, scrollMessageElementIntoView, settleNavigationTarget, turnIndexMap, ref]);
+        return handle;
+    }, [alignViewportAnchor, cancelNavigationRef, defaultActivityExpanded, findAnchorElement, findMessageElement, listRef, messageIndexMap, projection.indexes, resolveScrollContainer, revealFoldedMessage, rows, rowIndexByKey, scrollHistoryIndexIntoView, scrollMessageElementIntoView, settleNavigationTarget, turnIndexMap]);
 };
