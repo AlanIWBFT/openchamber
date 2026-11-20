@@ -60,13 +60,9 @@ The bundle splits into chunks, and an entry's statically imported chunks run bef
 
 `ffi-rs`, FFF's binary finder and Turndown look for files next to their own package at run time, which a bundle no longer has; `jsonc-parser`'s `main` is a UMD build that requires its parts at run time. The plugin in `prepare-opencode-server.mjs` rewrites those loaders and takes `jsonc-parser`'s ESM entry. OpenCode's own dependency patch makes Photon read `__OPENCODE_PHOTON_WASM_PATH`; `assets.mjs` sets it to the staged WASM file before loading the server.
 
-### Why the server closes a Windows folder watch itself
+### Why Windows folder subscriptions and Git HEAD notifications are filtered
 
-On Windows, `fs.watch` on a folder that is then deleted reports the folder's own absolute path without end, in Node and in Bun, and takes a whole core, mostly in the kernel (measured on 2026-11-25: Node 24.20, Bun 1.4.3, OpenCode 2.3.0). OpenCode watches `.git` and the parents of its config files this way, so deleting a project or worktree it has open was enough. `windows-folder-watch.mjs` wraps `fs.watch` before OpenCode loads and closes the watch at the first such event; ordinary events carry a relative name. A folder recreated at the same path is not watched again by that subscription, which matches a deleted folder on other platforms. Turning OpenCode's watcher off instead (`OPENCODE_DISABLE_FILEWATCHER`) would lose live config, skill and branch updates. The wrapper works on Node, which runs the bundle, and leaves watches with a non-UTF-8 encoding alone, where a relative name can decode to an absolute-looking one. An OpenCode the app does not bundle, including the Bun CLI, is not covered.
-
-### Why an unchanged `HEAD` is not reported on Windows
-
-Windows reports an access-time update as a change, so reading `.git/HEAD` can look like a branch switch, and OpenCode answers every `HEAD` event with git commands that read the file again (8 per event, measured on 2.3.0 and 2.4.1). The bundler rewrites OpenCode's own file watch to ask `createHeadGuard`, which drops the event when the file's identity, size and modification time are unchanged. The check sits in OpenCode's callback and not in the `fs.watch` wrapper, so plugins' watches keep every event. It compares metadata and not content, because reading the file would move its access time again. The first event always passes, so a switch made while the watch starts is not lost, and the filter applies only under a `.git` folder. A reftable repository keeps a placeholder in `HEAD` and is left unfiltered. Bundling fails when the code it rewrites is gone.
+On Windows a native folder watch can report its own absolute path repeatedly after deletion. The fork closes that subscription on the first such event. Reads of `.git/HEAD` can also resemble branch updates: the fork compares the inode, size and modification time of a normal HEAD, letting the first event and real changes through. A reftable placeholder is never filtered. These rules live in OpenCode's `packages/core/src/filesystem/watch-parent.ts`, used by its native watcher for both CLI and packaged service. No global `fs.watch` wrapper or build-time source rewrite is required.
 
 ### Why a missing FFF binding allows startup
 
@@ -119,3 +115,6 @@ its configured meaning. Paths on macOS retain case so separate directories on
 case-sensitive volumes cannot opt a project into the Chats defaults.
 
 - Set `OPENCHAMBER_OPENCODE_BUN_RUNTIME` to choose the Bun executable that makes the service package. An invalid path fails before preparation. A change to the selected executable invalidates an automatically prepared fork bundle. The packaged server still runs on Electron's Node runtime.
+- With no explicit CLI or service selection on Windows, dev tooling checks each helper's sources and output before reusing the service bundle. Core builds the recycle DLL; Util publishes the x64 NativeAOT broker. The first run needs their .NET and Visual Studio build tools. Editing just one project rebuilds just that helper.
+
+Web tarballs carry the linked fork SDK and the Windows x64 broker and AnyCPU Recycle Bin helper even when packed on Linux. The supported bundled targets are Windows x64/ARM64 and glibc Linux x64. Docker consumes a prebuilt Web tarball; managed SSH installs upload a locally selected fork tarball and only reuse servers identifying as the fork on /api/system/info.
