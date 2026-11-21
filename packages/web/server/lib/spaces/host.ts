@@ -33,7 +33,7 @@ import { createPlaceRegistry } from './places/registry.js';
 import { createSshConnections } from './places/ssh-connections.js';
 import { openCommandStream as openCommandStreamProcess, runCommand as runCommandProcess } from './run-command.js';
 import { createSpaceServerChannel } from './space-server.js';
-import { createRegistryToolsSource, readHostToolVersions } from './tools.js';
+import { createHostToolsSource, readHostToolVersions } from './tools.js';
 import { isJsonObject, parseJson } from './json.js';
 import { isRecord } from '../shared/object-guards.js';
 import type { JsonValue } from './json.js';
@@ -194,18 +194,14 @@ export function createSpacesHost({
   clearTimer = clearInterval,
 }: SpacesHostOptions) {
   const owner = readOrCreateOwner(dataDir);
-  const toolsSource = createRegistryToolsSource(readHostToolVersions());
-  const dockerPlace = place ?? createDockerPlace({ runCommand, openCommandStream, dockerPath, colimaPath, owner, toolsSource });
-  const sshPlace = sshDockerHost === null ? null : createDockerPlace({
-    runCommand,
-    openCommandStream,
-    dockerPath,
-    dockerHost: sshDockerHost,
-    connections: createSshConnections({ dockerHost: sshDockerHost, directory: path.join(dataDir, 'spaces', 'ssh') }),
-    id: DOCKER_SSH_PLACE_ID,
-    owner,
-    toolsSource,
-  });
+  const toolsSource = !place || sshDockerHost !== null ? createHostToolsSource(readHostToolVersions(), hostEnvironment) : null;
+  const makePlace = (ssh: string | null) => {
+    if (!toolsSource) throw new SpaceError('fork_cli_required', 'The Docker place requires the Linux fork CLI.');
+    const options = { runCommand, openCommandStream, dockerPath, colimaPath, owner, toolsSource };
+    return createDockerPlace(ssh ? { ...options, dockerHost: ssh, id: DOCKER_SSH_PLACE_ID, connections: createSshConnections({ dockerHost: ssh, directory: path.join(dataDir, 'spaces', 'ssh') }) } : options);
+  };
+  const dockerPlace = place ?? makePlace(null);
+  const sshPlace = sshDockerHost === null ? null : makePlace(sshDockerHost);
   const dockerSetup = createDockerSetup({ runCommand, findProgram, dockerPath, environment: hostEnvironment, check: () => dockerPlace.check(), logger });
   const registry = createPlaceRegistry(sshPlace ? [dockerPlace, sshPlace] : [dockerPlace]);
   registry.seal();

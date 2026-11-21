@@ -44,7 +44,13 @@ const requireRevision = (value: string) => {
   return value;
 };
 
-const openCodePackages = <Version>(version: Version) => ({ '@opencode/cli': version, '@opencode/plugin': version });
+const openCodePackages = <Version>(version: Version) => ({ '@opencode/plugin': version });
+
+const forkCliFile = (file: string | undefined): ToolsFile => {
+  if (!file) throw new SpaceError('fork_cli_required', 'Set OPENCHAMBER_SPACE_OPENCODE_CLI to the Linux OpenChamber fork CLI for the container architecture, then enable isolated spaces.');
+  try { return { name: 'opencode', bytes: fs.readFileSync(file) }; }
+  catch { throw new SpaceError('fork_cli_required', `Cannot read the Linux OpenChamber fork CLI at ${file}.`); }
+};
 
 const RUNTIME_PACKAGES = Object.freeze({ bun: '1.4.4', pnpm: '12.11.2' });
 
@@ -67,39 +73,43 @@ export function readHostToolVersions(packageJsonUrl = webPackagePaths.packageJso
 const isVersionManifest = (value: unknown): value is { version?: unknown; dependencies?: unknown } => value instanceof Object;
 const isVersionDependencies = (value: unknown): value is { '@opencode/client'?: unknown } => value instanceof Object;
 
-export function createRegistryToolsSource({ webVersion, openCodeVersion, revision = '' }: { webVersion: unknown; openCodeVersion: unknown; revision?: string }) {
-  const files: ToolsFile[] = [];
+export function createRegistryToolsSource({ webVersion, openCodeVersion, revision = '', forkCliPath = process.env.OPENCHAMBER_SPACE_OPENCODE_CLI }: { webVersion: unknown; openCodeVersion: unknown; revision?: string; forkCliPath?: string | undefined }) {
   const packages = {
     '@openchamber/web': requireVersion(webVersion, '@openchamber/web'),
     ...openCodePackages(requireVersion(openCodeVersion, 'OpenCode')),
     ...RUNTIME_PACKAGES,
   };
+  const cli = forkCliFile(forkCliPath);
   return finishSource({
     kind: 'registry',
     description: `web ${webVersion}, opencode ${openCodeVersion}`,
-    canonical: { kind: 'registry', packages, revision: requireRevision(revision) },
+    canonical: { kind: 'registry', packages, forkCli: sha256(cli.bytes), revision: requireRevision(revision) },
     packageJson: packageJsonText({ dependencies: packages }),
-    files,
+    files: [cli],
   });
 }
 
-export function createPackedToolsSource({ webTarballPath, sdkTarballPath, openCodeVersion, revision = '' }: { webTarballPath: string; sdkTarballPath: string; openCodeVersion: unknown; revision?: string }) {
-  const read = (filePath: string, what: string) => {
-    try {
-      return fs.readFileSync(filePath);
-    } catch (error) {
-      throw new SpaceError('tools_tarball_unreadable', `Could not read the packed ${what} package at ${filePath}: ${failureProperty(error, 'message')}`);
-    }
-  };
+const readPackedFile = (filePath: string, what: string) => {
+  try {
+    return fs.readFileSync(filePath);
+  } catch (error) {
+    throw new SpaceError('tools_tarball_unreadable', `Could not read the packed ${what} package at ${filePath}: ${failureProperty(error, 'message')}`);
+  }
+};
+
+const packedFileDigests = (files: readonly ToolsFile[]) => files.map((file) => ({ name: file.name, sha256: sha256(file.bytes) }));
+
+export function createPackedToolsSource({ webTarballPath, sdkTarballPath, openCodeVersion, revision = '', forkCliPath = process.env.OPENCHAMBER_SPACE_OPENCODE_CLI }: { webTarballPath: string; sdkTarballPath: string; openCodeVersion: unknown; revision?: string; forkCliPath?: string | undefined }) {
   const files = [
-    { name: WEB_TARBALL_NAME, bytes: read(webTarballPath, 'web') },
-    { name: SDK_TARBALL_NAME, bytes: read(sdkTarballPath, 'sdk') },
+    { name: WEB_TARBALL_NAME, bytes: readPackedFile(webTarballPath, 'web') },
+    { name: SDK_TARBALL_NAME, bytes: readPackedFile(sdkTarballPath, 'sdk') },
+    forkCliFile(forkCliPath),
   ];
   const packages = { ...openCodePackages(requireVersion(openCodeVersion, 'OpenCode')), ...RUNTIME_PACKAGES };
   return finishSource({
     kind: 'packed',
     description: 'development build',
-    canonical: { kind: 'packed', tarballs: files.map((file) => ({ name: file.name, sha256: sha256(file.bytes) })), packages, revision: requireRevision(revision) },
+    canonical: { kind: 'packed', tarballs: packedFileDigests(files), packages, revision: requireRevision(revision) },
     packageJson: packageJsonText({
       dependencies: {
         '@openchamber/web': `file:${TOOLS_STAGING_PATH}/${WEB_TARBALL_NAME}`,
@@ -112,7 +122,22 @@ export function createPackedToolsSource({ webTarballPath, sdkTarballPath, openCo
   });
 }
 
-export type ToolsSource = ReturnType<typeof createRegistryToolsSource> | ReturnType<typeof createPackedToolsSource>;
+export function createHostToolsSource(versions: ReturnType<typeof readHostToolVersions>, env: NodeJS.ProcessEnv) {
+  const path = env.OPENCHAMBER_SPACE_WEB_PACKAGE;
+  if (!path) throw new SpaceError('tools_tarball_unreadable', 'Set OPENCHAMBER_SPACE_WEB_PACKAGE to the prebuilt fork Web tarball before enabling isolated spaces.');
+  const cli = forkCliFile(env.OPENCHAMBER_SPACE_OPENCODE_CLI);
+  const files = [{ name: WEB_TARBALL_NAME, bytes: readPackedFile(path, 'web') }, cli];
+  const { webVersion, openCodeVersion } = versions;
+  const packages = { '@openchamber/web': `file:${TOOLS_STAGING_PATH}/${WEB_TARBALL_NAME}`, ...openCodePackages(openCodeVersion), ...RUNTIME_PACKAGES };
+  return finishSource({
+    kind: 'packed-fork', description: `fork Web ${webVersion}, OpenCode ${openCodeVersion}`,
+    canonical: { kind: 'packed-fork', webVersion, packages, tarballs: packedFileDigests(files) },
+    packageJson: packageJsonText({ dependencies: packages, forkWebVersion: webVersion }),
+    files,
+  });
+}
+
+export type ToolsSource = ReturnType<typeof createRegistryToolsSource> | ReturnType<typeof createPackedToolsSource> | ReturnType<typeof createHostToolsSource>;
 
 export function requireToolsSource(source: ToolsSource) {
   if (!madeHere.has(source)) {
