@@ -38,7 +38,6 @@ export interface SessionJob extends RunningSessionJob {
 
 export type SessionActivityProbe = ReturnType<typeof createSessionActivityProbe>;
 
-const hasTag = (value: unknown): value is { _tag?: unknown } => value != null;
 const isSubagentJob = (job: RunningSessionJob): job is RunningSessionJob & { childSessionID: string } => job.kind === 'subagent' && Boolean(job.childSessionID);
 
 const IMAGE_JOB_LIFETIME_MS = 31 * 60 * 1000;
@@ -151,23 +150,21 @@ export const createSessionActivityProbe = ({ buildOpenCodeUrl, getOpenCodeAuthHe
     });
   };
 
-  const fetchBackgroundJobsByQuery = async (search: URLSearchParams): Promise<SessionJob[] | null | undefined> => {
+  const fetchBackgroundJobsByQuery = async (search: URLSearchParams): Promise<SessionJob[] | null> => {
     const base = buildOpenCodeUrl('/api/experimental/job', '');
     const response = await fetchImpl(`${base}?${search}`, {
       method: 'GET',
       headers: { Accept: 'application/json', ...getOpenCodeAuthHeaders() },
       signal: requestSignal(),
     }).catch(() => null);
-    if (!response) return null;
+    if (!response?.ok) return null;
     const body: JsonValue = await response.json().catch(() => null);
-    if (response.status === 404 && !(hasTag(body) ? body._tag : undefined)) return undefined;
-    if (!response.ok) return null;
     const parsed = backgroundJobsSchema.safeParse(unwrapOpenCodeResponse(body));
     if (!parsed.success) return null;
     return parsed.data.map((job) => ({ id: job.id, kind: job.kind, status: job.status, title: job.title, sessionID: job.sessionID, command: job.command, childSessionID: job.childSessionID, startedAt: job.time.started }));
   };
 
-  const runningOnly = async (jobs: SessionJob[] | null | undefined): Promise<RunningSessionJob[] | null | undefined> => {
+  const runningOnly = async (jobs: SessionJob[] | null): Promise<RunningSessionJob[] | null> => {
     if (!jobs) return jobs;
     const now = Date.now();
     const running = jobs
@@ -179,13 +176,13 @@ export const createSessionActivityProbe = ({ buildOpenCodeUrl, getOpenCodeAuthHe
     return running.filter((job) => !isSubagentJob(job) || Boolean(statuses[job.childSessionID]));
   };
 
-  const fetchRunningBackgroundJobs = async (sessionId: string): Promise<RunningSessionJob[] | null | undefined> =>
+  const fetchRunningBackgroundJobs = async (sessionId: string): Promise<RunningSessionJob[] | null> =>
     await runningOnly(await fetchBackgroundJobsByQuery(new URLSearchParams({ sessionID: sessionId, descendants: 'true', status: 'running' })));
 
-  const fetchBackgroundJobs = (sessionId: string): Promise<SessionJob[] | null | undefined> =>
+  const fetchBackgroundJobs = (sessionId: string): Promise<SessionJob[] | null> =>
     fetchBackgroundJobsByQuery(new URLSearchParams({ sessionID: sessionId, descendants: 'true' }));
 
-  const fetchAllRunningBackgroundJobs = async (): Promise<RunningSessionJob[] | null | undefined> =>
+  const fetchAllRunningBackgroundJobs = async (): Promise<RunningSessionJob[] | null> =>
     await runningOnly(await fetchBackgroundJobsByQuery(new URLSearchParams({ status: 'running' })));
 
   return {
