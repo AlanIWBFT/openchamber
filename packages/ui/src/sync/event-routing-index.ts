@@ -403,4 +403,3 @@ export const updateRoutingIndexFromEvent = (
       return
   }
 }
-import { normalizePath } from "@/lib/pathNormalization"

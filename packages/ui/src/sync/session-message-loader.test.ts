@@ -1109,12 +1109,14 @@ describe("SessionMessageLoader", () => {
 
   test("retries initial coverage after an SDK transport switch for the same runtime", async () => {
     const oldInitial = deferred<ReturnType<typeof response>>()
+    const oldStarted = deferred<void>()
     const oldCalls: Array<{ cursor?: string }> = []
     const newCalls: Array<{ cursor?: string }> = []
     const childStores = new ChildStoreManager()
     const oldSdk: SessionMessagePageSource = {
       getSessionMessages: async (_sessionID, options) => {
         oldCalls.push({ cursor: options?.cursor })
+        oldStarted.resolve()
         return oldInitial.promise
       },
     }
@@ -1132,11 +1134,9 @@ describe("SessionMessageLoader", () => {
       message: { [target.sessionID]: [createRecord(target.sessionID, "cached", 0).info] },
       part: { cached: createRecord(target.sessionID, "cached", 0).parts },
     })
-    await loader.ensure(target)
-    expect(loader.getSnapshot(target).resolved).toBe(true)
-    expect(loader.getSnapshot(target).cursor).toBe(undefined)
     const lookup = loader.loadUntil(target, { kind: "message", messageID: "target" })
-
+    await oldStarted.promise
+    expect(loader.getSnapshot(target).resolved).toBe(false)
     loader.configure({ sdk: newSdk, runtimeKey: "runtime-a" })
     oldInitial.resolve(response([createRecord(target.sessionID, "stale", 1)], "stale-cursor"))
 
