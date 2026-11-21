@@ -19,7 +19,7 @@ OpenChamber's own server features live beside it: settings persistence in `../se
 - Partial agent updates preserve the caller's entity and translate cleared legacy fields to their native locations. A file-backed system prompt retains its reference while the referenced file receives the edit.
 - Agent and command names are relative paths inside their owned directories. Express decodes encoded separators, so validation accepts nested names while refusing absolute paths and traversal. The disabled-agent catalog has a separate route so an agent named `disabled` remains addressable.
 - MCP conversion preserves handwritten protocol and startup-timeout fields even though the editor has no controls for them. Agent markdown bodies override frontmatter `system`, matching OpenCode's reader.
-- The minimum OpenCode version agrees with `engines.opencode` in the web package manifest. A future major remains unsupported until its contract is checked.
+- A backend identifies the OpenChamber distribution. Its version is display metadata; the bundled service and SDK must match their build pins.
 - A managed OpenCode, in the web server and the VS Code extension alike, starts with `OPENCODE_CLIENT=openchamber` (`managed-opencode-env.ts`), so its model requests carry `x-opencode-client: openchamber` and the `openchamber` user-agent suffix, and OpenCode can tell OpenChamber's traffic apart. An external OpenCode keeps its own name.
 - A managed OpenCode started with `HTTP_PROXY` or `HTTPS_PROXY` in its environment (either case, from the process, the login shell or Settings) goes through that proxy, and its calls back to OpenChamber stay direct (`managed-proxy-env.ts`). The child gets one value per proxy variable in both spellings, uppercase winning, because Node reads the lowercase one first and an inherited `https_proxy` would otherwise beat a Settings `HTTPS_PROXY`; an empty variable does not hide the other spelling. `NO_PROXY` gains `localhost`, `127.0.0.1`, `::1` and `[::1]` (Node matches the bracketed IPv6 form), and `*` stays bypass-all. A native OpenCode binary reads these variables itself; Node's `fetch` ignores them unless `NODE_USE_ENV_PROXY=1`, honored from Node 22.21 and 24.5, so every Node launcher (`bundled-server`, `node-launcher`, `node-shebang`) gets the flag. The desktop app ships Electron 45 with Node 24.22, so the desktop's bundled OpenCode always uses the proxy. The web CLI on an older Node (we accept 22.16) starts bundled OpenCode anyway, logs that it cannot use the proxy and reports `openCodeProxy: { state: 'unsupported-node' }` on `/health`, local and remote callers alike; the UI warns once per server (`packages/ui/src/lib/openCodeProxyNotice.ts`), because a quiet direct fallback looks like random model failures. The npm launchers start a native binary, so they get the flag but no warning. Adoption of a surviving worker compares the proxy variables of the final spawn environment, so a worker started without the proxy is replaced, and an adopted one publishes its proxy state. The VS Code extension's managed OpenCode gets the same variables (`withManagedOpenCodeProxy`). External and shared OpenCode servers keep their own environment, and `/health` reports no proxy state for them.
 - An external connection requires explicit host, port, or skip-start configuration. Skip-start mode requires an explicit external target; a missing target disables startup and restart with a configuration error. Automatic attachment to a default port can take over a user's independent OpenCode instance and couple unrelated lifecycles.
@@ -672,8 +672,6 @@ Nullish body destructuring retains the original Node error message.
   - `GET /api/config/settings`
   - `PUT /api/config/settings`
   - `GET /api/config/opencode-resolution`
-  - `POST /api/opencode/upgrade` (enforces the active runtime's upgrade capability, shares concurrent upgrade requests and runs the resolved CLI with `upgrade`; the existing Reload action restarts managed OpenCode afterwards)
-  - `GET /api/opencode/upgrade-status` (returns version availability plus the authoritative `upgrade.supported`, `upgrade.manager`, and `upgrade.reason` capability). The npm registry lookup fails soft: an unreachable registry still answers 200 with the installed `currentVersion` and `available: null` and `latestVersion: null`, so a failed update check never renders the local version as unknown; clients read the missing `latestVersion` as an indeterminate check and retry it.
   - `GET /api/provider/:providerId/source`
   - `PUT /api/provider` (create/update custom OpenAI-compatible provider config in OpenCode user/project/custom layers via `scope`; secrets stay in auth via the OpenCode auth API)
   - `POST /api/provider/discover-models` (user-initiated custom-provider model discovery; fetches the configured `/models` path server-side and optionally enriches exact model matches from the shared models.dev cache). A form with a client certificate (`tls`) presents it on an `https` endpoint as OpenCode would: `{file:...}` and `{env:...}` are resolved here, the request goes through `node:https` on a connection of its own (the global fetch takes no certificate in Node, and the shared agent pools sockets without the passphrase in its key), and redirects are not followed.
@@ -684,7 +682,7 @@ Nullish body destructuring retains the original Node error message.
 
 ### Server-owned read deadlines
 
-Version and upgrade-status reads of `/api/info` use the health probe's 3-second
+Version reads of `/api/info` use the health probe's 3-second
 timeout. An aborted read returns the route's existing error response. These
 routes register before the generic proxy and need their own deadline.
 
@@ -701,8 +699,8 @@ executable before writing the setting. A rejected selection leaves the existing
 service running. Clearing the field restores default resolution.
 
 Desktop's bundled service updates with the app. Users replace standalone fork
-CLIs manually. The install and upgrade routes return 409, and checking the
-installed version never contacts an upstream package registry. Development
+CLIs manually. `/api/opencode/version` reports the installed version without
+contacting a package registry. Development
 launches honor the CLI or service selected for HMR over a saved binary setting;
 an administrator's machine pin still takes precedence.
 

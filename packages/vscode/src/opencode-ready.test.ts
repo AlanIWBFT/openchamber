@@ -106,8 +106,8 @@ test('external readiness follows the authenticated OpenCode response and recover
       async () => ({ Authorization: authorization })), '2.4.5');
     version = null;
     assert.equal(await probe(), null);
-    version = 'not OpenCode';
-    await assert.rejects(probe(), /OpenChamber fork/);
+    version = 'dev';
+    assert.equal(await probe(), 'dev');
     version = '1.19.6';
     await assert.rejects(probe(), /OpenChamber fork/);
     version = '2.4.6';

@@ -11,12 +11,12 @@ Full project overview, screenshots, and all features: [github.com/openchamber/op
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/openchamber/openchamber/main/scripts/install.sh | bash
+npm install -g ./openchamber-web-2.8.1.tgz
 ```
 
-Or install manually: `bun add -g @openchamber/web` (or npm, pnpm, yarn).
+Use the locally prepared fork tarball for installation and upgrades. Restart the server after replacing the package.
 
-> **Prerequisites:** Node.js 24.14+. Bundles the matching [OpenCode](https://opencode.ai) server, so no separate OpenCode CLI installation is required (on Alpine/musl Linux, install the OpenCode CLI).
+> **Prerequisites:** Node.js 24.14+. The package includes the fork SDK and the matching service for Windows x64/ARM64 and glibc Linux x64. Other hosts require a compatible fork CLI or service.
 
 Published packages run emitted JavaScript from `build/server` and `build/bin`.
 To build from a checkout, run `bun install` and `bun run build:web` at the repo
@@ -55,7 +55,7 @@ openchamber logs                     # Follow latest instance logs
 OPENCODE_PORT=4096 OPENCODE_SKIP_START=true openchamber                    # Connect to external OpenCode server
 OPENCODE_HOST=https://myhost:4096 OPENCODE_SKIP_START=true openchamber  # Connect via custom host/HTTPS
 openchamber stop                     # Stop server
-openchamber update                   # Update to latest version
+openchamber update                   # Show how to install a replacement fork tarball
 ```
 
 `startup enable` saves provider tokens, SSH agent settings, and other CLI configuration from your shell into the native service. The snapshot does not save `PATH`. Use `--no-env-snapshot` for a minimal service environment.

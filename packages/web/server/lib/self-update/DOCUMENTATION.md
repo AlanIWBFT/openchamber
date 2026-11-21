@@ -6,23 +6,7 @@ This module owns OpenChamber's own update routes: the update check, release note
 
 ## Invariants
 
-- A failed install never leaves the server stopped. The install-and-restart
-  scripts (POSIX and Windows) run the restart command after the install
-  whatever its result, so a failure brings back the version still installed.
-  A failure also leaves `<data dir>/update-install.failed`; the systemd job
-  and the in-place container install on Linux leave it too, with their server
-  still running. A Windows container gets no mark: Node quotes the one-line
-  `cmd.exe /c` argument so the quoted mark path would break. Starting an install deletes the file, and while it exists
-  completion polls (`updateStatus=true`) get 503 `UPDATE_INSTALL_FAILED` with
-  the running `currentVersion`, so the update dialog says the update failed
-  and which version still runs. `openchamber update` likewise starts the
-  instances it stopped again before it reports the failure.
-- Before the script starts, the server closes through `gracefulShutdown`
-  (capped at 15 seconds), which stops the managed OpenCode. A bare
-  `process.exit` left that OpenCode running after the server was gone. The
-  process exits after the spawn either way, with code 1 if the script could
-  not start, so a closed server never stays up without a listener.
-- Restarted OpenChamber servers receive the existing UI password through the update child's environment because flags appear in process lists and logs. Batch log text escapes command syntax and percent expansion, and restart commands double literal percent characters so cmd preserves them.
+Standalone Web uses the original fork distribution channel: local tarball, SSH upload or Docker rebuild. Neither the CLI nor the Web UI updates it from the public registry.
 
 ## Modules
 
@@ -40,99 +24,11 @@ newer release as installation success. Poll requests have individual deadlines
 within a ten-minute overall deadline.
 
 - `registerOpenChamberRoutes(app, dependencies)`: registers OpenChamber endpoints:
-  - `GET /api/openchamber/update-check`
-    - A server installed from npm follows the update channel picked in
-      Settings → About (`serverUpdateChannel` in `settings.json`; without a
-      pick, Canary for a Canary build and Stable otherwise). On Canary the
-      target is the `canary` npm dist-tag, published nightly by
-      `.github/workflows/canary.yml`; Stable from a Canary build offers the
-      `latest` dist-tag even though it is older, which is the way back. Both
-      read npm, since the website API serves only the release; it still gets
-      the check-in. The install route and `openchamber update` read the same
-      channel through `checkForUpdates`. The desktop app keeps its own
-      `desktopUpdateChannel`. The Android app ships only as Canary until it
-      has a store release: every Android build, an APK from an earlier release
-      included, is offered the newest APK of the `canary` GitHub pre-release, downloaded from the R2 mirror (`downloads.openchamber.dev/desktop/canary/`) once canary.yml put it there. Other app types stay on releases.
-  - `GET /api/openchamber/release-notes?version=&since=`
-    - Settings → About shows these. The answer is the releases of `version` as data, `{ releases: [{ version, date, title, intro, groups: [{ key, bullets }] }] }`,
-      read from the website API's `/v1/changelog/full`, which keeps the last
-      good copy through a GitHub outage, else from `changelog/index.json` on
-      `main`; a Canary version reads the Canary nights
-      (`lib/changelog/update-notes.js`). With an older `since`
-      it lists what an update brings, `(since, version]`; otherwise `version`
-      alone. An empty list means the changelog has no notes for it; 502 means
-      no source could be read, so the page never shows an outage as "no notes".
-  - `POST /api/openchamber/update-install`
-    - A Linux npm update with a confirmed permission denial answers 409
-      `UPDATE_NPM_PERMISSION_DENIED` before clearing the previous status,
-      starting an install, or stopping the server. The response carries the
-      directory for the localized dialog and complete terminal guidance in
-      `error` for older clients. It never runs `sudo`.
-    - A copy no package manager installed answers 409 before any command
-      runs: a global install would add a second copy and leave the running
-      one as it is. Detection reports such a copy as `unmanaged-install` when
-      no package manager claims it and its path is outside any `node_modules`
-      folder: an unpacked tarball, the Docker image, a source checkout. A copy
-      inside `node_modules` that no check attributes keeps `default-fallback`
-      and the npm install, since a version manager's npm may still own it.
-      The update check marks an
-      unmanaged copy's update `installBlocked: 'manual-install'`, and a
-      foreground server without a service manager `installBlocked:
-      'service-manager'`, so clients show manual steps in place of an Update
-      button.
-    - Desktop-managed hosts delegate authenticated Web update requests to the Electron main process, which checks, downloads, and applies the update through `electron-updater` before restarting the host. A host installed from a Linux `.deb` or `.rpm` asks for the administrator password on its own screen, so its check reports `installBlocked: 'desktop-host'` and the install route answers 409 `DESKTOP_UPDATE_LOCAL_ONLY` before anything stops; clients say to update on that computer.
-    - Foreground servers running under a systemd unit queue installation in
-      a separate transient unit and restart the configured service afterwards.
-      `OPENCHAMBER_SYSTEMD_UNIT` overrides the default `openchamber.service`.
-      The job goes to the manager that started the server: the user manager when
-      systemd set `MANAGERPID` (it does so only for user units), else the system
-      manager, which has no user bus to reach (#7429). Only a system unit whose
-      server runs as root updates in-app: a system-manager job runs as root with
-      the server's `PATH`, so for a non-root system unit the route answers 409
-      `SYSTEM_UNIT_UPDATE_MANUAL`, before any job is queued and with the service
-      left running. It names no command: the server's package manager may sit in
-      the service account's home, which root must not run. The job starts with the
-      manager's environment, so the route forwards `HOME` and the global-prefix
-      variables (`NPM_CONFIG_PREFIX`, `BUN_INSTALL`, `PNPM_HOME`) that pick where
-      the server's copy is installed. A system manager that refuses
-      the job for a root unit answers 409 with its error. `openchamber update`
-      from a shell still restarts only the user unit (#7429 stays open for it).
-    - Foreground servers running under a macOS launchd User LaunchAgent update the
-      package and trigger a `launchctl kickstart` (with a `launchctl bootstrap`
-      fallback, as `openchamber startup enable` uses) against
-      `~/Library/LaunchAgents/dev.openchamber.web.plist`. The server counts as the
-      LaunchAgent only when the plist exists and launchd set `XPC_SERVICE_NAME` to
-      its label, so a manual `serve --foreground` keeps the 409.
-    - On Windows the install-and-restart script is written to
-      `<data dir>/update-install.cmd` before the response and run with
-      `cmd.exe /c <file>`. A newline ends a `cmd.exe /c` command line, so the
-      same script passed as an argument ran nothing and exited 0; the batch
-      file keeps every line. The package-manager line is `call`ed because
-      npm, pnpm and yarn are `.cmd` shims that would otherwise end the script,
-      the pre-install pause is a loopback `ping` because `timeout` rejects a
-      detached child's stdin, and the file deletes itself on its last line
-      because the restart command carries the server's flags. If the file
-      cannot be written the route answers 500 and the server keeps running.
-      The server is closed before the batch is spawned: on Windows the
-      detached child inherits the listening socket and would hold the port
-      for the whole batch, so the restart inside it failed with "port already
-      in use" and the update ended with no server.
+  - `GET /api/openchamber/update-check`: standalone Web reports `available: false`, `installBlocked: manual-install` and instructions for replacing the fork tarball. It does not query an upstream Web release. Desktop-hosted Web delegates to the native updater; other app types retain their own checks.
+  - `GET /api/openchamber/release-notes`: reads release notes for the requested versions.
+  - `POST /api/openchamber/update-install`: the desktop bridge owns installation and restart. Standalone Web returns `409 MANUAL_FORK_UPDATE` before stopping a process or running a package manager.
   - `GET /api/openchamber/models-metadata`
   - `GET /api/zen/models`
-
-### Why launch options retain decoded JSON types
-
-The instance file has no schema validation. Its fields retain JSON types until
-an operation needs a string. Non-null primitive documents still behave like
-missing fields; a null document and a truthy non-string host retain the original
-property-access errors. The host guard preserves the error before either shell
-command is built.
-
-The UI password passes unchanged through `withUserEnv`. Node converts environment
-values when spawning the update child. The local `child-process.d.ts` overload
-describes that existing acceptance for ignored or numeric output descriptors;
-it leaves pipe-returning overloads unchanged. The shared environment helper's
-generic value type describes its existing spread without claiming validation.
 
 ### Why desktop updater methods need no repeated callable checks
 
