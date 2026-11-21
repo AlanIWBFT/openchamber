@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { LABEL_MARKER, LABEL_OWNER, ROLE_GATEKEEPER, ROLE_NETWORK, ROLE_OUTER_NETWORK, ROLE_SPACE, spaceResourceName } from '../labels.js';
 import type { CommandOptions } from '../command-contracts.js';
 import { runCommand } from '../run-command.js';
-import { createRegistryToolsSource, readHostToolVersions } from '../tools.js';
+import { createHostToolsSource, readHostToolVersions } from '../tools.js';
 import type { ToolsSource } from '../tools.js';
 import { SPACE_BASE_IMAGE, createDockerPlace } from './docker.js';
 import { parseInspectOutput } from './docker-wire.js';
@@ -47,7 +47,7 @@ export const upstreamSeenSchema = z.looseObject({
 
 export const parseUpstreamLog = (log: string) => log.split('\n').filter((line) => line.startsWith('seen ')).map((line) => ({ ...upstreamSeenSchema.parse(JSON.parse(line.slice(5))), line }));
 
-export function createLiveDockerPlace({ toolsSource = createRegistryToolsSource(readHostToolVersions()), dockerHost = LIVE_DOCKER_HOST }: { toolsSource?: ToolsSource; dockerHost?: string | null } = {}) {
+export function createLiveDockerPlace({ toolsSource = createHostToolsSource(readHostToolVersions(), process.env), dockerHost = LIVE_DOCKER_HOST }: { toolsSource?: ToolsSource; dockerHost?: string | null } = {}) {
   const owner = `test-${crypto.randomBytes(6).toString('hex')}`;
   const connectionsDirectory = dockerHost === null ? null : fs.mkdtempSync(path.join(os.homedir(), '.oc-test-'));
   const connections = dockerHost === null || connectionsDirectory === null ? null : createSshConnections({ dockerHost, directory: connectionsDirectory });
