@@ -73,7 +73,7 @@ function createConfiguredOpencodeBinaryError(raw: string, normalized: string): E
   }
 }
 
-export function readPinnedOpencodeBinary(): { raw: string; binary: string | null } | null {
+function readPinnedOpencodeBinary(): { raw: string; binary: string | null } | null {
   const raw = readEnterprisePolicy().opencodeBinary;
   if (!raw) {
     return null;

@@ -1,4 +1,4 @@
-import { isSupportedOpenCodeVersion, readOpenCodeInfo } from '../../web/server/lib/opencode/compatibility.js';
+import { readOpenCodeInfo } from '../../web/server/lib/opencode/compatibility.js';
 import type { ConnectionStatus, OpenCodeManager } from './opencode';
 
 const API_URL_WAIT_TIMEOUT_MS = 30000;
@@ -99,7 +99,7 @@ export async function waitForManagedOpenCodeReadiness(
         });
 
         const body = await readOpenCodeInfo(res);
-        if (body && isSupportedOpenCodeVersion(body.version)) {
+        if (body) {
           return { ok: true, baseUrl, elapsedMs: Date.now() - start, attempts, version: body.version };
         }
       } catch {

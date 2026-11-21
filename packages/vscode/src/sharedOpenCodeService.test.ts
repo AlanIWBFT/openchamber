@@ -35,7 +35,7 @@ test('discovers each shared endpoint with its own credentials', async () => {
           return;
         }
         response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ version, pid: process.pid }));
+        response.end(JSON.stringify({ distribution: 'openchamber', version, pid: process.pid }));
       });
       servers.push(server);
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -53,6 +53,12 @@ test('discovers each shared endpoint with its own credentials', async () => {
   }
 });
 
+test('rejects a live foreign service without starting another process', async (testContext) => {
+  await writeFile(registration, JSON.stringify({ url: 'http://127.0.0.1:4096', pid: process.pid }));
+  testContext.mock.method(globalThis, 'fetch', async () => Response.json({ version: '2.5.1', pid: process.pid }));
+  await assert.rejects(connectSharedOpenCodeService(new AbortController().signal, () => assert.fail('Must keep the service')), /OpenChamber fork/);
+});
+
 test('rejects a non-loopback registration before using its password', async (testContext) => {
   await writeFile(registration, JSON.stringify({ url: 'http://192.0.2.1:4096', pid: process.pid, password: 'fixture' }));
   const fetch = testContext.mock.method(globalThis, 'fetch', () => assert.fail('Non-loopback requests must not reach fetch'));
@@ -62,7 +68,7 @@ test('rejects a non-loopback registration before using its password', async (tes
 
 test('discovers an IPv4-mapped loopback registration', async (testContext) => {
   await writeFile(registration, JSON.stringify({ url: 'http://[::ffff:127.0.0.1]:4096', pid: process.pid }));
-  testContext.mock.method(globalThis, 'fetch', async () => Response.json({ version: '2.4.6', pid: process.pid }));
+  testContext.mock.method(globalThis, 'fetch', async () => Response.json({ distribution: 'openchamber', version: '2.4.6', pid: process.pid }));
   const connection = await connectSharedOpenCodeService(new AbortController().signal);
   assert.equal(connection?.url, 'http://[::ffff:7f00:1]:4096');
 });
@@ -100,7 +106,7 @@ test('can start once an unready service releases its registration', async (testC
 
 test('connects to a service that proves its registered PID without launching', async (testContext) => {
   await writeFile(registration, JSON.stringify({ url: 'http://127.0.0.1:4096', pid: process.pid }));
-  testContext.mock.method(globalThis, 'fetch', async () => Response.json({ version: '2.4.6', pid: process.pid }));
+  testContext.mock.method(globalThis, 'fetch', async () => Response.json({ distribution: 'openchamber', version: '2.4.6', pid: process.pid }));
   const connection = await connectSharedOpenCodeService(
     new AbortController().signal,
     () => assert.fail('Must reuse the existing service'),
@@ -136,7 +142,7 @@ test('launches after the grace period when a live registered PID never answers',
 test('refuses to start a daemon configured to listen on the network', async () => {
   const cli = path.join(state, 'fake-opencode.cjs');
   await writeFile(cli, `
-    if (process.argv.includes('--version')) console.log('2.4.6');
+    if (process.argv.includes('--openchamber-info')) console.log(JSON.stringify({ distribution: 'openchamber', version: '2.4.6' }));
     else if (process.argv.includes('hostname')) console.log('0.0.0.0');
     else process.exit(1);
   `);
@@ -151,7 +157,7 @@ test('tries a new contender after a clean exit leaves no registered process', as
   const started = path.join(state, 'started');
   await writeFile(cli, `
     const fs = require('node:fs');
-    if (process.argv.includes('--version')) console.log('2.4.6');
+    if (process.argv.includes('--openchamber-info')) console.log(JSON.stringify({ distribution: 'openchamber', version: '2.4.6' }));
     else if (process.argv.includes('hostname')) console.log('127.0.0.1');
     else {
       const marker = ${JSON.stringify(started)};

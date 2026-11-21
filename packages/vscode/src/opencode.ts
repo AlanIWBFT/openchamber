@@ -1,5 +1,4 @@
-import { isRetiredBundledCliSetting } from '../../web/server/lib/opencode/bundled-opencode-server.js';
-import { checkOpenCodeCompatibility, describeOpenCodeCompatibility, readOpenCodeCliVersion, isSupportedOpenCodeVersion, parseCliIdentity, forkRequired, type OpenCodeCompatibility } from '../../web/server/lib/opencode/compatibility.js';
+import { checkOpenCodeCompatibility, readOpenCodeCliVersion, parseCliIdentity, forkRequired, UnsupportedOpenCodeDistributionError, type OpenCodeCompatibility } from '../../web/server/lib/opencode/compatibility.js';
 import * as vscode from 'vscode';
 import * as os from 'os';
 import * as path from 'path';
@@ -22,7 +21,7 @@ import { promisify } from 'node:util';
 import { createOpenCodeEnvRuntime } from '../../web/server/lib/opencode/env-runtime.js';
 import { resolveServiceCliBinary } from '../../web/server/lib/opencode/shared-service.js';
 import { connectSharedOpenCodeService, type SharedOpenCodeConnection } from './sharedOpenCodeService';
-import { readOpenChamberSettings, readPinnedOpencodeBinary, resolveOpencodeCliPath, stripWrappingQuotes, validateConfiguredOpencodeBinaryForManagedStart } from './opencodeCliSettings';
+import { readOpenChamberSettings, resolveOpencodeCliPath, stripWrappingQuotes, validateConfiguredOpencodeBinaryForManagedStart } from './opencodeCliSettings';
 
 const t = vscode.l10n.t;
 
@@ -76,8 +75,6 @@ export interface OpenCodeManager {
   restart(): Promise<boolean>;
   probeHealth(): Promise<boolean>;
   refreshPluginSwitches(): Promise<{ updated: boolean; requiresManualRestart: boolean }>;
-  upgradeCli(): Promise<void>;
-  installV2(): Promise<void>;
   getCompatibility(): Promise<OpenCodeCompatibility>;
   setWorkingDirectory(path: string): Promise<SetWorkingDirectoryResult>;
   getStatus(): ConnectionStatus;
@@ -141,7 +138,6 @@ function assertSupportedOpenCodeBinary(binary: string): void {
   }
   if (result.status !== 0) throw new Error(forkRequired);
   const { version } = parseCliIdentity(result.stdout);
-  if (!isSupportedOpenCodeVersion(version)) throw new Error(`Unsupported OpenChamber fork version ${version}.`);
   getManagerOutputChannel().appendLine(`OpenCode fork version check passed: ${version} (${binary})`);
 }
 
@@ -235,6 +231,7 @@ export function createOpenCodeManager(
 
   let pendingOperation: Promise<unknown> | null = null;
   let externalProbe: { controller: AbortController; result: Promise<boolean> } | null = null;
+  let externalCompatibility: OpenCodeCompatibility = { state: 'unavailable', installation: 'external', version: null, binary: null };
 
   const configuredApiUrl = readMachineSetting('apiUrl');
   const useConfiguredUrl = configuredApiUrl && configuredApiUrl.trim().length > 0;
@@ -315,6 +312,7 @@ export function createOpenCodeManager(
       } : undefined);
       signal.throwIfAborted();
       if (!next) {
+        externalCompatibility = { ...externalCompatibility, state: 'unavailable', version: null };
         sharedConnection = null;
         detectedPort = null;
         version = null;
@@ -322,12 +320,7 @@ export function createOpenCodeManager(
         return false;
       }
       version = next.version;
-      if (!isSupportedOpenCodeVersion(version)) {
-        sharedConnection = null;
-        detectedPort = null;
-        setStatus('error', t('Failed to start OpenCode: {0}', `The shared service runs unsupported OpenCode ${version}.`));
-        return false;
-      }
+      externalCompatibility = { ...externalCompatibility, state: 'compatible', version };
       if (previous && (previous.url !== next.url || previous.authHeaders.Authorization !== next.authHeaders.Authorization)) {
         sharedConnection = null;
         setStatus('disconnected');
@@ -338,6 +331,7 @@ export function createOpenCodeManager(
       return true;
     } catch (error) {
       if (signal.aborted) return false;
+      externalCompatibility = { ...externalCompatibility, state: error instanceof UnsupportedOpenCodeDistributionError ? 'incompatible' : 'unavailable', version: null };
       sharedConnection = null;
       detectedPort = null;
       version = null;
@@ -363,6 +357,7 @@ export function createOpenCodeManager(
       : checkOpenCodeCompatibility(() => probeExternalOpenCode(configuredApiUrl, getOpenCodeAuthHeaders(), controller.signal, refreshServiceAuth), 'external')
       .then((compatibility) => {
         if (controller.signal.aborted) return false;
+        externalCompatibility = compatibility;
         version = compatibility.version;
         if (compatibility.state === 'compatible') setStatus('connected');
         else setStatus('error', compatibility.state === 'incompatible' ? forkRequired : undefined);
@@ -636,14 +631,11 @@ export function createOpenCodeManager(
     getCompatibility: async () => {
       if (mode !== 'managed') {
         await probeHealth();
-        const compatibility = describeOpenCodeCompatibility(version, 'external');
-        return lastError === forkRequired ? { ...compatibility, state: 'incompatible' } : compatibility;
+        return externalCompatibility;
       }
       const binary = cliPath || resolveOpencodeCliPath();
       return checkOpenCodeCompatibility(async () => binary ? readOpenCodeCliVersion(resolveWindowsLaunchSpec(binary, []), { env: process.env }) : null, 'managed', binary);
     },
-    installV2: async () => { throw new Error(forkRequired); },
-    upgradeCli: async () => { throw new Error(forkRequired); },
     setWorkingDirectory,
     refreshPluginSwitches: async () => {
       if (mode !== 'managed') return { updated: false, requiresManualRestart: false };

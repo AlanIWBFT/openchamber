@@ -5,7 +5,7 @@ import { isCapacitorApp } from '@/lib/platform';
 import { usePwaDetection } from '@/hooks/usePwaDetection';
 import { useI18n } from '@/lib/i18n';
 import { getDeferredSafeStorage, getSafeSessionStorage } from '@/stores/utils/safeStorage';
-import { shouldShowPwaInstallToast } from '@/components/update/openCodeUpdateDedup';
+import { shouldShowPwaInstallToast } from './pwa-install-toast';
 import { useUIStore } from '@/stores/useUIStore';
 
 type InstallPromptOutcome = 'accepted' | 'dismissed';
