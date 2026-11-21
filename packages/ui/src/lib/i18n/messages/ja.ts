@@ -3114,6 +3114,7 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.chooser.description': '開始する接続方法を選択してください。',
   'onboarding.chooser.tabs.localInstall': 'ローカルインストール',
   'onboarding.chooser.tabs.connectRemote': 'リモートに接続',
+  'onboarding.localSetup.description': 'OpenChamber フォークの OpenCode CLI を選択するか、内蔵サービスを使用してください。単体の CLI は手動で更新してください。',
   'onboarding.localSetup.windows.title': 'Windowsセットアップ',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'Windowsターミナルで以下のインストールコマンドを実行します。',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'OpenChamberがOpenCodeを自動検出しない場合、以下のパスを手動で設定します。',

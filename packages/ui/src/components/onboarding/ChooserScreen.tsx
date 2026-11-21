@@ -9,15 +9,14 @@ import { loadDesktopSettings, updateDesktopSettings } from '@/lib/persistence';
 import { restartDesktopApp } from '@/lib/desktop';
 import { cn } from '@/lib/utils';
 import { useWaitingBlink } from '@/hooks/useDurationTicker';
-import { InstallCommand } from './InstallCommand';
 import { RemoteConnectionForm } from './RemoteConnectionForm';
 import { desktopHostsGet, desktopHostsSet } from '@/lib/desktopHosts';
 import { useI18n } from '@/lib/i18n';
+import { toast } from '@/components/ui';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 
-const DOCS_URL = 'https://opencode.ai/download';
 const POLL_INTERVAL_MS = 2500;
 
 type OnboardingPlatform = 'macos' | 'linux' | 'windows' | 'unknown';
@@ -41,7 +40,7 @@ export function ChooserScreen({ onCliAvailable, localAvailable = true }: Chooser
   const pinnedBinary = useEnterprisePolicyStore((state) => state.opencodeBinary);
   const [platform, setPlatform] = React.useState<OnboardingPlatform>('unknown');
   const [activeTab, setActiveTab] = React.useState<'local' | 'remote'>(() => localAvailable ? 'local' : 'remote');
-  const [advancedOpen, setAdvancedOpen] = React.useState(false);
+  const [advancedOpen, setAdvancedOpen] = React.useState(true);
   const [troubleOpen, setTroubleOpen] = React.useState(false);
 
   React.useEffect(() => {
@@ -167,7 +166,10 @@ export function ChooserScreen({ onCliAvailable, localAvailable = true }: Chooser
   const handleApplyPath = React.useCallback(async () => {
     setIsApplyingPath(true);
     try {
-      await updateDesktopSettings({ opencodeBinary: opencodeBinary.trim() });
+      if (!(await updateDesktopSettings({ opencodeBinary: opencodeBinary.trim() })).ok) {
+        toast.error(t('onboarding.localSetup.description'));
+        return;
+      }
       if (isDesktopApp) {
         await persistFirstChoice();
         await restartDesktopApp();
@@ -177,12 +179,11 @@ export function ChooserScreen({ onCliAvailable, localAvailable = true }: Chooser
     } finally {
       setTimeout(() => setIsApplyingPath(false), 1000);
     }
-  }, [isDesktopApp, opencodeBinary, persistFirstChoice]);
+  }, [isDesktopApp, opencodeBinary, persistFirstChoice, t]);
 
-  const docsUrl = DOCS_URL;
   const binaryPlaceholder =
     platform === 'windows'
-      ? 'C:\\Users\\you\\AppData\\Roaming\\npm\\opencode.cmd'
+      ? 'C:\\Tools\\OpenCode\\opencode.exe'
       : platform === 'linux'
         ? '/home/you/.opencode/bin/opencode'
         : '/Users/you/.opencode/bin/opencode';
@@ -253,21 +254,9 @@ export function ChooserScreen({ onCliAvailable, localAvailable = true }: Chooser
 
         {showLocal && (
           <div className="mt-6">
-            {platform === 'windows' && (
-              <div className="oc-tile mb-4 rounded-[var(--oc-radius-tile)] p-4">
-                <div className="text-sm text-foreground">{t('onboarding.localSetup.windows.title')}</div>
-                <ol className="mt-2 list-decimal space-y-1 ps-5 text-sm text-muted-foreground">
-                  <li>{t('onboarding.localSetup.windows.stepRunInstallInWsl')}</li>
-                  <li>{t('onboarding.localSetup.windows.stepSetBinaryPath')}</li>
-                </ol>
-              </div>
-            )}
-
             <p className="text-center text-sm leading-relaxed text-muted-foreground text-balance">
-              {t('onboarding.localSetup.intro')}
+              {t('onboarding.localSetup.description')}
             </p>
-
-            <InstallCommand windows={platform === 'windows'} className="app-region-no-drag mt-3" />
 
             <div className="app-region-no-drag mt-3 flex items-center gap-2.5 px-1" role="status" aria-live="polite">
               <span className="relative inline-flex h-2 w-2 shrink-0" aria-hidden>
@@ -349,17 +338,6 @@ export function ChooserScreen({ onCliAvailable, localAvailable = true }: Chooser
               </details>
             </div>
 
-            <div className="app-region-no-drag mt-5 text-center">
-              <a
-                href={docsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {platform === 'windows' ? t('onboarding.localSetup.docs.windows') : t('onboarding.localSetup.docs.default')}
-                <Icon name="external-link" className="h-3 w-3" />
-              </a>
-            </div>
           </div>
         )}
       </div>

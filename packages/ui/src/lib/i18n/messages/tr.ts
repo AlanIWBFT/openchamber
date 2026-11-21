@@ -2932,6 +2932,7 @@ export const dict = {
   'onboarding.chooser.description': 'Başlamak için nasıl bağlanmak istediğinizi seçin.',
   'onboarding.chooser.tabs.localInstall': 'Yerel Kurulum',
   'onboarding.chooser.tabs.connectRemote': 'Uzak Bağlantı',
+  'onboarding.localSetup.description': 'OpenChamber çatalının OpenCode CLI aracını seçin veya yerleşik hizmeti kullanın. Bağımsız CLI aracını elle güncelleyin.',
   'onboarding.localSetup.windows.title': 'Windows kurulumu',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'Aşağıdaki kurulum komutunu bir Windows terminalinde çalıştırın.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'OpenChamber, OpenCode\'u otomatik algılamazsa aşağıdaki binary yolunu ayarlayın.',

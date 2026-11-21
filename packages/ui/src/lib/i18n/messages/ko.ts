@@ -3115,6 +3115,7 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.chooser.description': '시작 방법을 선택하세요.',
   'onboarding.chooser.tabs.localInstall': '로컬 설치',
   'onboarding.chooser.tabs.connectRemote': '원격 연결',
+  'onboarding.localSetup.description': 'OpenChamber 포크의 OpenCode CLI를 선택하거나 내장 서비스를 사용하세요. 독립 실행형 CLI는 직접 업데이트하세요.',
   'onboarding.localSetup.windows.title': 'Windows 설정',
   'onboarding.localSetup.windows.stepRunInstallInWsl': '아래 설치 명령을 Windows 터미널에서 실행하세요.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'OpenChamber가 OpenCode를 자동으로 찾지 못하면 아래에 바이너리 경로를 설정하세요.',

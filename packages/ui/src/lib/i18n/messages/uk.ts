@@ -3106,6 +3106,7 @@ export const dict: Record<I18nKey, string> = {
   "onboarding.chooser.description": "Щоб почати, виберіть спосіб підключення.",
   "onboarding.chooser.tabs.localInstall": "Локальне встановлення",
   "onboarding.chooser.tabs.connectRemote": "Підключення до віддаленого",
+  "onboarding.localSetup.description": "Виберіть CLI OpenCode із форка OpenChamber або скористайтеся вбудованою службою. Окремий CLI оновлюйте вручну.",
   "onboarding.localSetup.windows.title": "Налаштування Windows",
   "onboarding.localSetup.windows.stepRunInstallInWsl": "Виконайте наведену нижче команду встановлення в терміналі Windows.",
   "onboarding.localSetup.windows.stepSetBinaryPath": "Якщо OpenChamber не визначає OpenCode автоматично, укажіть шлях до виконуваного файла нижче.",

@@ -2974,6 +2974,7 @@ export const dict = {
   'onboarding.chooser.description': 'כדי להתחיל, יש לבחור את אופן החיבור.',
   'onboarding.chooser.tabs.localInstall': 'התקנה מקומית',
   'onboarding.chooser.tabs.connectRemote': 'חיבור מרוחק',
+  'onboarding.localSetup.description': 'יש לבחור ב־CLI של OpenCode מההסתעפות של OpenChamber או להשתמש בשירות המובנה. את ה־CLI העצמאי יש לעדכן ידנית.',
   'onboarding.localSetup.windows.title': 'הגדרה ב-Windows',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'יש להריץ את פקודת ההתקנה שלמטה במסוף של Windows.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'אם OpenChamber לא מאתר את OpenCode אוטומטית, יש להגדיר למטה את הנתיב לקובץ ההפעלה.',

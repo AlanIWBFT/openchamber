@@ -3115,6 +3115,7 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.chooser.description': '选择你的连接方式以开始使用。',
   'onboarding.chooser.tabs.localInstall': '本地安装',
   'onboarding.chooser.tabs.connectRemote': '连接远程',
+  'onboarding.localSetup.description': '请选择本 OpenChamber fork 的 OpenCode CLI，或使用内置服务。独立 CLI 需手动更新。',
   'onboarding.localSetup.windows.title': 'Windows 设置',
   'onboarding.localSetup.windows.stepRunInstallInWsl': '在 Windows 终端中运行下方安装命令。',
   'onboarding.localSetup.windows.stepSetBinaryPath': '如果 OpenChamber 未自动检测到 OpenCode，请在下方设置可执行文件路径。',

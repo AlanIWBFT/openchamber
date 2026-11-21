@@ -3115,6 +3115,7 @@ export const dict = {
   'onboarding.chooser.description': 'Choose how you want to connect to get started.',
   'onboarding.chooser.tabs.localInstall': 'Local Install',
   'onboarding.chooser.tabs.connectRemote': 'Connect Remote',
+  'onboarding.localSetup.description': 'Select the OpenCode CLI built for the OpenChamber fork, or use the bundled service. Update a standalone CLI manually.',
   'onboarding.localSetup.windows.title': 'Windows setup',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'Run the install command below in a Windows terminal.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'If OpenChamber does not detect OpenCode automatically, set the binary path below.',

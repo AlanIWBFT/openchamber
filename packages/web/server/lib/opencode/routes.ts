@@ -1,9 +1,7 @@
-import { readOpenCodeInfo, isSupportedOpenCodeVersion } from './compatibility.js';
+import { readOpenCodeInfo, isSupportedOpenCodeVersion, forkRequired } from './compatibility.js';
 import { createSharedHealthProbe, parseHealthWaitMs, waitForOpenCodeHealth } from './health-wait.js';
 import 'express';
 import { z } from 'zod';
-import { resolveNpmRegistryRequest } from '../npm/npm-registry-config.js';
-import { compareVersions } from '../version-order.js';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -49,9 +47,8 @@ export interface OpenCodeRouteDependencies<Settings extends { opencodeBinary?: u
   crypto: typeof import('node:crypto');
   getOpenCodeResolutionSnapshot: ReturnType<typeof createOpenCodeResolutionRuntime>['getOpenCodeResolutionSnapshot'];
   getOpenCodeUpgradeCapability: () => ReturnType<typeof resolveOpenCodeUpgradeCapability>;
-  upgradeOpenCodeCli: () => Promise<void>;
   getOpenCodeCompatibility: () => Promise<OpenCodeCompatibility>;
-  installOpenCodeV2: () => Promise<void>;
+  validateSelectedCli: (value: string) => Promise<void>;
   formatSettingsResponse: (settings: Settings) => SettingsResponse;
   readSettingsFromDiskMigrated: (options?: { surface?: SettingsSurface | null }) => Promise<Settings>;
   takeSetAsideSettingsFiles: () => string[];
@@ -73,9 +70,7 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
     crypto: _crypto,
     getOpenCodeResolutionSnapshot,
     getOpenCodeUpgradeCapability,
-    upgradeOpenCodeCli,
     getOpenCodeCompatibility,
-    installOpenCodeV2,
     formatSettingsResponse,
     readSettingsFromDiskMigrated,
     takeSetAsideSettingsFiles,
@@ -94,22 +89,6 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
       authLibrary = await import('./auth.js');
     }
     return authLibrary;
-  };
-
-  const fetchLatestOpenCodeVersion = async () => {
-    const request = resolveNpmRegistryRequest('@opencode/cli', 'latest');
-    const response = await fetch(request.url, {
-      headers: { Accept: 'application/json', ...request.headers },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) {
-      throw new Error(`OpenCode npm registry responded with ${response.status}`);
-    }
-    const payload: unknown = await response.json();
-    const fields = routeInputFields(payload);
-    const version = isString(fields?.version) ? fields.version.trim().replace(/^v/, '') : '';
-    if (!version) throw new Error('Failed to resolve latest OpenCode version');
-    return version;
   };
 
   registerSettingsProjections(app, { readSettingsFromDiskMigrated, persistSettings }, settingsSurfaceOf);
@@ -146,29 +125,10 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
     catch { res.status(503).json({ error: 'Could not check OpenCode compatibility.' }); }
   });
 
-  let installInFlight: Promise<boolean> | null = null;
-  app.post('/api/opencode/install-v2', async (_req, res) => {
-    try {
-      if (!installInFlight) {
-        installInFlight = (async () => {
-          const compatibility = await getOpenCodeCompatibility();
-          if (!compatibility.canInstall) return false;
-          await installOpenCodeV2();
-          return true;
-        })().finally(() => { installInFlight = null; });
-      }
-      const installed = await installInFlight;
-      if (!installed) return res.status(409).json({ success: false, error: 'Automatic OpenCode v2 installation is unavailable for this runtime.' });
-      return res.json({ success: true });
-    } catch {
-      return res.status(500).json({ success: false, error: 'OpenCode v2 installation or restart failed. Retry or use the installation guide.' });
-    }
-  });
+  app.post('/api/opencode/install-v2', (_req, res) => res.status(409).json({ success: false, error: forkRequired }));
 
-  let upgradeInFlight: Promise<void> | null = null;
   app.post('/api/opencode/upgrade', async (_req, res) => {
     const capability = getOpenCodeUpgradeCapability();
-    if (!capability.supported) {
       const bundled = capability.reason === 'bundled';
       const pinned = capability.reason === 'policy';
       return res.status(409).json({
@@ -178,31 +138,18 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
           ? 'OpenCode is bundled with OpenChamber Desktop and updates with the app.'
           : pinned
             ? 'Your administrator manages this OpenCode installation.'
-            : 'This OpenCode runtime cannot be upgraded by OpenChamber.',
+            : forkRequired,
       });
-    }
-    try {
-      if (!upgradeInFlight) {
-        upgradeInFlight = upgradeOpenCodeCli().finally(() => { upgradeInFlight = null; });
-      }
-      await upgradeInFlight;
-      return res.json({ success: true });
-    } catch (error) {
-      return res.status(500).json({ success: false, error: errorFields(error).message });
-    }
   });
 
   app.get('/api/opencode/upgrade-status', async (_req, res) => {
     try {
       const capability = getOpenCodeUpgradeCapability();
-      const [healthResponse, latestVersion] = await Promise.all([
-        fetch(buildOpenCodeUrl('/api/info', ''), {
+      const healthResponse = await fetch(buildOpenCodeUrl('/api/info', ''), {
           method: 'GET',
           headers: { Accept: 'application/json', ...getOpenCodeAuthHeaders() },
           signal: AbortSignal.timeout(OPENCODE_INFO_TIMEOUT_MS),
-        }),
-        fetchLatestOpenCodeVersion().catch(() => null),
-      ]);
+        });
       const rawInfo: unknown = await healthResponse.json().catch(() => null);
       const info = routeInputFields(rawInfo);
       if (!healthResponse.ok) {
@@ -212,16 +159,10 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
         });
       }
       const currentVersion = isString(info?.version) ? info.version.replace(/^v/, '') : null;
-      if (!currentVersion || !latestVersion) {
-        return res.json({ available: null, currentVersion, latestVersion: latestVersion || null, upgrade: capability });
-      }
-      const available = capability.reason === 'bundled' || capability.reason === 'policy'
-        ? false
-        : compareVersions(latestVersion, currentVersion) > 0;
       return res.json({
-        available,
+        available: false,
         currentVersion,
-        latestVersion,
+        latestVersion: null,
         upgrade: capability,
       });
     } catch (error) {
@@ -321,7 +262,13 @@ export const registerOpenCodeRoutes = <Settings extends { opencodeBinary?: unkno
     }
     try {
       const client = z.string().regex(/^[A-Za-z0-9-]{1,64}$/).safeParse(req.query.client).data ?? null;
-      const updated = await persistSettings(req.body ?? {}, { surface, client });
+      const options = { surface, client };
+      const binary = req.body?.opencodeBinary;
+      if (isString(binary) && binary.trim() && binary.trim() !== (await readSettingsFromDiskMigrated(options))?.opencodeBinary) {
+        try { await dependencies.validateSelectedCli(binary); }
+        catch { return res.status(400).json({ error: forkRequired }); }
+      }
+      const updated = await persistSettings(req.body ?? {}, options);
       res.json(updated);
     } catch (error) {
       console.error('[API:PUT /api/config/settings] Failed to save settings:', error);

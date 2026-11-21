@@ -3116,6 +3116,7 @@ export const dict: LocaleDictionary = {
   'onboarding.chooser.description': 'Kies hoe u verbinding wilt maken om te beginnen.',
   'onboarding.chooser.tabs.localInstall': 'Lokale installatie',
   'onboarding.chooser.tabs.connectRemote': 'Verbinden met remote',
+  'onboarding.localSetup.description': 'Kies de OpenCode-CLI van de OpenChamber-fork of gebruik de ingebouwde dienst. Werk een losse CLI handmatig bij.',
   'onboarding.localSetup.windows.title': 'Windows-installatie',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'Voer de onderstaande installatieopdracht uit in een Windows-terminal.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'Als OpenChamber OpenCode niet automatisch detecteert, stel dan hieronder het binaire pad in.',

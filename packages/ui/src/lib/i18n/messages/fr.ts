@@ -2847,6 +2847,7 @@ export const dict: LocaleDictionary = {
   'onboarding.chooser.description': 'Choisissez comment vous souhaitez vous connecter pour commencer.',
   'onboarding.chooser.tabs.localInstall': 'Installation locale',
   'onboarding.chooser.tabs.connectRemote': 'Se connecter en remote',
+  'onboarding.localSetup.description': 'Sélectionnez la CLI OpenCode du fork OpenChamber ou utilisez le service intégré. Mettez à jour la CLI autonome manuellement.',
   'onboarding.localSetup.windows.title': 'Configuration de Windows (WSL recommandé)',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'Exécutez la commande d\'installation ci-dessous dans votre terminal WSL.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'Si OpenChamber ne détecte pas automatiquement OpenCode, définissez le chemin binaire ci-dessous.',

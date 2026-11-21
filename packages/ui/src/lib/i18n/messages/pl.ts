@@ -1307,6 +1307,7 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.chooser.description': 'Wybierz sposób połączenia aby rozpocząć.',
   'onboarding.chooser.tabs.localInstall': 'Lokalna instalacja',
   'onboarding.chooser.tabs.connectRemote': 'Połącz zdalnie',
+  'onboarding.localSetup.description': 'Wybierz CLI OpenCode z forka OpenChamber lub użyj wbudowanej usługi. Samodzielne CLI aktualizuj ręcznie.',
   'onboarding.localSetup.windows.title': 'Konfiguracja Windows',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'Uruchom polecenie instalacji poniżej w terminalu Windows.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'Jeśli OpenChamber nie wykryje OpenCode automatycznie, ustaw ścieżkę binarki poniżej.',

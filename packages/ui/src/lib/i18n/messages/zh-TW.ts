@@ -3123,6 +3123,7 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.chooser.description': '選擇你的連線方式以開始使用。',
   'onboarding.chooser.tabs.localInstall': '本地安裝',
   'onboarding.chooser.tabs.connectRemote': '連接遠端',
+  'onboarding.localSetup.description': '請選擇此 OpenChamber 分支的 OpenCode CLI，或使用內建服務。獨立 CLI 需手動更新。',
   'onboarding.localSetup.windows.title': 'Windows 設定',
   'onboarding.localSetup.windows.stepRunInstallInWsl': '在 Windows 終端機中執行下方安裝命令。',
   'onboarding.localSetup.windows.stepSetBinaryPath': '如果 OpenChamber 未自動偵測到 OpenCode，請在下方設定執行檔路徑。',

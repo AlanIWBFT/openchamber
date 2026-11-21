@@ -2975,6 +2975,7 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.chooser.description': 'اختر طريقة الاتصال للبدء.',
   'onboarding.chooser.tabs.localInstall': 'تثبيت محلي',
   'onboarding.chooser.tabs.connectRemote': 'اتصال بخادم بعيد',
+  'onboarding.localSetup.description': 'اختر أداة OpenCode من فرع OpenChamber أو استخدم الخدمة المضمّنة. حدّث الأداة المستقلة يدويًا.',
   'onboarding.localSetup.windows.title': 'الإعداد على Windows',
   'onboarding.localSetup.windows.stepRunInstallInWsl': 'شغّل أمر التثبيت أدناه في طرفية Windows.',
   'onboarding.localSetup.windows.stepSetBinaryPath': 'إذا لم يكتشف OpenChamber برنامج OpenCode تلقائيًا، فاضبط مسار الملف التنفيذي أدناه.',
