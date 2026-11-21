@@ -13,11 +13,11 @@ const MACHINE_UPDATE_CAPABILITY = 'node.update.v1';
 const CHECK_MAX_AGE_MS = 30 * 60_000;
 const FAILED_CHECK_RETRY_MS = 5 * 60_000;
 
-export type MachineUpdateBlock = 'on-machine' | 'opencode-version' | 'enterprise';
+export type MachineUpdateBlock = 'on-machine' | 'enterprise';
 
 export type MachineUpdateCheck =
   | { kind: 'available'; current: string; latest: string }
-  | { kind: 'blocked'; block: MachineUpdateBlock; current: string; latest: string | null; requiredOpenCode: string | null }
+  | { kind: 'blocked'; block: MachineUpdateBlock; current: string; latest: string | null }
   | { kind: 'current'; current: string }
   | { kind: 'failed' };
 
@@ -84,10 +84,7 @@ const setRun = (machineId: string, run: MachineUpdateRun | null) => useMachineUp
 const checkOf = (info: UpdateInfo): MachineUpdateCheck => {
   const current = info.currentVersion;
   if (!info.available || !info.version) return { kind: 'current', current };
-  if (info.installBlocked === 'opencode-version') {
-    return { kind: 'blocked', block: 'opencode-version', current, latest: info.version, requiredOpenCode: info.requiredOpenCodeVersion ?? null };
-  }
-  if (info.installBlocked) return { kind: 'blocked', block: 'on-machine', current, latest: info.version, requiredOpenCode: null };
+  if (info.installBlocked) return { kind: 'blocked', block: 'on-machine', current, latest: info.version };
   return { kind: 'available', current, latest: info.version };
 };
 
@@ -98,7 +95,6 @@ const checkAnswer = z.object({
   version: z.string().optional(),
   currentVersion: z.string().optional(),
   installBlocked: z.string().optional(),
-  requiredOpenCodeVersion: z.string().optional(),
   openCodeVersion: z.string().optional(),
   packageManager: z.string().optional(),
 });
@@ -111,7 +107,7 @@ const readCheck = async (machineId: string): Promise<MachineUpdateCheck> => {
   if (!response) return { kind: 'failed' };
   const payload: unknown = await response.json().catch(() => null);
   if (response.status === 403 && refusal.safeParse(payload).success) {
-    return { kind: 'blocked', block: 'enterprise', current: '', latest: null, requiredOpenCode: null };
+    return { kind: 'blocked', block: 'enterprise', current: '', latest: null };
   }
   const parsed = checkAnswer.safeParse(payload);
   return response.ok && parsed.success && !parsed.data.error ? checkOf(parseUpdateCheckResponse(parsed.data)) : { kind: 'failed' };

@@ -3575,7 +3575,6 @@ export const dict: LocaleDictionary = {
   "updateDialog.fallback.runAsRoot": "Executa no servidor como root:",
   "updateDialog.error.npmPermissionDenied": "Non se pode escribir en {directory}.",
   "updateDialog.desktopHostInstall": "OpenChamber {version} está dispoñible. Actualízao no computador onde se executa.",
-  "updateDialog.openCodeTooOld": "OpenChamber {version} precisa OpenCode {required}. Este servidor ten {current}. Actualiza primeiro OpenCode.",
   "updateDialog.actions.copyCommand": "Copiar a orde",
   "updateDialog.actions.copied": "Copiado!",
   "updateDialog.status.downloadingPayload": "Descargando a actualización...",
