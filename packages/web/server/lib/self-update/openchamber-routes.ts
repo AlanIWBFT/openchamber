@@ -1,7 +1,6 @@
 import { isEnterpriseMode, publicEnterprisePolicy } from '../enterprise-mode.js';
 import { isDoNotTrackSet } from '../usage-reporting.js';
 import { withUserEnv } from '../injected-env.js';
-import { isOpenCodeOlderThan } from '../opencode/compatibility.js';
 import { webPackagePaths } from '../web-package-paths.js';
 import type { Application, QueryValue, Request, Response } from '../shared/http-contracts.js';
 import type { JsonValue } from '../shared/json-values.js';
@@ -27,7 +26,6 @@ export interface OpenChamberRouteDependencies {
   modelsMetadataCacheTtl: number;
   fetchFreeZenModels: ReturnType<typeof createNotificationTemplateRuntime>['fetchFreeZenModels'];
   desktopUpdater?: DesktopUpdater | null | undefined;
-  getOpenCodeCompatibility: () => Promise<{ version: string | null }>;
   gracefulShutdown: (options: { exitProcess: boolean }) => Promise<void>;
   isHubCaller: (req: Request) => Promise<boolean>;
 }
@@ -37,8 +35,6 @@ type RouteUpdateInfo = Omit<UpdateCheckResult, 'currentVersion' | 'body'> & {
   body?: string | null | undefined;
   updateOwner?: string;
   installBlocked?: string;
-  requiredOpenCodeVersion?: string;
-  openCodeVersion?: string;
 };
 
 type LaunchOptions = {
@@ -133,7 +129,6 @@ export const registerOpenChamberRoutes = (app: Application, dependencies: OpenCh
     modelsMetadataCacheTtl,
     fetchFreeZenModels,
     desktopUpdater,
-    getOpenCodeCompatibility,
     gracefulShutdown,
     isHubCaller,
     readUpdateShells,
@@ -155,16 +150,6 @@ export const registerOpenChamberRoutes = (app: Application, dependencies: OpenCh
     Boolean(process.env.CONTAINER) ||
     process.env.container === 'docker';
   const systemdUpdate = createSystemdUpdate(readUpdateShells, () => fs.writeFileSync(failedMarkPath, ''));
-
-  const readOpenCodeShortfall = async (version: UpdateCheckResult['version']) => {
-    const { fetchRequiredOpenCodeVersion } = await import('../package-manager.js');
-    const requiredOpenCodeVersion = await fetchRequiredOpenCodeVersion(version);
-    if (!requiredOpenCodeVersion) return null;
-    const openCodeVersion = (await getOpenCodeCompatibility().catch(() => null))?.version ?? null;
-    return openCodeVersion && isOpenCodeOlderThan(openCodeVersion, requiredOpenCodeVersion)
-      ? { requiredOpenCodeVersion, openCodeVersion }
-      : null;
-  };
 
   const managerReportsThisProcess = async (command: string, args: string[]) => {
     const { execFile } = await import('child_process');
@@ -324,10 +309,8 @@ export const registerOpenChamberRoutes = (app: Application, dependencies: OpenCh
         if (systemdRestartError || systemdUpdate.isPending()) updateRequest.currentVersion = openchamberVersion;
         updateInfo = await checkForUpdates(updateRequest);
         if (updateInfo?.available && updateRequest.appType === 'web') {
-          const openCodeShortfall = await readOpenCodeShortfall(updateInfo.version);
-          const restartBlock = resolveInstallBlock(isUnmanagedInstall() ? null : await readLaunchState());
-          const installBlocked = openCodeShortfall && restartBlock !== 'container' ? 'opencode-version' : restartBlock;
-          if (installBlocked) updateInfo = { ...updateInfo, installBlocked, ...openCodeShortfall };
+          const installBlocked = resolveInstallBlock(isUnmanagedInstall() ? null : await readLaunchState());
+          if (installBlocked) updateInfo = { ...updateInfo, installBlocked };
         }
       }
       res.json(updateInfo);
@@ -430,15 +413,6 @@ export const registerOpenChamberRoutes = (app: Application, dependencies: OpenCh
       const launch = isUnmanagedInstall() ? null : await readLaunchState();
       if (resolveInstallBlock(launch) === 'container') {
         return res.status(409).json({ code: 'CONTAINER_UPDATE_MANUAL', error: CONTAINER_UPDATE_ERROR });
-      }
-
-      const openCodeShortfall = await readOpenCodeShortfall(updateInfo.version);
-      if (openCodeShortfall) {
-        return res.status(409).json({
-          code: 'OPENCODE_TOO_OLD',
-          error: `OpenChamber ${updateInfo.version} needs OpenCode ${openCodeShortfall.requiredOpenCodeVersion}. This server has ${openCodeShortfall.openCodeVersion}. Update OpenCode first.`,
-          ...openCodeShortfall,
-        });
       }
 
       if (!launch) {

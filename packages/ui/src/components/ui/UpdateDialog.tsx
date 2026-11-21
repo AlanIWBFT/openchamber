@@ -206,7 +206,6 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
   const serviceManagerInstall = isWebRuntime && info?.installBlocked === 'service-manager';
   const containerInstall = isWebRuntime && (info?.installBlocked === 'container' || refusedInContainer);
   const webInstallBlocked = desktopHostInstall || containerInstall || manualInstall || serviceManagerInstall;
-  const needsNewerOpenCode = isWebRuntime && info?.installBlocked === 'opencode-version';
   const isMobileRuntime = runtimeType === 'mobile';
   const updateCommand = unwritableDirectory ? 'sudo openchamber update' : (info?.updateCommand || 'openchamber update');
 
@@ -480,15 +479,6 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
             </p>
           )}
 
-          {needsNewerOpenCode && (
-            <Banner tone="warning" className="mt-4">
-              {t('updateDialog.openCodeTooOld', {
-                version: describeVersion(info?.version || '', info?.currentVersion),
-                required: info?.requiredOpenCodeVersion || '',
-                current: info?.openCodeVersion || '',
-              })}
-            </Banner>
-          )}
 
         </div>
         <div className="shrink-0 border-t border-border px-5 py-3">
@@ -579,7 +569,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
             )}
 
             {isWebRuntime && webUpdateState !== 'failed' && !webInstallBlocked && (
-              <Button onClick={handleWebUpdate} disabled={needsNewerOpenCode || isWebUpdating} aria-busy={isWebUpdating}>
+              <Button onClick={handleWebUpdate} disabled={isWebUpdating} aria-busy={isWebUpdating}>
                 {isWebUpdating ? <Spinner className="size-4" /> : <Icon name="download" className="size-4" />}
                 <StableLabel
                   value={t(isWebUpdating ? 'updateDialog.status.updating' : 'updateDialog.actions.updateNow')}

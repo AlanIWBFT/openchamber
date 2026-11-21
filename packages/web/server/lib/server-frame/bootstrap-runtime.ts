@@ -151,7 +151,6 @@ export const createBootstrapRuntime = (dependencies: BootstrapDependencies) => {
       registerExternalBridgeRoutes,
       pluginNotificationEmitter,
       desktopUpdater,
-      getOpenCodeCompatibility,
       skipBodyParsing,
     } = options;
 
@@ -295,7 +294,6 @@ export const createBootstrapRuntime = (dependencies: BootstrapDependencies) => {
       modelsMetadataCacheTtl,
       fetchFreeZenModels,
       desktopUpdater,
-      getOpenCodeCompatibility,
       gracefulShutdown,
       isHubCaller,
     });

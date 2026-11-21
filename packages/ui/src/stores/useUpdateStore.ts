@@ -164,12 +164,7 @@ export function parseUpdateCheckResponse(data: {
   packageManager?: string;
   updateCommand?: string;
   installBlocked?: string;
-  requiredOpenCodeVersion?: string;
-  openCodeVersion?: string;
 }): UpdateInfo {
-  const hasOpenCodeVersions = Boolean(data.requiredOpenCodeVersion && data.openCodeVersion);
-  const openCodeTooOld = data.installBlocked === 'opencode-version' && hasOpenCodeVersions;
-  const showsOpenCodeVersions = openCodeTooOld || (data.installBlocked === 'container' && hasOpenCodeVersions);
   return {
     available: data.available ?? false,
     version: data.version,
@@ -183,14 +178,12 @@ export function parseUpdateCheckResponse(data: {
         : undefined,
     packageManager: data.packageManager,
     updateCommand: data.updateCommand,
-    installBlocked: openCodeTooOld ? 'opencode-version' : data.installBlocked === 'service-manager'
+    installBlocked: data.installBlocked === 'service-manager'
       || data.installBlocked === 'container'
       || data.installBlocked === 'manual-install'
       || data.installBlocked === 'desktop-host'
       ? data.installBlocked
       : undefined,
-    requiredOpenCodeVersion: showsOpenCodeVersions ? data.requiredOpenCodeVersion : undefined,
-    openCodeVersion: showsOpenCodeVersions ? data.openCodeVersion : undefined,
   };
 }
 
@@ -207,8 +200,6 @@ const updateCheckResult = z.object({
   packageManager: optionalText,
   updateCommand: optionalText,
   installBlocked: optionalText,
-  requiredOpenCodeVersion: optionalText,
-  openCodeVersion: optionalText,
 });
 
 async function readUpdateCheckResponse(response: Response): Promise<UpdateInfo> {
