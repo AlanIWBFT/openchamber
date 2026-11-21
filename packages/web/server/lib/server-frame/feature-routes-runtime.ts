@@ -161,7 +161,7 @@ type RouteDependencies =
   & Required<Pick<GuestOptions, 'onGuestDeactivated' | 'surfaceViewerHeaders' | 'openchamberVersion'>>
   & Pick<ReturnType<typeof createProjectDirectoryRuntime>, 'resolveProjectDirectory' | 'resolveOptionalProjectDirectory'>
   & Pick<Parameters<typeof registerSettingsUtilityRoutes>[1], 'readCustomThemesFromDisk' | 'saveImportedTheme' | 'deleteImportedTheme' | 'refreshOpenCodeAfterConfigChange'>
-  & Pick<Parameters<typeof registerOpenCodeRoutes>[1], 'crypto' | 'getOpenCodeResolutionSnapshot' | 'getOpenCodeUpgradeCapability' | 'upgradeOpenCodeCli' | 'getOpenCodeCompatibility' | 'installOpenCodeV2'>
+  & Pick<Parameters<typeof registerOpenCodeRoutes>[1], 'crypto' | 'getOpenCodeResolutionSnapshot' | 'getOpenCodeUpgradeCapability' | 'getOpenCodeCompatibility' | 'validateSelectedCli'>
   & Pick<ScheduledTaskOptions, 'projectConfigRuntime' | 'scheduledTasksRuntime' | 'sanitizeProjects'>
   & Required<Pick<ScheduledTaskOptions, 'scheduledTaskService'>>
   & Pick<Parameters<typeof registerSkillRoutes>[1], 'sanitizeSkillCatalogs' | 'isUnsafeSkillRelativePath' | 'getOpenCodePort' | 'getManagedOpenCodeProcessEnv'>
@@ -345,9 +345,8 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
       refreshOpenCodeAfterConfigChange,
       getOpenCodeResolutionSnapshot,
       getOpenCodeUpgradeCapability,
-      upgradeOpenCodeCli,
       getOpenCodeCompatibility,
-      installOpenCodeV2,
+      validateSelectedCli,
       formatSettingsResponse,
       settingsRuntime,
       sanitizeProjects,
@@ -410,9 +409,8 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
       crypto,
       getOpenCodeResolutionSnapshot,
       getOpenCodeUpgradeCapability,
-      upgradeOpenCodeCli,
       getOpenCodeCompatibility,
-      installOpenCodeV2,
+      validateSelectedCli,
       formatSettingsResponse,
       readSettingsFromDiskMigrated, takeSetAsideSettingsFiles,
       persistSettings,
