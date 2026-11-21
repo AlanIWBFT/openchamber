@@ -17,7 +17,6 @@ vi.mock('../package-manager.js', () => ({
   detectPackageManagerDetails: vi.fn(),
   getNpmUpdatePermissionError: vi.fn(),
   isUnmanagedInstall: vi.fn(),
-  fetchRequiredOpenCodeVersion: vi.fn(),
   getCurrentVersion: vi.fn(),
 }));
 
@@ -33,7 +32,6 @@ const createApp = ({
   platform = 'linux',
   execPath = '/usr/bin/node',
   plistExists = false,
-  openCodeVersion = '2.2.6',
   uid = 1000,
   openchamberDataDir = '/tmp/openchamber',
 } = {}) => {
@@ -83,7 +81,6 @@ const createApp = ({
     fetchFreeZenModels: vi.fn(),
     getCachedZenModels: vi.fn(),
     desktopUpdater,
-    getOpenCodeCompatibility: vi.fn(async () => ({ version: openCodeVersion })),
   };
 
   registerOpenChamberRoutes(app, dependencies);
@@ -101,7 +98,6 @@ beforeEach(() => {
   packageManager.getUpdateCommand.mockReturnValue('npm install -g @openchamber/web@latest');
   packageManager.getNpmUpdatePermissionError.mockReturnValue(null);
   packageManager.isUnmanagedInstall.mockReturnValue(false);
-  packageManager.fetchRequiredOpenCodeVersion.mockResolvedValue(null);
   packageManager.getCurrentVersion.mockReturnValue('1.17.0');
 });
 
@@ -766,54 +762,6 @@ describe('OpenChamber update route for a copy no package manager installed', () 
     expect(packageManager.getUpdateCommand).not.toHaveBeenCalled();
     expect(childProcess.spawn).not.toHaveBeenCalled();
     expect(childProcess.spawnSync).not.toHaveBeenCalled();
-  });
-});
-
-describe('OpenChamber update that needs a newer OpenCode', () => {
-  beforeEach(() => {
-    packageManager.fetchRequiredOpenCodeVersion.mockResolvedValue('2.3.0');
-  });
-
-  it('marks the update as blocked with both OpenCode versions, ahead of the other blocks', async () => {
-    packageManager.isUnmanagedInstall.mockReturnValue(true);
-    const { app } = createApp();
-
-    const response = await request(app).get('/api/openchamber/update-check?appType=web').expect(200);
-
-    expect(packageManager.fetchRequiredOpenCodeVersion).toHaveBeenCalledWith('1.17.1');
-    expect(response.body).toMatchObject({
-      available: true,
-      installBlocked: 'opencode-version',
-      requiredOpenCodeVersion: '2.3.0',
-      openCodeVersion: '2.2.6',
-    });
-  });
-
-  it('refuses the install before anything runs', async () => {
-    const { app } = createApp({ storedOptions: { launchMode: 'daemon' } });
-
-    await request(app).post('/api/openchamber/update-install').expect(409, {
-      code: 'OPENCODE_TOO_OLD',
-      error: 'OpenChamber 1.17.1 needs OpenCode 2.3.0. This server has 2.2.6. Update OpenCode first.',
-      requiredOpenCodeVersion: '2.3.0',
-      openCodeVersion: '2.2.6',
-    });
-    expect(packageManager.getUpdateCommand).not.toHaveBeenCalled();
-    expect(childProcess.spawn).not.toHaveBeenCalled();
-  });
-
-  it('blocks nothing when OpenCode is new enough, its version is unknown, or the release names no minimum', async () => {
-    const cases = [
-      { openCodeVersion: '2.3.0', required: '2.3.0' },
-      { openCodeVersion: null, required: '2.3.0' },
-      { openCodeVersion: '2.2.6', required: null },
-    ];
-    for (const { openCodeVersion, required } of cases) {
-      packageManager.fetchRequiredOpenCodeVersion.mockResolvedValue(required);
-      const { app } = createApp({ storedOptions: { launchMode: 'daemon' }, openCodeVersion });
-      const response = await request(app).get('/api/openchamber/update-check?appType=web').expect(200);
-      expect(response.body.installBlocked).toBeUndefined();
-    }
   });
 });
 

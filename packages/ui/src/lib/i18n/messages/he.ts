@@ -3455,7 +3455,6 @@ export const dict = {
   'updateDialog.fallback.runAsRoot': 'יש להריץ בשרת בתור root:',
   'updateDialog.error.npmPermissionDenied': 'אין הרשאת כתיבה אל {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} זמין. יש לעדכן אותו במחשב שבו הוא פועל.',
-  'updateDialog.openCodeTooOld': 'OpenChamber {version} דורש OpenCode {required}. בשרת הזה מותקנת גרסה {current}. יש לעדכן קודם את OpenCode.',
   'updateDialog.actions.copyCommand': 'העתק פקודה',
   'updateDialog.actions.copied': 'הועתק!',
   'updateDialog.status.downloadingPayload': 'מוריד את חבילת העדכון…',

@@ -3277,7 +3277,6 @@ export const dict = {
   'updateDialog.fallback.runAsRoot': 'Auf dem Server als root ausführen:',
   'updateDialog.error.npmPermissionDenied': 'Kein Schreibzugriff auf {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} ist verfügbar. Aktualisiere es auf dem Computer, auf dem es läuft.',
-  'updateDialog.openCodeTooOld': 'OpenChamber {version} benötigt OpenCode {required}. Dieser Server hat {current}. Aktualisiere zuerst OpenCode.',
   'updateDialog.actions.copyCommand': 'Befehl kopieren',
   'updateDialog.actions.copied': 'Kopiert!',
   'updateDialog.status.downloadingPayload': 'Update-Payload wird heruntergeladen...',

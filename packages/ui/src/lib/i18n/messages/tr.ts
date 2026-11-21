@@ -3386,7 +3386,6 @@ export const dict = {
   'updateDialog.fallback.runAsRoot': 'Sunucuda root olarak çalıştırın:',
   'updateDialog.error.npmPermissionDenied': '{directory} dizinine yazılamıyor.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} kullanılabilir. Çalıştığı bilgisayarda güncelleyin.',
-  'updateDialog.openCodeTooOld': 'OpenChamber {version}, OpenCode {required} gerektirir. Bu sunucuda {current} var. Önce OpenCode’u güncelleyin.',
   'updateDialog.actions.copyCommand': 'Komutu kopyala',
   'updateDialog.actions.copied': 'Kopyalandı!',
   'updateDialog.status.downloadingPayload': 'Güncelleme paketi indiriliyor...',

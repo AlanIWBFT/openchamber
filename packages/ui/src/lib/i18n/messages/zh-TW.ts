@@ -3537,7 +3537,6 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.fallback.runAsRoot': '在伺服器上以 root 身分執行：',
   'updateDialog.error.npmPermissionDenied': '無法寫入 {directory}。',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} 已可用。請在執行它的電腦上更新。',
-  'updateDialog.openCodeTooOld': 'OpenChamber {version} 需要 OpenCode {required}。此伺服器為 {current}。請先更新 OpenCode。',
   'updateDialog.actions.copyCommand': '複製命令',
   'updateDialog.actions.copied': '已複製！',
   'updateDialog.status.downloadingPayload': '正在下載更新包...',

@@ -3574,7 +3574,6 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.fallback.runAsRoot': '서버에서 root로 실행:',
   'updateDialog.error.npmPermissionDenied': '{directory}에 쓸 수 없습니다.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version}을(를) 사용할 수 있습니다. 실행 중인 컴퓨터에서 업데이트하세요.',
-  'updateDialog.openCodeTooOld': 'OpenChamber {version}에는 OpenCode {required}이(가) 필요합니다. 이 서버는 {current}입니다. 먼저 OpenCode를 업데이트하세요.',
   'updateDialog.actions.copyCommand': '명령어 복사',
   'updateDialog.actions.copied': '복사 완료!',
   'updateDialog.status.downloadingPayload': '업데이트 패키지 다운로드 중…',
