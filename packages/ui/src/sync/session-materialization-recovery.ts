@@ -84,7 +84,7 @@ export function enqueueSessionMaterialization(
           || pendingSessionMaterializations.get(k) !== pending,
       })
     } catch {
-      // Transient failure — next SSE event or reconnect will catch up.
+      return
     } finally {
       const remainingCooldown = SESSION_MATERIALIZATION_COOLDOWN_MS - (Date.now() - pending.enqueuedAt)
       if (remainingCooldown <= 0) {

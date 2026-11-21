@@ -95,8 +95,8 @@ export async function resyncDirectoryAfterReconnect(
 }
 
 export function recoverDirectoriesAfterGap(childStores: ChildStoreManager, resync: (directory: string) => void): void {
-  for (const directory of indexedBlockingRequestDirectories()) childStores.ensureChild(directory, { bootstrap: false })
-  for (const directory of childStores.children.keys()) resync(directory)
+  for (const directory of indexedBlockingRequestDirectories()) if (!isSpaceDirectory(directory)) childStores.ensureChild(directory, { bootstrap: false })
+  for (const directory of childStores.children.keys()) if (!isSpaceDirectory(directory)) resync(directory)
   void reconcileActivityAfterGap(childStores)
 }
 

@@ -3,7 +3,7 @@ import { compact, partIds, type FilePart, type FormRequest, type Message, type M
 import { compactHistoryFile, historyFilesForDraft } from "@/lib/opencode/history-image"
 import { descendantRevertCutoff, revertTurns, stageRevertRemovingFolders, type RevertTurn } from "./revert-stage"
 import { isRunningSubagentRunMessage, readSubagentRun } from "@/lib/opencode/subagent-run"
-import type { FormValue } from "@opencode/client"
+import type { FormValue } from "@/lib/opencode/model"
 import { attachmentBasename, withMissingCitations } from "@/lib/attachmentIdentity"
 import { isAutoModel } from "@/lib/routing/autoModel"
 import { Binary } from "./binary"
@@ -2058,10 +2058,6 @@ export async function optimisticSend(input: {
       if (opencodeClient.getSdkClient() !== sdk || (targetDirectory && _childStores?.getChild(targetDirectory) !== store)) throw error
     }
 
-    // Rollback via optimistic infrastructure. Admitted context comes back
-    // with its owning prompt in the next history read. The records
-    // are where the session lives now: a session created from a draft can
-    // have moved to another directory than the one its message was shown in.
     const rollbackDirectory = getSessionDirectory(input.sessionId) ?? targetDirectory
     const rollbackStore = rollbackDirectory && rollbackDirectory !== targetDirectory ? dirStoreForDirectory(rollbackDirectory) : store
     for (const optimisticID of optimisticIDs) {
@@ -2436,7 +2432,6 @@ function recoveredAnswerSelection(question: RecoveredQuestion): RecoveredAnswerS
   throw new Error("No model is recorded for this question")
 }
 
-/** Uses the normal send path for rollback and ambiguous-failure confirmation. */
 export async function sendRecoveredFormAnswer(question: RecoveredQuestion, text: string, answer: Record<string, FormValue>): Promise<void> {
   const runtimeKey = getRuntimeKey()
   const isCurrentRuntime = captureRuntimeInstance()
@@ -2702,7 +2697,6 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
     throw new Error(`Revert target ${messageId} disappeared before staging`)
   }
 
-  // Extract message text for prompt restoration.
   const messages = state.message[sessionId] ?? []
   let messageText = ""
   let submittedFileParts: FilePart[] = []
@@ -2800,8 +2794,6 @@ export async function refetchSessionMessages(sessionId: string, complete = false
     return
   }
 
-  // Actions can run in isolated tests before SyncProvider binds the shared
-  // loader. The application runtime always takes the shared path above.
   const runtime = getRuntimeKey()
   const sdk = opencodeClient.getSdkClient()
   const held = store.getState().message[sessionId] ?? []

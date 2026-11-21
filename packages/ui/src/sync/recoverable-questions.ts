@@ -1,8 +1,7 @@
 import { create } from "zustand"
 import { z } from "zod"
-import type { FormValue } from "@opencode/client"
 import type { SyncEvent } from "@/lib/opencode/events"
-import type { FormRequest, Message, Metadata, Part, ToolPart } from "@/lib/opencode/model"
+import type { FormRequest, FormValue, Message, Metadata, Part, ToolPart } from "@/lib/opencode/model"
 import { getRuntimeKey } from "@/lib/runtime-switch"
 
 type QuestionToolLink = { messageID: string; toolID: string }
@@ -106,7 +105,6 @@ function forgetReleasedForm(sessionID: string, formID: string): void {
 
 const QUESTION_DISMISSED_ERROR = "The user dismissed this question"
 
-/** Preserve the form's original question fields and submitted values, never parsed Markdown. */
 export function recoveredQuestionAnswerMetadata(question: RecoveredQuestion, answer: Record<string, FormValue>) {
   const link = questionToolLink(question.form)
   if (!link) throw new Error("Recovered question has no source tool")
@@ -127,7 +125,6 @@ export function recoveredQuestionAnswerMetadata(question: RecoveredQuestion, ans
   return { openchamberRecoveredQuestionAnswer: { messageId: link.messageID, toolId: link.toolID, questions, answers } }
 }
 
-// Unknown wording fails closed. Shutdown keeps OpenCode's turn resumable.
 export function classifyQuestionToolError(error: string, errorType: string | undefined, local: boolean): QuestionAskOutcome {
   if (local) return error === "Interrupted" ? "turn-death" : "unresolved"
   if (error === DEFERRED_QUESTION_NOTE) return "deferred"
