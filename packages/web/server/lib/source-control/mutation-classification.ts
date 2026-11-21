@@ -1,3 +1,4 @@
+import type { RegisteredProvider } from './provider-registry.js';
 import { isString } from '../shared/guards.js';
 
 interface MutationFailure {
@@ -39,3 +40,13 @@ export const notApplied = <Failure extends Error>(error: Failure): Failure => Ob
 export const classifyNotAppliedMutationError = (cause: unknown): 'failed' | 'outcome-unknown' => (
   cause instanceof Error && NOT_APPLIED in cause ? 'failed' : classifyMutationError(cause)
 );
+
+export const isTransientFailure = (impl: RegisteredProvider, cause: unknown) => {
+  const code = mutationFailureOf(cause)?.code;
+  if (code === 'ETIMEDOUT' || code === 'GIT_READ_WORKER_UNAVAILABLE') return true;
+  const upstreamStatus = upstreamStatusOf(cause);
+  if (upstreamStatus === 429 || (isStatus(upstreamStatus) && upstreamStatus >= 500)) return true;
+  if (isStatus(upstreamStatus)) return false;
+  const kind = impl.classifyFailure(cause);
+  return kind === 'unreachable' || kind === 'temporarily-unavailable';
+};

@@ -1,16 +1,40 @@
-// A missing comparison ref is a transfer owned by the comparison request.
-// Use the same immutable plan, credentials, deadline and audit as explicit Fetch.
 import type { GitRouteDependencies } from './routes.js';
 import type { Response } from '../shared/http-contracts.js';
 import { hasSourceControlErrorCode } from '../source-control/input-guards.js';
 
-type FetchInput = { directory: string; remote: string; branch: string; response?: Response; signal?: AbortSignal;
-  getSourceControlBinding: GitRouteDependencies['getSourceControlBinding']; networkOperations: GitRouteDependencies['networkOperations'] };
-export const fetchMissingRangeRef = async ({ directory, remote, branch, response, signal, getSourceControlBinding, networkOperations }: FetchInput) => {
-  const error = (message: string, code: string, status = 409) => Object.assign(new Error(message), { code, status });
+type FetchInput = { directory: string; remote: string; branch: string; response?: Response; signal?: AbortSignal | undefined;
+  getSourceControlBinding?: GitRouteDependencies['getSourceControlBinding']; networkOperations?: GitRouteDependencies['networkOperations'] };
+const error = (message: string, code: string, status = 409) => Object.assign(new Error(message), { code, status, rangeFetch: true });
+
+export const prepareRangeFetch = async ({ directory, remote, branch, getSourceControlBinding, networkOperations }: FetchInput) => {
   if (!networkOperations || !getSourceControlBinding) {
-    throw Object.assign(error('Git network operations are unavailable', 'RUNTIME_UNSUPPORTED', 501), { rangeFetch: true });
+    throw error('Git network operations are unavailable', 'RUNTIME_UNSUPPORTED', 501);
   }
+  const read = await getSourceControlBinding(directory);
+  const binding = read.binding;
+  const grant = binding?.remotes.find((entry) => entry.name === remote);
+  const configured = read.repository.remotes.find((entry) => entry.name === remote);
+  if (!binding || binding.repositoryId !== read.repository.repositoryId || binding.revision !== read.revision
+    || !grant || grant.readiness !== 'ready' || !configured
+    || grant.fetch.fingerprint !== configured.fetch.fingerprint || grant.push.fingerprint !== configured.push.fingerprint) {
+    throw error('Configure the repository connection before fetching the missing comparison branch.', 'SOURCE_CONTROL_BINDING_REQUIRED');
+  }
+  const plan = () => networkOperations.plan({
+    operation: 'fetch', fetchScope: 'ref', directory,
+    repositoryId: binding.repositoryId, bindingRevision: binding.revision, configRevision: read.repository.configRevision,
+    remote: { name: remote, endpoint: { ...grant.fetch } }, transportMode: grant.mode,
+    sourceRef: `refs/heads/${branch}`, destinationRef: `refs/remotes/${remote}/${branch}`,
+  });
+  return {
+    scope: JSON.stringify([binding.repositoryId, binding.revision, read.repository.configRevision, grant.fetch.fingerprint, grant.push.fingerprint]),
+    fetch: (signal?: AbortSignal, response?: Response) => executeRangeFetch(networkOperations, plan, signal, response),
+  };
+};
+
+export const fetchMissingRangeRef = async (input: FetchInput) => (await prepareRangeFetch(input)).fetch(input.signal, input.response);
+
+const executeRangeFetch = async (networkOperations: NonNullable<FetchInput['networkOperations']>,
+  plan: () => Promise<{ operationId: string }>, signal?: AbortSignal, response?: Response) => {
   let stopped = response?.destroyed || signal?.aborted;
   let operationId: string | undefined;
   let cancellation: Promise<unknown> | undefined;
@@ -29,23 +53,7 @@ export const fetchMissingRangeRef = async ({ directory, remote, branch, response
   signal?.addEventListener('abort', cancel, { once: true });
   try {
     assertActive();
-    const read = await getSourceControlBinding(directory);
-    assertActive();
-    const binding = read.binding;
-    const grant = binding?.remotes.find((entry) => entry.name === remote);
-    const configured = read.repository.remotes.find((entry) => entry.name === remote);
-    if (!binding || binding.repositoryId !== read.repository.repositoryId || binding.revision !== read.revision
-      || !grant || grant.readiness !== 'ready' || !configured
-      || grant.fetch.fingerprint !== configured.fetch.fingerprint || grant.push.fingerprint !== configured.push.fingerprint) {
-      throw error('Configure the repository connection before fetching the missing comparison branch.', 'SOURCE_CONTROL_BINDING_REQUIRED');
-    }
-    const plan = await networkOperations.plan({
-      operation: 'fetch', fetchScope: 'ref', directory,
-      repositoryId: binding.repositoryId, bindingRevision: binding.revision, configRevision: read.repository.configRevision,
-      remote: { name: remote, endpoint: grant.fetch }, transportMode: grant.mode,
-      sourceRef: `refs/heads/${branch}`, destinationRef: `refs/remotes/${remote}/${branch}`,
-    });
-    operationId = plan.operationId;
+    operationId = (await plan()).operationId;
     if (stopped) cancel();
     assertActive();
     response?.setHeader('X-OpenChamber-Git-Operation', operationId);

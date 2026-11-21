@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { hasProperties, isString } from '../shared/guards.js';
 import { createOAuthFlowRegistry } from './oauth-flow-registry.js';
 import { mutationReceipt } from './mutation-executor.js';
-import { classifyMutationError, upstreamStatusOf } from './mutation-classification.js';
+import { classifyMutationError, isTransientFailure, upstreamStatusOf } from './mutation-classification.js';
 import { readBranchTip } from './change-id.js';
 import { createChangeRequestStatusCache } from './status-cache.js';
 import { allowsTopLevelProjects } from './project-path.js';
@@ -363,16 +363,6 @@ export function registerProviderRoutes(app: Router, {
       return res.status(status).json({ error: error?.message || `${label} resource request failed` });
     };
 
-    const isTransientFailure = (impl: RegisteredProvider, cause: unknown) => {
-      const code = routeError(cause)?.code;
-      if (code === 'ETIMEDOUT' || code === 'GIT_READ_WORKER_UNAVAILABLE') return true;
-      const upstreamStatus = upstreamStatusOf(cause);
-      if (upstreamStatus === 429 || (isInteger(upstreamStatus) && upstreamStatus >= 500)) return true;
-      if (Number.isInteger(upstreamStatus)) return false;
-      const kind = impl.classifyFailure(cause);
-      return kind === 'unreachable' || kind === 'temporarily-unavailable';
-    };
-
     const readContextOf = async (req: QueryRequest, instance: string, directory: string) => {
       const context = await validateReadContext?.({
         directory,
@@ -653,8 +643,6 @@ export function registerProviderRoutes(app: Router, {
       try {
         const status = await withTimeout(
           async (signal) => {
-            // The tip probe shares the deadline and worker ownership with the
-            // provider read. A failed probe cannot reuse another tip's answer.
             const localTip = descriptor.capabilities.createVia === 'push' ? await readBranchTip(directory, branch, { signal }) : null;
             signal.throwIfAborted();
             cacheContext = {
@@ -666,7 +654,6 @@ export function registerProviderRoutes(app: Router, {
               const fresh = statusCache.fresh(cacheContext);
               if (fresh) return fresh;
             }
-            // A mutation that lands while this read runs keeps the read from storing.
             const started = statusCache.begin();
             const answer = await impl.resources.changeRequestStatus({ session, context: trustedContext, directory, branch, remote, force }, { signal });
             signal.throwIfAborted();
