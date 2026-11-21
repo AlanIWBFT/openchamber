@@ -1,6 +1,5 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
-import { Banner } from '@/components/ui/banner';
 import { StableLabel } from '@/components/ui/StableLabel';
 import { Icon } from '@/components/icon/Icon';
 import { UpdateDialog } from '@/components/ui/UpdateDialog';
@@ -59,7 +58,7 @@ export function OutdatedServerNotice({ version }: { version: string }) {
               {t('updateDialog.desktopHostInstall', { version: manual.info.version || '' })}
             </p>
           ) : manual.info?.installBlocked === 'container' ? (
-            <ContainerUpdateNotice info={manual.info} version={manual.info.version || ''} />
+            <ContainerUpdateNotice version={manual.info.version || ''} />
           ) : (
             <>
               <p className="typography-meta text-muted-foreground">{t('onboarding.desktopRecovery.remoteIncompatible.manualUpdate')}</p>

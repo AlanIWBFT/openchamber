@@ -73,7 +73,7 @@ for (const installBlocked of ['service-manager', 'container', 'manual-install'] 
           <UpdateDialog
             open={true}
             onOpenChange={() => {}}
-            info={{ available: true, version: '2.10.2', currentVersion: '2.10.1', installBlocked, updateCommand: 'openchamber update', requiredOpenCodeVersion: installBlocked === 'container' ? '2.3.0' : undefined, openCodeVersion: '2.2.6' }}
+            info={{ available: true, version: '2.10.2', currentVersion: '2.10.1', installBlocked, updateCommand: 'openchamber update' }}
             downloading={false}
             downloaded={false}
             progress={null}
@@ -92,7 +92,6 @@ for (const installBlocked of ['service-manager', 'container', 'manual-install'] 
         expect(bodyText.includes('openchamber update')).toBe(true);
       } else if (installBlocked === 'container') {
         expect(bodyText.includes('from the computer that runs the container')).toBe(true);
-        expect(bodyText.includes('needs OpenCode 2.3.0')).toBe(true);
         expect(bodyText.includes('service manager')).toBe(false);
         expect(bodyText.includes('openchamber update')).toBe(false);
       } else {

@@ -1,26 +1,30 @@
 import { describe, it, expect } from 'vitest';
-import webPackage from '../../../package.json' with { type: 'json' };
-import { describeOpenCodeCompatibility, checkOpenCodeCompatibility, readOpenCodeCliVersion, readExternalOpenCodeVersion, readOpenCodeInfo, requireOpenCodeV2, UnsupportedOpenCodeVersionError } from './compatibility.js';
+import { checkOpenCodeCompatibility, readOpenCodeCliVersion, readExternalOpenCodeVersion, readOpenCodeInfo } from './compatibility.js';
 
 const cli = (output, code = 0) => ({ binary: process.execPath, args: ['-e', `console.log(${JSON.stringify(output)}); process.exit(${code})`, '--'] });
 const fork = version => ({ distribution: 'openchamber', version });
 
 describe('OpenCode compatibility', () => {
-  it('checks the fork identity before applying the version requirement', async () => {
+  it('accepts fork builds by identity, not upstream version', async () => {
     await expect(readOpenCodeCliVersion(cli('2.3.2'))).rejects.toThrow(/fork/);
-    expect(await requireOpenCodeV2(cli(JSON.stringify(fork('2.3.2'))))).toBe('2.3.2');
-    await expect(requireOpenCodeV2(cli(JSON.stringify(fork('2.2.3'))))).rejects.toBeInstanceOf(UnsupportedOpenCodeVersionError);
+    expect(await readOpenCodeCliVersion(cli(JSON.stringify(fork('local'))))).toBe('local');
     await expect(readOpenCodeCliVersion(cli('2.0.19', 1))).rejects.toThrow();
     await expect(readOpenCodeCliVersion(cli('error, requires 2.0.19'))).rejects.toThrow();
   });
 
-  it('runs the version check with the environment a launch needs', async () => {
+  it('passes launcher settings but strips managed credentials and vault paths after merging the probe environment', async () => {
     const launch = {
       binary: process.execPath,
-      args: ['-e', 'console.log(process.env.OPENCHAMBER_TEST_VERSION ?? "missing")', '--'],
-      env: { OPENCHAMBER_TEST_VERSION: JSON.stringify(fork('2.3.0')) },
+      args: ['-e', `
+        for (const name of ['OPENCODE_PASSWORD', 'OPENCODE_SERVER_PASSWORD', 'OPENCHAMBER_PLUGIN_KEY_FILE', 'OPENCHAMBER_PLUGIN_SECRETS_DIR', 'OPENCHAMBER_AGENT_TOOL_TOKEN']) {
+          if (name in process.env) process.exit(1);
+        }
+        console.log(process.env.OPENCHAMBER_TEST_VERSION);
+      `, '--'],
+      env: { OPENCHAMBER_TEST_VERSION: JSON.stringify(fork('2.3.0')), OPENCODE_PASSWORD: 'fixture', OPENCHAMBER_PLUGIN_KEY_FILE: 'fixture' },
     };
-    expect(await readOpenCodeCliVersion(launch)).toBe('2.3.0');
+    const env = { ...process.env, OPENCODE_SERVER_PASSWORD: 'fixture', OPENCHAMBER_PLUGIN_SECRETS_DIR: 'fixture', OPENCHAMBER_AGENT_TOOL_TOKEN: 'fixture' };
+    expect(await readOpenCodeCliVersion(launch, { env })).toBe('2.3.0');
   });
 
   it('does not accept HTTP 200 HTML or malformed JSON as readiness', async () => {
@@ -37,7 +41,7 @@ describe('OpenCode compatibility', () => {
       return url.pathname === '/api/info' ? new Response('<html/>') : Response.json({ healthy: true, version: '1.18.32' });
     };
     const read = () => readExternalOpenCodeVersion('http://localhost:4096', {}, fetchImpl);
-    expect(await checkOpenCodeCompatibility(read, 'external')).toMatchObject({ state: 'incompatible', canInstall: false });
+    expect(await checkOpenCodeCompatibility(read, 'external')).toMatchObject({ state: 'incompatible' });
     expect(requests).toEqual(['/api/info']);
   });
 
@@ -58,29 +62,4 @@ describe('OpenCode compatibility', () => {
     expect(requests).toBe(1);
   });
 
-  it('accepts 2.x from the minimum on and nothing older or of another major', () => {
-    for (const version of ['2.2.4', '2.2.5', '2.3.0', '2.2.4-beta.1']) {
-      expect(describeOpenCodeCompatibility(version, 'managed').state).toBe('compatible');
-    }
-    for (const version of ['1.18.32', '2.0.32', '2.1.4', '2.2.3', '3.0.0']) {
-      expect(describeOpenCodeCompatibility(version, 'managed').state).toBe('incompatible');
-    }
-    expect(describeOpenCodeCompatibility('2.1.4', 'managed').minimumVersion).toBe('2.2.4');
-  });
-
-  it('publishes the minimum in the package, where an older server reads it before updating', () => {
-    const { minimumVersion } = describeOpenCodeCompatibility(null, 'managed');
-    expect(webPackage.engines.opencode).toBe(`>=${minimumVersion}`);
-  });
-
-  it('reports which local CLI was checked', () => {
-    expect(describeOpenCodeCompatibility('2.0.16', 'managed', '/opt/homebrew/bin/opencode').binary).toBe('/opt/homebrew/bin/opencode');
-    expect(describeOpenCodeCompatibility('2.0.16', 'external').binary).toBeNull();
-  });
-
-  it('never installs a CLI from upstream', () => {
-    for (const installation of ['managed', 'external', 'bundled']) {
-      expect(describeOpenCodeCompatibility('1.18.32', installation).canInstall).toBe(false);
-    }
-  });
 });

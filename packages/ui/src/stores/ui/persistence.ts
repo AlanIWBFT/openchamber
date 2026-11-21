@@ -458,7 +458,6 @@ const uiStorePersistOptions = {
     summaryThreshold: state.summaryThreshold,
     summaryLength: state.summaryLength,
     maxLastMessageLength: state.maxLastMessageLength,
-    showOpenCodeUpdateNotifications: state.showOpenCodeUpdateNotifications,
     agentControlToolEnabled: state.agentControlToolEnabled,
     agentScheduleToolEnabled: state.agentScheduleToolEnabled,
     agentWebToolEnabled: state.agentWebToolEnabled,

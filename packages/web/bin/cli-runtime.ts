@@ -2,7 +2,7 @@ import { accountsEnabled } from '../server/lib/openchamber-account/endpoint.js';
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
 import { webPackagePaths } from '../server/lib/web-package-paths.js';
 import { isModuleCliExecution } from './cli-entry.js';
 import { EXIT_CODE, TunnelCliError } from './lib/cli-errors.js';
@@ -38,7 +38,7 @@ import { scheduleCommand } from './lib/commands-schedule.js';
 import { sessionCommand } from './lib/commands-session.js';
 import { modelsCommand } from './lib/commands-models.js';
 import { projectsCommand } from './lib/commands-projects.js';
-import { createUpdateCommand } from './lib/commands-update.js';
+import { updateCommand } from './lib/commands-update.js';
 import { createConnectUrlCommand } from './lib/commands-connect-url.js';
 import { createHostCommand } from './lib/commands-host.js';
 import { showConnectUrlHelp, showHostHelp, showStartupHelp } from './lib/cli-help.js';
@@ -117,10 +117,6 @@ const ANSI = {
 function boldText(text: string) {
   if (!STYLE_ENABLED) return text;
   return `${ANSI.bold}${text}${ANSI.unbold}`;
-}
-
-function importFromFilePath(filePath: string) {
-  return import(pathToFileURL(filePath).href);
 }
 
 function getBunBinary() {
@@ -230,12 +226,6 @@ const connectUrlCommand = createConnectUrlCommand({
 });
 
 const hostCommand = createHostCommand({ serveCommand, checkOpenCode: () => checkOpenCodeCLI(() => undefined) });
-
-const updateCommand = createUpdateCommand({
-  importFromFilePath,
-  packageManagerPath: fileURLToPath(new URL('../server/lib/package-manager.js', import.meta.url)),
-  serveCommand,
-});
 
 const commands = {
   serve: serveCommand,

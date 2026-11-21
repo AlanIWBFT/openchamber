@@ -169,7 +169,7 @@ type RouteDependencies =
   & Required<Pick<GuestOptions, 'onGuestDeactivated' | 'surfaceViewerHeaders' | 'openchamberVersion'>>
   & Pick<ReturnType<typeof createProjectDirectoryRuntime>, 'resolveProjectDirectory' | 'resolveOptionalProjectDirectory'>
   & Pick<Parameters<typeof registerSettingsUtilityRoutes>[1], 'refreshOpenCodeAfterConfigChange'>
-  & Pick<Parameters<typeof registerOpenCodeRoutes>[1], 'crypto' | 'getOpenCodeResolutionSnapshot' | 'getOpenCodeUpgradeCapability' | 'getOpenCodeCompatibility' | 'validateSelectedCli'>
+  & Pick<Parameters<typeof registerOpenCodeRoutes>[1], 'crypto' | 'getOpenCodeResolutionSnapshot' | 'getOpenCodeCompatibility' | 'validateSelectedCli'>
   & Pick<ScheduledTaskOptions, 'projectConfigRuntime' | 'scheduledTasksRuntime' | 'sanitizeProjects' | 'readWaitingPages'>
   & Required<Pick<ScheduledTaskOptions, 'scheduledTaskService'>>
   & Pick<Parameters<typeof registerSkillRoutes>[1], 'sanitizeSkillCatalogs' | 'isUnsafeSkillRelativePath' | 'getOpenCodePort' | 'getManagedOpenCodeProcessEnv'>
@@ -352,7 +352,6 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
       themeRuntime,
       refreshOpenCodeAfterConfigChange,
       getOpenCodeResolutionSnapshot,
-      getOpenCodeUpgradeCapability,
       getOpenCodeCompatibility,
       validateSelectedCli,
       formatSettingsResponse,
@@ -416,7 +415,6 @@ export const createFeatureRoutesRuntime = (dependencies: FeatureRuntimeDependenc
     registerOpenCodeRoutes(app, {
       crypto,
       getOpenCodeResolutionSnapshot,
-      getOpenCodeUpgradeCapability,
       getOpenCodeCompatibility,
       validateSelectedCli,
       formatSettingsResponse,

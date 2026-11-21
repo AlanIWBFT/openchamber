@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { openCodeCliEnvironment } from './cli-environment.js';
 
 const execute = promisify(execFile);
 const versionSchema = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-const infoSchema = z.object({ distribution: z.literal('openchamber'), version: versionSchema });
+const infoSchema = z.object({ distribution: z.literal('openchamber'), version: z.string().min(1) });
 export const forkRequired = 'Select a CLI built from the OpenChamber fork of OpenCode, or use the bundled service.';
 
 export class UnsupportedOpenCodeDistributionError extends Error {
@@ -22,8 +23,6 @@ export interface OpenCodeCompatibility {
   version: string | null;
   installation: 'managed' | 'external' | 'bundled';
   binary: string | null;
-  minimumVersion: string;
-  canInstall: boolean;
 }
 
 export interface OpenCodeCliLaunch {
@@ -37,8 +36,6 @@ export interface OpenCodeCliOptions {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }
-
-const MINIMUM_OPENCODE_VERSION = '2.2.4';
 
 const releaseParts = (version: string) => (version.split(/[-+]/, 1)[0] ?? '').split('.').map(Number);
 
@@ -54,12 +51,6 @@ const compareRelease = (left: string, right: string) => {
 export const isOpenCodeOlderThan = (version: string, minimum: string) => versionSchema.safeParse(version).success
   && compareRelease(version, minimum) < 0;
 
-const isOlderThanMinimum = (version: string) => isOpenCodeOlderThan(version, MINIMUM_OPENCODE_VERSION);
-
-export const isSupportedOpenCodeVersion = (version: string) => versionSchema.safeParse(version).success
-  && releaseParts(version)[0] === 2
-  && !isOlderThanMinimum(version);
-
 export const readOpenCodeInfo = async (response: Response, { propagateBodyError = false } = {}) => {
   if (!response.ok) return null;
   const body = response.json();
@@ -69,7 +60,7 @@ export const readOpenCodeInfo = async (response: Response, { propagateBodyError 
 export const readOpenCodeCliVersion = async (launch: OpenCodeCliLaunch, options: OpenCodeCliOptions = {}) => {
   const { stdout } = await execute(launch.binary, [...launch.args, '--openchamber-info'], {
     ...options,
-    env: { ...(options.env ?? process.env), ...launch.env },
+    env: openCodeCliEnvironment({ ...(options.env ?? process.env), ...launch.env }, 'isolated'),
     encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024, windowsHide: true,
   }).catch(error => {
     if (!z.object({ code: z.number() }).safeParse(error).success) throw error;
@@ -84,22 +75,6 @@ export const parseCliIdentity = (output: string) => {
   return requireForkIdentity(infoSchema.safeParse(value));
 };
 
-export class UnsupportedOpenCodeVersionError extends Error {
-  version: string;
-
-  constructor(version: string) {
-    super(`OpenCode ${version} is installed. OpenChamber requires OpenCode ${MINIMUM_OPENCODE_VERSION} or newer.`);
-    this.name = 'UnsupportedOpenCodeVersionError';
-    this.version = version;
-  }
-}
-
-export const requireOpenCodeV2 = async (launch: OpenCodeCliLaunch, options?: OpenCodeCliOptions) => {
-  const version = await readOpenCodeCliVersion(launch, options);
-  if (!isSupportedOpenCodeVersion(version)) throw new UnsupportedOpenCodeVersionError(version);
-  return version;
-};
-
 export const readExternalOpenCodeVersion = async (baseUrl: string, headers: Record<string, string>, fetchImpl = fetch) => {
   const response = await fetchImpl(new URL('/api/info', baseUrl), {
     headers: { ...headers, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -107,19 +82,11 @@ export const readExternalOpenCodeVersion = async (baseUrl: string, headers: Reco
   return response ? (await readOpenCodeInfo(response))?.version ?? null : null;
 };
 
-export const describeOpenCodeCompatibility = (version: string | null, installation: OpenCodeCompatibility['installation'], binary: string | null = null): OpenCodeCompatibility => ({
-  state: version === null ? 'unavailable' : isSupportedOpenCodeVersion(version) ? 'compatible' : 'incompatible',
-  version,
-  installation,
-  binary,
-  minimumVersion: MINIMUM_OPENCODE_VERSION,
-  canInstall: false,
-});
-
 export const checkOpenCodeCompatibility = async (read: () => Promise<string | null>, installation: OpenCodeCompatibility['installation'], binary: string | null = null): Promise<OpenCodeCompatibility> => {
-  try { return describeOpenCodeCompatibility(await read(), installation, binary); }
-  catch (error) {
-    const status = describeOpenCodeCompatibility(null, installation, binary);
-    return error instanceof UnsupportedOpenCodeDistributionError ? { ...status, state: 'incompatible' } : status;
+  try {
+    const version = await read();
+    return { state: version === null ? 'unavailable' : 'compatible', version, installation, binary };
+  } catch (error) {
+    return { state: error instanceof UnsupportedOpenCodeDistributionError ? 'incompatible' : 'unavailable', version: null, installation, binary };
   }
 };

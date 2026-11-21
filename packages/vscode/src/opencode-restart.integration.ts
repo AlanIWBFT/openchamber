@@ -28,11 +28,9 @@ export const run = async (): Promise<void> => {
   const holderPid = path.join(directory, 'holder.pid');
   const groupChildPids = path.join(directory, 'group-child.pids');
   const groupChildLog = path.join(directory, 'group-child.log');
-  const upgradeStarted = path.join(directory, 'upgrade-started');
-  const upgradeRelease = path.join(directory, 'upgrade-release');
   const registry = path.join(process.env.OPENCHAMBER_DATA_DIR?.trim() || directory, 'managed-opencode', 'vscode');
 
-  await Promise.all([holderPid, groupChildPids, groupChildLog, upgradeStarted, upgradeRelease].map((file) => rm(file, { force: true })));
+  await Promise.all([holderPid, groupChildPids, groupChildLog].map((file) => rm(file, { force: true })));
   const groupChildScript = `
     const log = (line) => require('node:fs').appendFileSync(${JSON.stringify(groupChildLog)}, process.pid + ' ' + line + '\\n');
     process.on('SIGTERM', () => log('term'));
@@ -44,38 +42,33 @@ export const run = async (): Promise<void> => {
   await writeFile(fixture, `
     const fs = require('node:fs');
     const { spawn } = require('node:child_process');
-    if (process.argv.includes('--version')) {
-      console.log('opencode 2.4.4');
+    if (process.argv.includes('--openchamber-info')) {
+      console.log(JSON.stringify({ distribution: 'openchamber', version: '2.5.1' }));
       process.exit(0);
     }
-    if (process.argv.includes('upgrade')) {
-      fs.writeFileSync(${JSON.stringify(upgradeStarted)}, '');
-      setInterval(() => { if (fs.existsSync(${JSON.stringify(upgradeRelease)})) process.exit(0); }, 50);
-    } else {
-      if (fs.existsSync(${JSON.stringify(failStart)})) process.exit(1);
-      const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
-      require('node:http').createServer((request, response) => {
-        response.writeHead(200, { 'content-type': 'application/json' });
-        if (request.url === '/exit-holding-stderr' || request.url === '/hold-stderr') {
-          const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: ['ignore', 'ignore', 'inherit'] });
-          fs.writeFileSync(${JSON.stringify(holderPid)}, String(holder.pid));
-          if (request.url === '/hold-stderr') {
-            response.end('{}');
-            return;
-          }
-        }
-        if (request.url.startsWith('/exit')) {
-          const groupChild = spawn(process.execPath, ['-e', ${JSON.stringify(groupChildScript)}], { stdio: 'ignore' });
-          fs.appendFileSync(${JSON.stringify(groupChildPids)}, groupChild.pid + '\\n');
-          response.end('{}', () => process.exit(3));
+    if (fs.existsSync(${JSON.stringify(failStart)})) process.exit(1);
+    const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+    require('node:http').createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (request.url === '/exit-holding-stderr' || request.url === '/hold-stderr') {
+        const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: ['ignore', 'ignore', 'inherit'] });
+        fs.writeFileSync(${JSON.stringify(holderPid)}, String(holder.pid));
+        if (request.url === '/hold-stderr') {
+          response.end('{}');
           return;
         }
-        response.end(JSON.stringify({ version: '2.4.4' }));
-      }).listen(port, '127.0.0.1', () => {
-        fs.writeFileSync(${JSON.stringify(serverPid)}, String(process.pid));
-        console.log('server listening on http://127.0.0.1:' + port);
-      });
-    }
+      }
+      if (request.url.startsWith('/exit')) {
+        const groupChild = spawn(process.execPath, ['-e', ${JSON.stringify(groupChildScript)}], { stdio: 'ignore' });
+        fs.appendFileSync(${JSON.stringify(groupChildPids)}, groupChild.pid + '\\n');
+        response.end('{}', () => process.exit(3));
+        return;
+      }
+      response.end(JSON.stringify({ distribution: 'openchamber', version: '2.5.1', pid: process.pid }));
+    }).listen(port, '127.0.0.1', () => {
+      fs.writeFileSync(${JSON.stringify(serverPid)}, String(process.pid));
+      console.log('server listening on http://127.0.0.1:' + port);
+    });
   `);
 
   const createManager = () => createOpenCodeManager({
@@ -152,20 +145,14 @@ export const run = async (): Promise<void> => {
     assert.equal(await manager.probeHealth(), true, 'A managed server that answers again must reconnect');
     assert.equal(manager.getStatus(), 'connected');
 
-    const upgrading = manager.upgradeCli();
-    for (let attempt = 0; attempt < 50 && !existsSync(upgradeStarted); attempt++) await sleep(100);
-    assert.ok(existsSync(upgradeStarted), 'The upgrade must hold the manager queue');
-    const stopping = manager.stop();
     const stoppedPid = Number(await readFile(serverPid, 'utf8'));
     await exitServer('/exit');
     const stoppedLeftover = await latestGroupChild();
-    await writeFile(upgradeRelease, '');
-    await Promise.all([upgrading, stopping]);
+    await manager.stop();
     assert.equal(manager.getStatus(), 'disconnected');
     await assertEnded(stoppedLeftover);
     assert.ok(!existsSync(path.join(registry, `${stoppedPid}.json`)));
   } finally {
-    await writeFile(upgradeRelease, '');
     await manager.stop();
     for (const pid of [...await readLines(holderPid), ...await readLines(groupChildPids)].map(Number)) {
       if (alive(pid)) process.kill(pid, 'SIGKILL');

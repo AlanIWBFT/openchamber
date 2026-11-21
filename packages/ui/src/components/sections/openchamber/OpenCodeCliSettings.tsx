@@ -16,7 +16,6 @@ import { reloadOpenCodeConfiguration } from '@/stores/useAgentsStore';
 import { restartOpenCodeWithFeedback } from '@/lib/restartOpenCode';
 import { SHARED_SERVICE_RESTART_COMMAND } from '@/lib/sharedOpenCodeService';
 import { useSharedOpenCodeService } from '@/hooks/useSharedOpenCodeService';
-import { useUIStore } from '@/stores/useUIStore';
 import { useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
 import { useI18n } from '@/lib/i18n';
 import { toast } from '@/components/ui';
@@ -43,10 +42,6 @@ export const OpenCodeCliSettings: React.FC = () => {
   const [busy, setBusy] = React.useState<'path' | 'shared-service' | 'restart' | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const saveRef = React.useRef<HTMLButtonElement>(null);
-  const showOpenCodeUpdateNotifications = useUIStore((state) => state.showOpenCodeUpdateNotifications);
-  const setShowOpenCodeUpdateNotifications = useUIStore((state) => state.setShowOpenCodeUpdateNotifications);
-  const savedNotificationsRef = React.useRef(showOpenCodeUpdateNotifications);
-  const notificationsSaveRef = React.useRef(0);
 
   const locked = isLoading || busy !== null;
   const pathDirty = !isLoading && normalizeBinaryPath(value) !== savedValue;
@@ -145,16 +140,6 @@ export const OpenCodeCliSettings: React.FC = () => {
     } finally {
       finish();
     }
-  };
-
-  const handleShowUpdateNotificationsChange = async (enabled: boolean) => {
-    const turn = ++notificationsSaveRef.current;
-    setShowOpenCodeUpdateNotifications(enabled);
-    const saved = await updateDesktopSettings({ showOpenCodeUpdateNotifications: enabled }).catch(() => ({ ok: false }));
-    if (saved.ok) savedNotificationsRef.current = enabled;
-    if (saved.ok || turn !== notificationsSaveRef.current) return;
-    setShowOpenCodeUpdateNotifications(savedNotificationsRef.current);
-    toast.error(t('settings.common.status.saveFailed'));
   };
 
   const handleUseSharedServiceChange = async (enabled: boolean) => {
@@ -264,14 +249,6 @@ export const OpenCodeCliSettings: React.FC = () => {
         />
 
         <ExternalOpenCodePluginBanner refreshKey={connectionRefreshKey} />
-
-        <SettingsCheckboxRow
-          settingsItem="sessions.opencode-update-notifications"
-          checked={showOpenCodeUpdateNotifications}
-          onChange={(enabled) => void handleShowUpdateNotificationsChange(enabled)}
-          label={t('settings.openchamber.opencodeCli.field.showUpdateNotifications')}
-          ariaLabel={t('settings.openchamber.opencodeCli.field.showUpdateNotificationsAria')}
-        />
       </SettingsInset>
 
       <SettingsInset className="space-y-1.5" settingsItem="sessions.opencode-restart">

@@ -686,13 +686,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['opencode', 'restart', 'reload', 'plugin'],
     isAvailable: (ctx) => !ctx.isVSCode,
   },
-  {
-    id: 'sessions.opencode-update-notifications',
-    page: 'general',
-    titleKey: 'settings.openchamber.opencodeCli.field.showUpdateNotifications',
-    keywords: ['opencode', 'cli', 'updates'],
-    isAvailable: (ctx) => !ctx.isVSCode,
-  },
   ...OPENCHAMBER_TOOLS_SEARCH_ITEMS,
   ...GENERAL_ENVIRONMENT_SEARCH_ITEMS,
   {

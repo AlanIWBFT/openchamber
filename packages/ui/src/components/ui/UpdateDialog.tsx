@@ -5,7 +5,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Banner } from '@/components/ui/banner';
 import { StableLabel } from './StableLabel';
 import { useTransientFlag } from '@/hooks/useTransientFlag';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
@@ -469,7 +468,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
 
           {containerInstall && (
             <div className="mt-4">
-              <ContainerUpdateNotice info={info} version={describeVersion(info?.version || '', info?.currentVersion)} />
+              <ContainerUpdateNotice version={describeVersion(info?.version || '', info?.currentVersion)} />
             </div>
           )}
 

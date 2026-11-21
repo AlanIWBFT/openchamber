@@ -9,7 +9,6 @@ import type { SettingsUpdatePayload } from '@/lib/api/types';
 import { opencodeClient } from '@/lib/opencode/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
-import { useUIStore } from '@/stores/useUIStore';
 import { ChildStoreManager } from '@/sync/child-store';
 import { createEventRoutingIndex, handleEvent } from '@/sync/sync-context';
 import { OpenCodeCliSettings } from './OpenCodeCliSettings';
@@ -208,7 +207,6 @@ describe('OpenCodeCliSettings', () => {
   const button = (label: string) =>
     Array.from(container.querySelectorAll('button')).find((node) => node.textContent?.includes(label))!;
   const pathActions = () => container.querySelector('[data-path-actions]')?.getAttribute('data-path-actions');
-  const toggle = (label: string) => container.querySelector<HTMLElement>(`[role="switch"][aria-label="${label}"]`)!;
   const press = async (node: HTMLElement) => {
     await act(async () => {
       node.click();
@@ -294,19 +292,6 @@ describe('OpenCodeCliSettings', () => {
     });
     await waitUntil(() => saves.length > 0 && !pathInput().disabled);
     expect(document.activeElement === pathInput()).toBe(false);
-  });
-
-  test('turns the notifications switch back when the choice was not saved', async () => {
-    const before = useUIStore.getState().showOpenCodeUpdateNotifications;
-    useUIStore.setState({ showOpenCodeUpdateNotifications: true });
-    const { saves, reloads } = await renderEditable({ settings: () => ({ status: 500, body: { error: 'disk full' } }) });
-    const notifications = () => toggle('Show OpenCode update notifications');
-
-    await press(notifications());
-    expect(notifications().getAttribute('aria-checked')).toBe('false');
-    await waitUntil(() => saves.length > 0 && notifications().getAttribute('aria-checked') === 'true');
-    expect(reloads).toEqual([]);
-    useUIStore.setState({ showOpenCodeUpdateNotifications: before });
   });
 
   test('applies the shared service switch at once and restores it when OpenCode cannot switch', async () => {

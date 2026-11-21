@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { OpenCode } from '@opencode/client';
 import { fallback, headers } from '@opencode/client/service';
 import { z } from 'zod';
-import { requireOpenCodeV2, type OpenCodeCliLaunch } from '../../web/server/lib/opencode/compatibility.js';
+import { readOpenCodeCliVersion, UnsupportedOpenCodeDistributionError, type OpenCodeCliLaunch } from '../../web/server/lib/opencode/compatibility.js';
 import { isEnterpriseMode } from '../../web/server/lib/enterprise-mode.js';
 import { sharedOpenCodeServiceEnvironment } from '../../web/server/lib/opencode/shared-service.js';
 import { isLoopbackBindHost } from '../../web/server/lib/security/bind-host.js';
@@ -25,12 +25,7 @@ const isServiceLoopbackHost = (hostname: string) => isLoopbackBindHost(hostname)
 export type SharedOpenCodeConnection = { url: string; authHeaders: Record<string, string>; version: string };
 
 const UNVERIFIED_REGISTRATION_GRACE_MS = 5000;
-const responderSchema = z.object({ pid: z.int().nonnegative() });
-
-const answeredPid = async (response: Response): Promise<number | undefined> => {
-  const body: unknown = await response.clone().json().catch(() => null);
-  return responderSchema.safeParse(body).data?.pid;
-};
+const responderSchema = z.object({ pid: z.int().nonnegative(), version: z.unknown().optional(), distribution: z.unknown().optional() });
 
 async function probeSharedService(signal: AbortSignal): Promise<SharedOpenCodeConnection | 'unready' | { unverified: string } | null> {
   let text: string;
@@ -61,12 +56,16 @@ async function probeSharedService(signal: AbortSignal): Promise<SharedOpenCodeCo
   const authorization = password && headers({ url: url.origin, auth: { type: 'basic', username: 'opencode', password } })?.authorization;
   const authHeaders: Record<string, string> = authorization ? { Authorization: authorization } : {};
   let responderPid: number | undefined;
+  let foreign = false;
   const client = OpenCode.make({
     baseUrl: url.origin,
     headers: authHeaders,
     fetch: async (input, init) => {
       const response = await fetch(input, { ...init, redirect: 'error' });
-      responderPid = await answeredPid(response);
+      const body: unknown = await response.clone().json().catch(() => null);
+      const responder = responderSchema.safeParse(body).data;
+      responderPid = responder?.pid;
+      foreign = response.ok && responder?.pid === pid && typeof responder.version === 'string' && responder.distribution !== 'openchamber';
       return response;
     },
   });
@@ -80,7 +79,8 @@ async function probeSharedService(signal: AbortSignal): Promise<SharedOpenCodeCo
     signal.removeEventListener('abort', abort);
   });
   signal.throwIfAborted();
-  if (info?.pid === pid && typeof info.version === 'string') return { url: url.origin, authHeaders, version: info.version };
+  if (foreign) throw new UnsupportedOpenCodeDistributionError();
+  if (info?.pid === pid && info.distribution === 'openchamber' && info.version) return { url: url.origin, authHeaders, version: info.version };
   const responder = info?.pid ?? responderPid;
   if (responder === pid) return 'unready';
   if (responder !== undefined) return null;
@@ -122,7 +122,7 @@ export async function connectSharedOpenCodeService(
       if (!launch) throw new Error('Install the standalone OpenCode CLI or set openchamber.opencodeBinary to start the shared service.');
       const env = sharedOpenCodeServiceEnvironment({ ...process.env, ...launch.env });
       const cwd = homedir();
-      await requireOpenCodeV2(launch, { cwd, env, signal });
+      await readOpenCodeCliVersion(launch, { cwd, env, signal });
       const { stdout } = await execute(launch.binary, [...launch.args, 'service', 'get', 'hostname'], {
         cwd, env, signal, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024,
       });
