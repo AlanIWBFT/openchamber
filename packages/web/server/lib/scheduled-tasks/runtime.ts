@@ -525,8 +525,6 @@ export const createScheduledTasksRuntime = (deps: ScheduledTasksDependencies) =>
   const runPrompt = async ({ client, sessionID, projectPath, task, checkContext }: RunContext & { sessionID: string; checkContext: string | null }) => {
     await syncKnowledge(sessionID, projectPath);
 
-    // The briefing belongs to this prompt; OpenCode delivers it immediately
-    // before the authored text, in the same transaction.
     const context = [
       ...(task.execution.goalEnabled ? [{ text: buildGoalIntroText(task.execution.goalTokenBudget) }] : []),
     ];
