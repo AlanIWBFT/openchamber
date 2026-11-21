@@ -32,7 +32,6 @@ export interface RunningSessionJob {
 
 export type SessionActivityProbe = ReturnType<typeof createSessionActivityProbe>;
 
-const hasTag = (value: unknown): value is { _tag?: unknown } => value != null;
 const isSubagentJob = (job: RunningSessionJob): job is RunningSessionJob & { childSessionID: string } => job.kind === 'subagent' && Boolean(job.childSessionID);
 
 const IMAGE_JOB_LIFETIME_MS = 31 * 60 * 1000;
@@ -140,17 +139,15 @@ export const createSessionActivityProbe = ({ buildOpenCodeUrl, getOpenCodeAuthHe
     });
   };
 
-  const fetchRunningBackgroundJobsByQuery = async (search: URLSearchParams): Promise<RunningSessionJob[] | null | undefined> => {
+  const fetchRunningBackgroundJobsByQuery = async (search: URLSearchParams): Promise<RunningSessionJob[] | null> => {
     const base = buildOpenCodeUrl('/api/experimental/job', '');
     const response = await fetchImpl(`${base}?${search}`, {
       method: 'GET',
       headers: { Accept: 'application/json', ...getOpenCodeAuthHeaders() },
       signal: requestSignal(),
     }).catch(() => null);
-    if (!response) return null;
+    if (!response?.ok) return null;
     const body: JsonValue = await response.json().catch(() => null);
-    if (response.status === 404 && !(hasTag(body) ? body._tag : undefined)) return undefined;
-    if (!response.ok) return null;
     const parsed = backgroundJobsSchema.safeParse(unwrapOpenCodeResponse(body));
     if (!parsed.success) return null;
     const now = Date.now();
@@ -164,10 +161,10 @@ export const createSessionActivityProbe = ({ buildOpenCodeUrl, getOpenCodeAuthHe
     return jobs.filter((job) => !isSubagentJob(job) || Boolean(statuses[job.childSessionID]));
   };
 
-  const fetchRunningBackgroundJobs = (sessionId: string): Promise<RunningSessionJob[] | null | undefined> =>
+  const fetchRunningBackgroundJobs = (sessionId: string): Promise<RunningSessionJob[] | null> =>
     fetchRunningBackgroundJobsByQuery(new URLSearchParams({ sessionID: sessionId, descendants: 'true', status: 'running' }));
 
-  const fetchAllRunningBackgroundJobs = (): Promise<RunningSessionJob[] | null | undefined> =>
+  const fetchAllRunningBackgroundJobs = (): Promise<RunningSessionJob[] | null> =>
     fetchRunningBackgroundJobsByQuery(new URLSearchParams({ status: 'running' }));
 
   return {
