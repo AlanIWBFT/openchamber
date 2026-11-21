@@ -175,10 +175,8 @@ before touching the filesystem). Rationale: metadata rides every
      except after an unchecked continuation, below);
    - background commands: the shells in the job list, read again after the
      messages so a command of the turn just read is listed; it includes the
-     commands the session's subagents started. An OpenCode without the job
-     list is asked `shell.list` for the session's directory (the header-scoped
-     read in `../opencode/session-activity.js`; that location is already
-     running), which sees only the session's own shell commands. A command started in this round, at or
+     commands the session's subagents started. A failed job read leaves the
+     activity unknown and the Goal retries. A command started in this round, at or
      after its newest non-synthetic user message (the goal's start when none
      is in the window), holds the audit: OpenCode wakes the session with the
       shell result; local exec completion is observed by the next 15-second Goal

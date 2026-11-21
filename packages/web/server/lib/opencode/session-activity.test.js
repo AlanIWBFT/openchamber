@@ -208,8 +208,8 @@ describe('running background jobs', () => {
     expect((await probe.fetchRunningBackgroundJobs('root')).map((job) => job.startedAt)).toEqual([now - 60 * 1000]);
   });
 
-  it('tells an OpenCode without the route from one that could not answer', async () => {
-    expect(await probeAnswering(() => new Response(null, { status: 404 })).fetchRunningBackgroundJobs('root')).toBeUndefined();
+  it('treats missing and failed required routes as unknown activity', async () => {
+    expect(await probeAnswering(() => new Response(null, { status: 404 })).fetchRunningBackgroundJobs('root')).toBeNull();
     const gone = () => Response.json({ _tag: 'SessionNotFoundError', message: 'Session not found' }, { status: 404 });
     expect(await probeAnswering(gone).fetchRunningBackgroundJobs('root')).toBeNull();
     expect(await probeAnswering(() => new Response('down', { status: 503 })).fetchRunningBackgroundJobs('root')).toBeNull();
