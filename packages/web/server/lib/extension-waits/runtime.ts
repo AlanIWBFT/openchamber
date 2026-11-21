@@ -1,3 +1,4 @@
+import { trackOperations } from '../shared/in-flight.js';
 import fs from 'fs';
 import path from 'path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -821,7 +822,6 @@ export function createExtensionWaitsRuntime({
     try {
       await mutate(() => {
         requireRunning();
-        // The reservation turns into the wait itself.
         release();
         waits.set(record.id, record);
         return () => {
@@ -851,10 +851,6 @@ export function createExtensionWaitsRuntime({
     return { waiting: waitsOf(sessionID).map(toPublicWait), stopped: ending.length };
   });
 
-  /**
-   * The catalog changed (pause, removal, a withdrawn approval, an update):
-   * waits whose extension can no longer wake anyone end now, with a wake.
-   */
   const reconcile = track(async () => {
     if (stopped) return;
     await load();
@@ -973,4 +969,3 @@ export function registerExtensionWaitsRoutes(app: Application, runtime: ReturnTy
     }
   });
 }
-import { trackOperations } from '../shared/in-flight.js';

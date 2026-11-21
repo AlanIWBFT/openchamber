@@ -146,7 +146,7 @@ const createRuntime = async ({ dataDir, catalog = [guest()], service = createSer
     retryDelayMs,
     warn: () => {},
     isSessionArchived,
-    ...(timers ? { timers } : {}),
+    timers,
     insideSpace,
     isSessionArchived,
   });
