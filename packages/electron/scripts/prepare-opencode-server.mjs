@@ -125,21 +125,19 @@ const main = async () => {
   if (fs.existsSync(spawnHelper)) fs.chmodSync(spawnHelper, 0o755);
 
   manifest.photonWasm = photonWasm;
-  {
-    if (platform === 'win32') {
-      for (const helper of windowsServiceHelpers) {
-        const file = helperOutput(source, helper);
-        copy(file, path.join(assetsDir, path.basename(file)));
-        manifest[helper.key] = path.basename(file);
-        extra.push(file);
-      }
+  if (platform === 'win32') {
+    for (const helper of windowsServiceHelpers) {
+      const file = helperOutput(source, helper);
+      copy(file, path.join(assetsDir, path.basename(file)));
+      manifest[helper.key] = path.basename(file);
+      extra.push(file);
     }
-    const repo = path.resolve(electronRoot, '../..');
-    manifest.fork = recordForkInputs(electronRoot, source, inputs, [
-      ...extra, photonFile, path.join(source, 'bun.lock'), path.join(repo, 'bun.lock'),
-      fileURLToPath(import.meta.url), path.join(repo, 'packages/web/scripts/prepare-opencode-server.mjs'), path.join(__dirname, 'target-architecture.mjs'), path.join(repo, 'scripts/lib/fork-server-inputs.mjs'), path.join(repo, 'scripts/lib/fork-server-helpers.mjs'),
-    ]);
   }
+  const repo = path.resolve(electronRoot, '../..');
+  manifest.fork = recordForkInputs(electronRoot, source, inputs, [
+    ...extra, photonFile, path.join(source, 'bun.lock'), path.join(repo, 'bun.lock'),
+    fileURLToPath(import.meta.url), path.join(repo, 'packages/web/scripts/prepare-opencode-server.mjs'), path.join(__dirname, 'target-architecture.mjs'), path.join(repo, 'scripts/lib/fork-server-inputs.mjs'), path.join(repo, 'scripts/lib/fork-server-helpers.mjs'),
+  ]);
 
   fs.writeFileSync(path.join(assetsDir, 'manifest.json'), `${JSON.stringify({ version: serverVersion, platform, arch, ...manifest }, null, 2)}\n`);
   console.log(`[electron] prepared OpenCode server ${serverVersion} for ${platform}-${arch}: ${path.relative(electronRoot, outputDir)}`);

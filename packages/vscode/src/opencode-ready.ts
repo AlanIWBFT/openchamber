@@ -1,13 +1,7 @@
-import { ClientError, OpenCode } from '@opencode/client';
 import { isSupportedOpenCodeVersion, readOpenCodeInfo } from '../../web/server/lib/opencode/compatibility.js';
-import { z } from 'zod';
 import type { ConnectionStatus, OpenCodeManager } from './opencode';
 
 const API_URL_WAIT_TIMEOUT_MS = 30000;
-const openCodeVersion = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/);
-const infoSchema = z.object({ version: openCodeVersion });
-const legacyInfoSchema = z.object({ version: openCodeVersion.startsWith('1.'), healthy: z.boolean() });
-const notFoundSchema = z.object({ status: z.literal(404) });
 
 export async function probeExternalOpenCode(
   baseUrl: string,
@@ -34,29 +28,9 @@ export async function probeExternalOpenCode(
     await response.body?.cancel();
     return fetch(input, { ...options, headers: currentHeaders });
   };
-  const client = OpenCode.make({ baseUrl, fetch: request });
   try {
-    const info = infoSchema.safeParse(await client.server.info({ signal: controller.signal }));
-    return info.data?.version ?? null;
-  } catch (error) {
-    if (error instanceof ClientError && (
-      error.reason === 'UnsupportedContentType'
-      || (error.reason === 'UnexpectedStatus' && notFoundSchema.safeParse(error.cause).success)
-    )) {
-      try {
-        const legacyUrl = new URL('global/health', `${baseUrl.replace(/\/+$/, '')}/`);
-        const response = await request(legacyUrl);
-        if (!response.ok) {
-          await response.body?.cancel();
-          return null;
-        }
-        const legacy = legacyInfoSchema.safeParse(await response.json());
-        return legacy.data?.version ?? null;
-      } catch {
-        return null;
-      }
-    }
-    return null;
+    const response = await request(new URL('api/info', `${baseUrl.replace(/\/+$/, '')}/`)).catch(() => null);
+    return response ? (await readOpenCodeInfo(response))?.version ?? null : null;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);

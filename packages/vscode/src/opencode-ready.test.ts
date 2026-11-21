@@ -89,7 +89,7 @@ test('external readiness follows the authenticated OpenCode response and recover
     } else if (version === null) {
       response.writeHead(503).end();
     } else {
-      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ version }));
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ version, distribution: 'openchamber' }));
     }
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -107,9 +107,9 @@ test('external readiness follows the authenticated OpenCode response and recover
     version = null;
     assert.equal(await probe(), null);
     version = 'not OpenCode';
-    assert.equal(await probe(), null);
+    await assert.rejects(probe(), /OpenChamber fork/);
     version = '1.19.6';
-    assert.equal(await probe(), '1.19.6');
+    await assert.rejects(probe(), /OpenChamber fork/);
     version = '2.4.6';
     assert.equal(await probe(), '2.4.6');
   } finally {

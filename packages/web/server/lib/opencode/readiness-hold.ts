@@ -3,7 +3,7 @@ import { markHeldPrompt } from './prompt-delivery.js';
 import type { NextFunction, Request, Response } from '../shared/http-contracts.js';
 import type { OpenCodeLifecycleState } from './lifecycle.js';
 
-type ReadinessState = Pick<OpenCodeLifecycleState, 'openCodePort' | 'isOpenCodeReady' | 'openCodeNotReadySince' | 'isRestartingOpenCode'>;
+type ReadinessState = Pick<OpenCodeLifecycleState, 'openCodePort' | 'isOpenCodeReady' | 'openCodeNotReadySince' | 'isRestartingOpenCode'> & { previouslyReady: boolean };
 
 const READINESS_HOLD_POLL_MS = 75;
 const READINESS_HOLD_MAX_MS = 6000;
@@ -20,7 +20,7 @@ export const createReadinessHold = ({ getRuntime, readyGraceMs }: { getRuntime: 
   const isStillWaiting = (runtimeState: ReadinessState) => {
     const waitElapsed = runtimeState.openCodeNotReadySince === 0 ? 0 : Date.now() - runtimeState.openCodeNotReadySince;
     return (
-      (!runtimeState.isOpenCodeReady && (runtimeState.openCodeNotReadySince === 0 || waitElapsed < readyGraceMs)) ||
+      (!runtimeState.isOpenCodeReady && (!runtimeState.previouslyReady || runtimeState.openCodeNotReadySince === 0 || waitElapsed < readyGraceMs)) ||
       runtimeState.isRestartingOpenCode ||
       !runtimeState.openCodePort
     );

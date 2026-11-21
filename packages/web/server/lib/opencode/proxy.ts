@@ -39,7 +39,7 @@ export interface OpenCodeProxyDependencies {
   getSessionDirectoryCanonicalizer?: SessionDirectoryCanonicalizer | null;
   OPEN_CODE_READY_GRACE_MS: number;
   LONG_REQUEST_TIMEOUT_MS: number;
-  getRuntime: () => Pick<OpenCodeLifecycleState, 'openCodePort' | 'openCodeBaseUrl' | 'isOpenCodeReady' | 'openCodeNotReadySince' | 'isRestartingOpenCode'>;
+  getRuntime: () => Pick<OpenCodeLifecycleState, 'openCodePort' | 'openCodeBaseUrl' | 'isOpenCodeReady' | 'openCodeNotReadySince' | 'isRestartingOpenCode'> & { previouslyReady: boolean };
   getOpenCodeAuthHeaders: () => Record<string, string>;
   buildOpenCodeUrl: (route: string, prefix: string) => string;
   ensureOpenCodeApiPrefix: () => void;
