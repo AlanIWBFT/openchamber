@@ -2,6 +2,10 @@
 
 An isolated space lets an agent work inside a container, on a copy of the project; when the task is done, the user applies the result to their own repository or discards it. The motives, all in scope: protect the user's machine, let the agent run without permission prompts, keep host secrets away from the agent, and keep project tooling off the host. This file is the module's contract: the design it follows, what each part owns, and what was measured.
 
+## Fork CLI for isolated spaces
+
+Set `OPENCHAMBER_SPACE_WEB_PACKAGE` to the local fork Web tarball matching the host version and `OPENCHAMBER_SPACE_OPENCODE_CLI` to a Linux fork CLI for the Docker machine architecture. The same inputs feed a local engine or Docker over SSH. New tools volumes install the tarball with its bundled SDK, verify the installed Web identity/version and CLI identity before publishing the marker, and explicitly start that CLI via `OPENCODE_BINARY`. Replacing either input changes the content key. Reconnecting never restarts an existing space.
+
 ## Design
 
 **The boundary rule.** Every limit is a restriction the agent cannot undo from inside; a promise is worthless. Everything that crosses the boundary crosses because the user decided it, one item at a time. The host treats everything that comes out of a space as untrusted data to display, never as a command. Apply this to every change: a choice that relies on the agent behaving is wrong.
@@ -401,7 +405,7 @@ Contents: `@openchamber/web`, `@opencode/cli`, and `@opencode/plugin` at the ver
 
 The Docker place gets its source at construction, `createDockerPlace({ ..., toolsSource })`.
 
-- `createRegistryToolsSource({ webVersion, openCodeVersion })` asks the registry for exact versions of the three packages. `readHostToolVersions()` reads them from `packages/web/package.json`: the version of `web`, and the version of its `@opencode/client` dependency for OpenCode. A range or a URL is rejected.
+- `createHostToolsSource` is the production path: Web and CLI come from the host files above; only runtime dependencies come from the registry. `createRegistryToolsSource` is a test fixture. `readHostToolVersions()` reads the exact web and OpenCode package pins from the host manifest. The compiled fork CLI is supplied as a local file in both source modes.
 - `createPackedToolsSource({ webTarballPath, sdkTarballPath, openCodeVersion })` is a development build. Its `package.json` uses `file:` dependencies for both tarballs and `"overrides": { "@openchamber/sdk": "$@openchamber/sdk" }`, so every sdk in the tree is the local one. The tarballs are read and hashed once, when the source is made.
 - Both take an optional `revision`. It changes the key and nothing that gets installed, for the day the same packages must be filled again.
 
@@ -464,7 +468,7 @@ Known limit: the wedge is still reachable in two ways. The process can die betwe
 The container command is a fixed `/bin/sh -c` line from `layout.js`:
 
 ```
-while [ ! -s <token file> ]; do /bin/sleep 0.2; done; OPENCHAMBER_UI_PASSWORD="$(/bin/cat <token file>)"; export OPENCHAMBER_UI_PASSWORD; exec openchamber serve --foreground --api-only --host 127.0.0.1 --port 27600
+while [ ! -s <token file> ]; do /bin/sleep 0.2; done; OPENCHAMBER_UI_PASSWORD="$(/bin/cat <token file>)"; export OPENCHAMBER_UI_PASSWORD; exec /opt/openchamber-tools/node_modules/.bin/openchamber serve --foreground --api-only --host 127.0.0.1 --port 27600
 ```
 
 `--init` stays, and with `--foreground` the container stops cleanly. The server binds to loopback inside the space. In this stage the host reaches it only through `exec`, so no listener faces the space network. An escape test reads `/proc/net/tcp` to prove that. The port is an unusual one because the agent's own dev servers share that loopback.

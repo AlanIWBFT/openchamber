@@ -84,6 +84,7 @@ export const IMAGE_ONLY_PATH = `PATH=${IMAGE_PATH};`;
 export const SPACE_ENVIRONMENT = Object.freeze({
   HOME: SPACE_HOME,
   PATH: `${IMAGE_PATH}:${TOOLS_BIN_PATH}`,
+  OPENCODE_BINARY: `${TOOLS_BIN_PATH}/opencode`,
   HTTPS_PROXY: GATEKEEPER_CORRIDOR_URL,
   https_proxy: GATEKEEPER_CORRIDOR_URL,
   HTTP_PROXY: GATEKEEPER_CORRIDOR_URL,
@@ -104,7 +105,7 @@ const SERVER_SCRIPT = [
   `while [ ! -s ${SPACE_TOKEN_PATH} ]; do ${IMAGE_SLEEP} 0.2; done;`,
   `OPENCHAMBER_UI_PASSWORD="$(${IMAGE_CAT} ${SPACE_TOKEN_PATH})";`,
   'export OPENCHAMBER_UI_PASSWORD;',
-  `exec openchamber serve --foreground --api-only --host ${SPACE_SERVER_HOST} --port ${SPACE_SERVER_PORT}`,
+  `exec ${TOOLS_BIN_PATH}/openchamber serve --foreground --api-only --host ${SPACE_SERVER_HOST} --port ${SPACE_SERVER_PORT}`,
 ].join(' ');
 
 export const SPACE_SERVER_COMMAND = Object.freeze([IMAGE_SH, '-c', SERVER_SCRIPT]);

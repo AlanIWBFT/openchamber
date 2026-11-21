@@ -173,7 +173,11 @@ describe('createSpacesHost', () => {
     expect(host.places().map((entry) => entry.id)).toEqual(['memory']);
     expect(await host.journey.listSpaces()).toEqual([]);
     // With a machine named in the settings, the Docker over SSH place stands beside the first one, and no process starts for that either.
-    const withRemote = createSpacesHost({ dataDir: temporary(), place, sshDockerHost: 'ssh://me@box', runCommand: async () => { throw new Error('no process here'); }, logger: { warn: () => {} } });
+    const inputs = temporary();
+    const web = path.join(inputs, 'fork-web.tgz');
+    fs.writeFileSync(web, 'fixture archive');
+    const hostEnvironment = { OPENCHAMBER_SPACE_WEB_PACKAGE: web, OPENCHAMBER_SPACE_OPENCODE_CLI: path.join(import.meta.dirname, 'fixtures/fork-cli.sh') };
+    const withRemote = createSpacesHost({ dataDir: inputs, hostEnvironment, place, sshDockerHost: 'ssh://me@box', runCommand: async () => { throw new Error('no process here'); }, logger: { warn: () => {} } });
     hosts.push(withRemote);
     expect(withRemote.places().map((entry) => entry.id)).toEqual(['memory', 'docker-ssh']);
     // The slot in index.js calls this whether or not the forwarder exists yet.
