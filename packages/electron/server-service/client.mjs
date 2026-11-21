@@ -103,7 +103,9 @@ const handshake = (userDataDir, { handlers, onAttached, onEvent, onClose }) => n
 export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawnService, handlers, onNotification, onClosed, log }) => {
   let session = null;
   let info = null;
-  let spawned = false;
+  let child = null;
+  let starting = null;
+  let quitDeadline;
   let openCodeProcess = null;
   const changeWaiters = new Set();
 
@@ -113,6 +115,10 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
   };
 
   const onAttached = (attached, initialInfo) => {
+    if (quitDeadline !== undefined && Date.now() >= quitDeadline) {
+      attached.socket.destroy();
+      return;
+    }
     if (session && session !== attached) session.socket.destroy();
     session = attached;
     info = initialInfo;
@@ -153,7 +159,7 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
     return session.request(method, params, options);
   };
 
-  const stop = async ({ deadline = Date.now() + DESKTOP_SERVER_STOP_MS } = {}) => {
+  const stopAttached = async ({ deadline = Date.now() + DESKTOP_SERVER_STOP_MS } = {}) => {
     const pid = info?.pid;
     if (!session || !pid) return;
     const remaining = () => Math.max(0, deadline - Date.now());
@@ -168,10 +174,12 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
   };
 
   const waitUntilGone = async (deadline) => {
+    if (quitDeadline !== undefined) return;
     session?.socket.destroy();
     session = null;
-    while (Date.now() < deadline) {
+    while (quitDeadline === undefined && Date.now() < deadline) {
       if (!(await tryAttach())) return;
+      if (quitDeadline !== undefined) return;
       if (info?.state !== 'stopping') return;
       session.socket.destroy();
       session = null;
@@ -180,12 +188,11 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
   };
 
   const startAndAttach = async (deadline) => {
-    let child = null;
     let spawnError = null;
     let exited = false;
     const launch = () => {
+      if (quitDeadline !== undefined) throw new Error('the app is quitting');
       child = spawnService();
-      spawned = true;
       exited = false;
       child.once('error', (error) => {
         spawnError = error;
@@ -197,6 +204,7 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
     launch();
     for (;;) {
       if (await tryAttach()) return;
+      if (quitDeadline !== undefined && Date.now() >= quitDeadline) throw new Error('the app is quitting');
       if (spawnError) throw new Error(`could not start the OpenChamber server: ${spawnError.message}`);
       if (Date.now() > deadline) throw new Error('the OpenChamber server did not start in time');
       if (exited) launch();
@@ -210,8 +218,10 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
     const deadline = Date.now() + startTimeoutMs;
     let replacements = 0;
     for (;;) {
+      if (quitDeadline !== undefined) throw new Error('the app is quitting');
       const started = !(await tryAttach());
       if (started) await startAndAttach(deadline);
+      if (quitDeadline !== undefined) throw new Error('the app is quitting');
       if (info.state !== 'ready' && info.state !== 'starting' || isReplaceable()) {
         if (Date.now() > deadline) throw new Error('the OpenChamber server did not start in time');
       }
@@ -220,14 +230,15 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
       } else if (isReplaceable()) {
         if (++replacements > MAX_REPLACEMENTS) throw new Error(`the OpenChamber server keeps coming back as another build (${info.buildId})`);
         log.warn(`[service] the running server (${info.buildId}) is not this app's (${buildId}); replacing it`);
-        await stop().catch((error) => log.warn('[service] could not stop the old server:', error?.message || error));
+        await stopAttached().catch((error) => log.warn('[service] could not stop the old server:', error?.message || error));
         await waitUntilGone(deadline);
       } else {
         log.info(`[service] ${started ? 'started' : 'attached to'} the server (pid ${info.pid}, ${info.state})`);
         break;
       }
     }
-    while (session && info.state === 'starting' && Date.now() < deadline) await waitForChange(deadline);
+    while (quitDeadline === undefined && session && info.state === 'starting' && Date.now() < deadline) await waitForChange(deadline);
+    if (quitDeadline !== undefined) throw new Error('the app is quitting');
     if (!session || info.state !== 'ready' || !info.port) {
       throw new Error(`the OpenChamber server did not start: ${info?.error || (session ? info?.state : 'it closed the control channel')}`);
     }
@@ -235,8 +246,14 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
   };
 
   return {
-    connectOrStart,
-    startedHere: () => spawned,
+    connectOrStart: (options) => {
+      starting = connectOrStart(options).finally(() => {
+        starting = null;
+        notifyChange();
+      });
+      return starting;
+    },
+    startedHere: () => child !== null,
     info: () => info,
     getPort: () => info?.port ?? null,
     getOpenCodeProcessInfo: () => openCodeProcess,
@@ -250,7 +267,19 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
     takeNotificationClick: (id) => request('takeNotificationClick', { id }).catch(() => null),
     takeSessionsNotifiedWithoutMain: () => request('takeSessionsNotifiedWithoutMain').then((ids) => (Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []), () => []),
     requestShutdown: () => request('shutdown', null, { timeoutMs: SHUTDOWN_REQUEST_TIMEOUT_MS }),
-    stop,
+    stop: async ({ deadline = Date.now() + DESKTOP_SERVER_STOP_MS } = {}) => {
+      quitDeadline = deadline;
+      notifyChange();
+      // A child already launched may still be opening its control endpoint. Once it authenticates we
+      // can request shutdown even in the starting state, without waiting for its HTTP port.
+      while (!session && starting && Date.now() < deadline) await waitForChange(deadline);
+      if (session) return stopAttached({ deadline });
+      if (child?.pid && child.exitCode === null && child.signalCode === null) {
+        killServiceTree(child.pid);
+        throw new Error('the OpenChamber server did not answer before shutdown');
+      }
+      if (starting) throw new Error('the OpenChamber server did not answer before shutdown');
+    },
     stopIfRunning: async ({ deadline = Date.now() + DESKTOP_SERVER_STOP_MS } = {}) => {
       let attached = await tryAttach();
       for (let check = 0; !attached && check < ENDPOINT_RECHECKS; check += 1) {
@@ -262,7 +291,7 @@ export const createServiceConnection = ({ userDataDir, buildId, launchKey, spawn
         throw new Error('an OpenChamber server owns this profile but does not answer; quit it from Activity Monitor or Task Manager and open the app again');
       }
       log.info(`[service] stopping the running server (pid ${info.pid}) before the app runs its own`);
-      if (info.state !== 'stopping') await stop({ deadline }).catch((error) => log.warn('[service] could not stop the running server:', error?.message || error));
+      if (info.state !== 'stopping') await stopAttached({ deadline }).catch((error) => log.warn('[service] could not stop the running server:', error?.message || error));
       await waitUntilGone(deadline);
       if (session || await tryAttach()) {
         session?.socket.destroy();

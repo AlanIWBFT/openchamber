@@ -162,7 +162,7 @@ export const createDesktopServerService = ({
   let current = null;
   let port = null;
   let ending = null;
-  let stopOptions;
+  let pending = null;
   let connecting = null;
   let recovery = null;
   let gate = null;
@@ -174,8 +174,6 @@ export const createDesktopServerService = ({
     focused: BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isFocused()),
     runtimeConfig: getRuntimeConfig(),
   });
-
-  const finishEnding = (connection) => (ending === 'stop' ? connection.stop(stopOptions) : Promise.resolve(connection.detach()));
 
   const connect = () => {
     const connection = createServiceConnection({
@@ -197,18 +195,18 @@ export const createDesktopServerService = ({
       onClosed: () => onLost(connection),
       log,
     });
+    pending = connection;
     connecting = (async () => {
       const info = await connection.connectOrStart();
-      if (ending) {
-        await finishEnding(connection);
-        throw new Error('the app is quitting');
-      }
-      await connection.trustClientToken(clientToken);
+      if (!ending) await connection.trustClientToken(clientToken);
+      if (ending) throw new Error('the app is quitting');
       current = connection;
       onSessionsNotifiedWithoutMain(await connection.takeSessionsNotifiedWithoutMain());
       await pushHostState();
+      if (ending) throw new Error('the app is quitting');
       return { info, warm: !connection.startedHere() };
     })().finally(() => {
+      pending = null;
       connecting = null;
     });
     return connecting;
@@ -235,6 +233,7 @@ export const createDesktopServerService = ({
       }
       try {
         const { info } = await connect();
+        if (ending) return false;
         log.info(`[service] reattached to the OpenChamber server (pid ${info.pid})`);
         if (info.port !== port) {
           gate?.close();
@@ -270,13 +269,13 @@ export const createDesktopServerService = ({
 
   const end = async (mode, options) => {
     ending = mode;
-    stopOptions = options;
     gate?.close();
-    await Promise.allSettled([connecting, recovery]);
-    const connection = current;
+    const connection = pending ?? current;
+    if (mode === 'detach') await Promise.allSettled([connecting, recovery]);
     current = null;
     ended = connection;
-    if (connection) await finishEnding(connection);
+    if (mode === 'stop') await connection?.stop(options);
+    else connection?.detach();
   };
 
   const handle = {

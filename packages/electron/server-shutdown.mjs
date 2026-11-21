@@ -1,7 +1,19 @@
-// The backend owns PTYs and services as well as OpenCode. Give it a chance to
-// release all of them before Electron exits. Only that owner terminates OpenCode.
-// Includes the terminal runtime's 20s grace plus OpenCode and HTTP teardown.
 export const DESKTOP_SERVER_STOP_MS = 25_000;
+
+export async function stopDesktopServer({ handle, starting, serverModule, log, keepsServerAfterQuit, serverServiceEnabled, isLocalServerSkipped, stopAsked, stopRunning }) {
+  if (!handle && serverServiceEnabled() && (stopAsked || (!keepsServerAfterQuit() && !isLocalServerSkipped()))) {
+    await stopEmbeddedServer(starting ?? { stop: stopRunning }, {
+      warn: (error) => log.warn('[service] could not stop the starting server:', error?.message || error),
+    });
+    return;
+  }
+  if (handle?.detach) {
+    if (keepsServerAfterQuit()) return handle.detach();
+    return handle.stop({ deadline: Date.now() + DESKTOP_SERVER_STOP_MS });
+  }
+  const owner = handle ?? (serverModule && { stop: (options) => serverModule.gracefulShutdown(options) });
+  await stopEmbeddedServer(owner, { warn: (error) => log.warn('[electron] embedded server shutdown failed:', error) });
+}
 
 export async function stopEmbeddedServer(handle, { warn, timeoutMs = DESKTOP_SERVER_STOP_MS }) {
   if (!handle) return;

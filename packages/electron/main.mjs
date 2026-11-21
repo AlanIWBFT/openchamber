@@ -29,7 +29,7 @@ import { createSessionLinkGate } from './session-link-gate.mjs';
 import { applyDevDockIdentity, applyDockBadge } from './dev-dock-identity.mjs';
 import { attachDevWindowTape } from './dev-window-tape.mjs';
 import { resolveManagedOpenCodeCwd } from './opencode-cwd.mjs';
-import { DESKTOP_SERVER_STOP_MS, stopEmbeddedServer } from './server-shutdown.mjs';
+import { stopDesktopServer } from './server-shutdown.mjs';
 import { createQuitRisk } from './quit-risk.mjs';
 import { createDesktopServerService, isServerServiceEnabled, resolveNotifierPath, serverServiceSwitch, serviceAnswers, resolveServiceEntry, serviceBuildId, stopRunningService } from './server-service/desktop.mjs';
 import { createBackgroundServer, createServerServiceCommands } from './server-service/background.mjs';
@@ -1384,20 +1384,10 @@ const killSidecar = async () => {
   try { sshManager.forceShutdownAll(); } catch (error) {
     log.warn('[electron] failed to stop SSH processes:', error);
   }
-  const stopAsked = state.stopServerOnQuit || state.updateInstallPending;
-  if (!handle && serverServiceEnabled() && (stopAsked || (!keepsServerAfterQuit() && process.env.OPENCHAMBER_SKIP_LOCAL_SERVER !== '1'))) {
-    const owner = starting ?? { stop: ({ deadline }) => stopRunningService({ userDataDir: app.getPath('userData'), log, deadline }) };
-    await stopEmbeddedServer(owner, { warn: (error) => log.warn('[service] could not stop the starting server:', error?.message || error) });
-    return;
-  }
-  if (handle?.detach) {
-    if (keepsServerAfterQuit()) return handle.detach();
-    return handle.stop({ deadline: Date.now() + DESKTOP_SERVER_STOP_MS });
-  }
-
-  const owner = handle ?? (serverModule && { stop: (options) => serverModule.gracefulShutdown(options) });
-  await stopEmbeddedServer(owner, {
-    warn: (error) => log.warn('[electron] embedded server shutdown failed:', error),
+  await stopDesktopServer({
+    handle, starting, serverModule, log, keepsServerAfterQuit, serverServiceEnabled, isLocalServerSkipped,
+    stopAsked: state.stopServerOnQuit || state.updateInstallPending,
+    stopRunning: ({ deadline }) => stopRunningService({ userDataDir: app.getPath('userData'), log, deadline }),
   });
 };
 

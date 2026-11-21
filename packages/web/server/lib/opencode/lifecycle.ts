@@ -396,9 +396,8 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
           windowsHide: true,
           timeout: Math.max(1, remaining()),
         });
-      } catch {
-      }
-      try { if (!hasChildProcessExited(child)) child.kill('SIGKILL'); } catch {}
+      } catch { void 0; }
+      signalProcessTree('SIGKILL');
     };
 
     if (remaining() === 0) {
@@ -422,7 +421,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     const pid = child?.pid;
     setActiveOpenCodeProxy(null);
     let graceful = hasChildProcessExited(child);
-    const deadline = typeof options.deadline === 'number' && Number.isFinite(options.deadline)
+    const deadline = options.deadline !== undefined && Number.isFinite(options.deadline)
       ? options.deadline
       : Date.now() + MANAGED_SHUTDOWN_TIMEOUT_MS;
     const remaining = () => Math.max(0, deadline - Date.now());
@@ -473,15 +472,12 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     state.openCodeNotReadySince = Date.now();
     syncToHmrState();
     const owned = new Set(ownedServers);
-    // Include a ready handle inherited through HMR, but never an external server.
     if (state.openCodeProcess && !env.ENV_SKIP_OPENCODE_START && !state.isExternalOpenCode) owned.add(state.openCodeProcess);
     if (owned.size === 0) {
       managedShutdownPromise = Promise.resolve({ graceful: false });
       return managedShutdownPromise;
     }
-    // The same handle owns startup, restart cleanup and application shutdown.
-    // Its close promise includes EOF, any force phase and exit confirmation.
-    const deadline = typeof options.deadline === 'number' && Number.isFinite(options.deadline) ? options.deadline : Date.now() + 35_000;
+    const deadline = options.deadline !== undefined && Number.isFinite(options.deadline) ? options.deadline : Date.now() + 35_000;
     managedShutdownPromise = Promise.allSettled([...owned].map((server) => Promise.resolve().then(() => server.close({ deadline })))).then((results) => {
       const failed = results.find((result) => result.status === 'rejected');
       if (failed) throw failed.reason;

@@ -122,10 +122,13 @@ is open, the updater and SSH stay in main.
   timer fires, so a change applies without a restart.
 - Quit detaches from the service only when it is to keep running. Quit and Stop
   Server, an update install (asked for or on quit), an AppImage run, and the
-  policy key `desktopBackgroundServer: false` stop it. Stopping has one 25 s
-  deadline, inside the 35 s the quit path gives a server, then kills the
-  service's process group and hands the OpenCode process to the existing
-  fallback.
+  policy key `desktopBackgroundServer: false` stop it. The desktop and service
+  share a 25 s stop deadline, including any reconnect already in progress. Main
+  can request shutdown as soon as the control channel authenticates, before
+  the HTTP server is ready, and does not launch a replacement while quitting.
+  If the service is still alive at the deadline, the desktop
+  terminates it. On Windows this closes the service's `serve --stdio` pipe to
+  managed OpenCode even if the service could not finish its own teardown.
 - The window gets a complete running-session snapshot only from a service that
   already ran (`complete: true`), once, through
   `openchamber:take-boot-session-status`, which only the main window's packaged
