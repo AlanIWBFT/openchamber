@@ -14,6 +14,7 @@ This module owns the frame around the feature runtimes: CLI options and the dire
 - Shutdown closes guest admission and stops event subscribers and wait checks in the same tick. Otherwise a healthy service can receive a shutdown refusal through a still-active subscriber and be classified as broken or backed off.
 - An HTML document in the dist root, requested by any spelling `express.static` would resolve to it (percent-encoded characters or separators, repeated or `.` segments) or through the SPA fallback, gets a validator derived from its bytes, so the static routes never answer 304 to a copy of a different document. The route decodes and normalizes the path and takes it only when the result is a file directly in the dist root, so the lookup never leaves it. Hashed files under `assets/` stay `immutable`.
 - `feature-folder-watches.ts` owns the theme and settings watch lifetimes. Route registration replaces both watches; shutdown stops them. Settings reconciliation completes before notification, the announced changes are the ones reconciliation returns, and a replaced or stopped watch cannot announce its in-flight result.
+- Workflow reports and hidden memory-session cleanup run in parallel with a shared maximum of two seconds before the managed backend stops. A single owner closes the backend and confirms exit. Auto-review joins pending stop operations and persistence so a restart cannot resurrect work whose stop was acknowledged.
 
 ## Decisions
 
