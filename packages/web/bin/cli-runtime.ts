@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
 import { webPackagePaths } from '../server/lib/web-package-paths.js';
 import { isModuleCliExecution } from './cli-entry.js';
 import { EXIT_CODE, TunnelCliError } from './lib/cli-errors.js';
@@ -39,7 +39,7 @@ import { scheduleCommand } from './lib/commands-schedule.js';
 import { sessionCommand } from './lib/commands-session.js';
 import { modelsCommand } from './lib/commands-models.js';
 import { projectsCommand } from './lib/commands-projects.js';
-import { createUpdateCommand } from './lib/commands-update.js';
+import { updateCommand } from './lib/commands-update.js';
 import { createConnectUrlCommand } from './lib/commands-connect-url.js';
 import { createLifecycleCommands } from './lib/commands-lifecycle.js';
 import { createServeCommand } from './lib/commands-serve.js';
@@ -116,10 +116,6 @@ const ANSI = {
 function boldText(text: string) {
   if (!STYLE_ENABLED) return text;
   return `${ANSI.bold}${text}${ANSI.unbold}`;
-}
-
-function importFromFilePath(filePath: string) {
-  return import(pathToFileURL(filePath).href);
 }
 
 function getBunBinary() {
@@ -225,12 +221,6 @@ const tunnelCommand = createTunnelCommand({
 });
 
 const connectUrlCommand = createConnectUrlCommand({
-  serveCommand,
-});
-
-const updateCommand = createUpdateCommand({
-  importFromFilePath,
-  packageManagerPath: fileURLToPath(new URL('../server/lib/package-manager.js', import.meta.url)),
   serveCommand,
 });
 

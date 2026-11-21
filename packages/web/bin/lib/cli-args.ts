@@ -732,7 +732,7 @@ COMMANDS:
   startup        Manage launch at system startup
   logs           Tail OpenChamber logs
   connect-url    Generate URL/QR for connecting another client
-  update         Check for and install updates
+  update         Show how to update this fork installation
 
 OPTIONS:
   -p, --port              Web server port (default: ${DEFAULT_PORT})
@@ -1034,7 +1034,7 @@ _openchamber() {
     'projects:Show configured projects and IDs'
     'tunnel:Tunnel lifecycle commands'
     'logs:Tail OpenChamber logs'
-    'update:Check for and install updates'
+    'update:Show how to update this fork installation'
   )
 
   tunnel_commands=(

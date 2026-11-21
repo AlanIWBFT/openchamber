@@ -19,8 +19,7 @@ OpenChamber's own server features live beside it: settings persistence in `../se
 - Partial agent updates preserve the caller's entity and translate cleared legacy fields to their native locations. A file-backed system prompt retains its reference while the referenced file receives the edit.
 - Agent and command names are relative paths inside their owned directories. Express decodes encoded separators, so validation accepts nested names while refusing absolute paths and traversal. The disabled-agent catalog has a separate route so an agent named `disabled` remains addressable.
 - MCP conversion preserves handwritten protocol and startup-timeout fields even though the editor has no controls for them. Agent markdown bodies override frontmatter `system`, matching OpenCode's reader.
-- The minimum OpenCode version agrees with `engines.opencode` in the web package manifest. A future major remains unsupported until its contract is checked.
-- A managed OpenCode, in the web server and the VS Code extension alike, starts with `OPENCODE_CLIENT=openchamber` (`managed-opencode-env.ts`), so its model requests carry `x-opencode-client: openchamber` and the `openchamber` user-agent suffix, and OpenCode can tell OpenChamber's traffic apart. An external OpenCode keeps its own name.
+- A backend identifies the OpenChamber distribution. Its version is display metadata; the bundled service and SDK must match their build pins.
 - An external connection requires explicit host, port, or skip-start configuration. Automatic attachment to a default port can take over a user's independent OpenCode instance and couple unrelated lifecycles.
 - A pending restart with a stopped-process task runs that task in its own restart, even if another restart is already in flight. Task failure is reported after the managed server starts again so a failed upgrade does not leave it stopped.
 - Process-registry cleanup reads only the current host's scoped directory, verifies the recorded child's current executable and known port against PID reuse, and requires evidence that the owner is gone. EPERM means a PID still exists; an identity that cannot be verified stays untouched.
@@ -610,8 +609,6 @@ Nullish body destructuring retains the original Node error message.
   - `GET /api/config/settings`
   - `PUT /api/config/settings`
   - `GET /api/config/opencode-resolution`
-  - `POST /api/opencode/upgrade` (enforces the active runtime's upgrade capability, shares concurrent upgrade requests and runs the resolved CLI with `upgrade`; the existing Reload action restarts managed OpenCode afterwards)
-  - `GET /api/opencode/upgrade-status` (returns version availability plus the authoritative `upgrade.supported`, `upgrade.manager`, and `upgrade.reason` capability). The npm registry lookup fails soft: an unreachable registry still answers 200 with the installed `currentVersion` and `available: null` and `latestVersion: null`, so a failed update check never renders the local version as unknown; clients read the missing `latestVersion` as an indeterminate check and retry it.
   - `GET /api/provider/:providerId/source`
   - `PUT /api/provider` (create/update custom OpenAI-compatible provider config in OpenCode user/project/custom layers via `scope`; secrets stay in auth via the OpenCode auth API)
   - `POST /api/provider/discover-models` (user-initiated custom-provider model discovery; fetches the configured `/models` path server-side and optionally enriches exact model matches from the shared models.dev cache). A form with a client certificate (`tls`) presents it on an `https` endpoint as OpenCode would: `{file:...}` and `{env:...}` are resolved here, the request goes through `node:https` on a connection of its own (the global fetch takes no certificate in Node, and the shared agent pools sockets without the passphrase in its key), and redirects are not followed.
@@ -622,7 +619,7 @@ Nullish body destructuring retains the original Node error message.
 
 ### Server-owned read deadlines
 
-Version and upgrade-status reads of `/api/info` use the health probe's 3-second
+Version reads of `/api/info` use the health probe's 3-second
 timeout. An aborted read returns the route's existing error response. These
 routes register before the generic proxy and need their own deadline.
 
@@ -639,8 +636,8 @@ executable before writing the setting. A rejected selection leaves the existing
 service running. Clearing the field restores default resolution.
 
 Desktop's bundled service updates with the app. Users replace standalone fork
-CLIs manually. The install and upgrade routes return 409, and checking the
-installed version never contacts an upstream package registry. Development
+CLIs manually. `/api/opencode/version` reports the installed version without
+contacting a package registry. Development
 launches honor the CLI or service selected for HMR over a saved binary setting;
 an administrator's machine pin still takes precedence.
 
