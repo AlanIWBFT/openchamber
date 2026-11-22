@@ -6,12 +6,8 @@ export const PRODUCTION_UPDATER_FEED = Object.freeze({
   repo: 'openchamber',
 });
 
-// This fork has no mirror. Keep source selection at this boundary so the
-// upstream updater's check/download state machine always uses fork releases.
 export const pickUpdaterSource = () => 'github';
 
-// Accept legacy selections at the IPC boundary, but this fork publishes only
-// Stable. A stored Canary selection must never select the official feed.
 export const isUpdateChannel = (value) => value === 'stable' || value === 'canary';
 export const normalizeUpdateChannel = () => 'stable';
 

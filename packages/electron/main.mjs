@@ -73,7 +73,7 @@ import {
   wasEarlyWindowClosed,
 } from './early-startup.mjs';
 import { createStartupSingleFlight } from './startup-single-flight.mjs';
-import { createDesktopDeepLinkQueue, createDesktopHostActionQueue } from './desktop-deep-links.mjs';
+import { createDesktopDeepLinkQueue, createDesktopHostActionQueue, extensionInstallUrl, readDeepLinkQueryParam } from './desktop-deep-links.mjs';
 import { createServerDependencyPreload } from './server-dependency-preload.mjs';
 import { sanitizeRuntimeRequestHeaders } from './runtime-request-headers.mjs';
 import {
@@ -1733,26 +1733,6 @@ const pendingDeepLinks = createDesktopDeepLinkQueue({
   onError: (error) => log.warn('[electron] deep-link dispatch failed:', error),
 });
 
-const extensionInstallUrl = (link) => {
-  if (link.value !== 'install') return null;
-  const value = readDeepLinkQueryParam(link.raw, 'url');
-  try {
-    const url = new URL(value ?? '');
-    return url.protocol === 'https:' ? url.href : null;
-  } catch {
-    return null;
-  }
-};
-
-const pendingExtensionInstalls = [];
-const takePendingExtensionInstalls = () => pendingExtensionInstalls.splice(0).map(extensionInstallUrl).filter(Boolean);
-const flushPendingDeepLinks = () => {
-  void pendingDeepLinks.flush();
-  if (isMainWindowReadyForDeepLink({ type: 'session' })) {
-    for (const link of pendingExtensionInstalls.splice(0)) dispatchDeepLink(link);
-  }
-};
-
 const parseDeepLink = (raw) => {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -1769,16 +1749,6 @@ const parseDeepLink = (raw) => {
     if (url.searchParams.get('source') === 'jump-list'
       && (type !== 'session' || !isJumpListSessionId(value) || segments.length !== 1)) return null;
     return { type, value, raw: trimmed };
-  } catch {
-    return null;
-  }
-};
-
-const readDeepLinkQueryParam = (raw, name) => {
-  if (typeof raw !== 'string') return null;
-  try {
-    const value = new URL(raw).searchParams.get(name);
-    return value && value.trim() ? value.trim() : null;
   } catch {
     return null;
   }
@@ -1918,7 +1888,7 @@ const dispatchDeepLink = (link, onHostSwitch) => {
 const mainWindowSessionLinkGate = createSessionLinkGate({
   fallbackMs: PENDING_SESSION_LINK_FALLBACK_MS,
   onFallback: () => {
-    flushPendingDeepLinks();
+    void pendingDeepLinks.flush();
   },
 });
 
@@ -1934,11 +1904,6 @@ const handleDeepLinks = (urls) => {
   for (const raw of urls) {
     const parsed = parseDeepLink(raw);
     if (!parsed) continue;
-    if (parsed.type === 'extensions') {
-      if (isMainWindowReadyForDeepLink({ type: 'session' })) dispatchDeepLink(parsed);
-      else pendingExtensionInstalls.push(parsed);
-      continue;
-    }
     pendingDeepLinks.enqueue(parsed);
   }
 };
@@ -2468,7 +2433,6 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
       void browserWindow.webContents.executeJavaScript(initScript).catch(() => {});
     }
     if (browserWindow.__ocLabel === 'main') {
-      // Electron can skip ready-to-show for fast local documents on Windows.
       if (
         process.platform === 'win32' &&
         !state.startupResolved &&
@@ -2491,7 +2455,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
     if (browserWindow.__ocLabel === 'main' && !state.quitInProgress) {
       const remotePage = /^https?:\/\//i.test(browserWindow.webContents.getURL()) && !isLocalSender(browserWindow.webContents);
       mainWindowSessionLinkGate.applicationDocumentLoaded(browserWindow.webContents.mainFrame, remotePage);
-      flushPendingDeepLinks();
+      void pendingDeepLinks.flush();
     }
   });
 
@@ -2589,7 +2553,7 @@ const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig =
       await navigateWindow(mainWindow, url, { allowAbort: true }).finally(() => localPreflight.endHold());
     }
     if (state.quitInProgress) return mainWindow;
-    flushPendingDeepLinks();
+    void pendingDeepLinks.flush();
     showWindow(mainWindow);
     mainWindow.focus();
     return mainWindow;
@@ -2601,7 +2565,7 @@ const activateMainWindow = async (url, localOrigin, bootOutcome, runtimeConfig =
     url,
     runtimeConfig,
   });
-  flushPendingDeepLinks();
+  void pendingDeepLinks.flush();
   return state.mainWindow;
 };
 
@@ -3153,7 +3117,6 @@ const applyUpdaterChannel = (channel, source = pickUpdaterSource({ mirrorFailedA
     void idleUpdateController.noteRelease(null);
   }
   const feed = resolveUpdaterFeed({ testBuild: UPDATER_E2E_BUILD, channel, source });
-  // The published feed carries the Windows ARM64 manifest; the E2E fixture does not.
   const updaterChannel = feed === PRODUCTION_UPDATER_FEED
     ? resolveUpdaterChannel({ platform: process.platform, architecture: process.arch })
     : null;
@@ -4650,7 +4613,7 @@ const handleInvoke = async (browserWindow, command, args = {}) => {
 
     case 'desktop_take_pending_extension_installs':
       if (!browserWindow || !state.mainWindow || browserWindow.id !== state.mainWindow.id) return [];
-      return takePendingExtensionInstalls();
+      return pendingDeepLinks.takeExtensionInstalls();
     case 'desktop_take_pending_tracker_item':
       return trackerItemClicks.take(browserWindow);
     case 'desktop_open_host_session': {
@@ -5112,7 +5075,7 @@ ipcMain.handle('openchamber:invoke', async (event, command, args) => {
     if (command === 'desktop_navigation_ready' && !args.ready) mainWindowSessionLinkGate.documentStopped(event.senderFrame);
     else {
       mainWindowSessionLinkGate.documentAsked(event.senderFrame);
-      flushPendingDeepLinks();
+      void pendingDeepLinks.flush();
     }
     return [];
   }
@@ -5290,11 +5253,10 @@ const revealMainWindow = async () => {
   return target;
 };
 
-// Cold, authenticating and mounted main windows share the receiver gate.
 const focusMainWindowWithSession = async (sessionId, directory) => {
   if (sessionId) pendingDeepLinks.enqueue({ type: 'session', value: sessionId, directory: directory || '' });
   await revealMainWindow();
-  flushPendingDeepLinks();
+  void pendingDeepLinks.flush();
 };
 
 const dispatchTrayAction = async (action) => {

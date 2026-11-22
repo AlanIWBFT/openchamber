@@ -1,6 +1,27 @@
-// An in-memory navigation queue, not an acknowledged/retrying transport.
+export const readDeepLinkQueryParam = (raw, name) => {
+  if (typeof raw !== 'string') return null;
+  try {
+    const value = new URL(raw).searchParams.get(name);
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+};
+
+export const extensionInstallUrl = (link) => {
+  if (link.value !== 'install') return null;
+  const value = readDeepLinkQueryParam(link.raw, 'url');
+  try {
+    const url = new URL(value ?? '');
+    return url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+};
+
 export const createDesktopDeepLinkQueue = ({ isReady, dispatch, onError }) => {
   const pending = [];
+  const extensionInstalls = [];
   let flushing = false;
   const flush = async () => {
     if (flushing) return;
@@ -12,8 +33,6 @@ export const createDesktopDeepLinkQueue = ({ isReady, dispatch, onError }) => {
         if (skipped === pending.length || !isReady(pending[skipped])) break;
         const [link] = pending.splice(skipped, 1);
         try {
-          // Discard the skipped sessions only when host navigation actually starts.
-          // Enqueues during dispatch append after that stable prefix.
           await dispatch(link, () => {
             pending.splice(0, skipped);
             skipped = 0;
@@ -28,14 +47,25 @@ export const createDesktopDeepLinkQueue = ({ isReady, dispatch, onError }) => {
   };
   return {
     enqueue(link) {
+      if (link.type === 'extensions') {
+        if (isReady({ type: 'session' })) dispatch(link);
+        else extensionInstalls.push(link);
+        return;
+      }
       pending.push(link);
       void flush();
     },
-    flush,
+    flush() {
+      const draining = flush();
+      if (extensionInstalls.length && isReady({ type: 'session' })) {
+        for (const link of extensionInstalls.splice(0)) dispatch(link);
+      }
+      return draining;
+    },
+    takeExtensionInstalls: () => extensionInstalls.splice(0).map(extensionInstallUrl).filter(Boolean),
   };
 };
 
-// Only host actions cross to the renderer and report whether a switch committed.
 export const createDesktopHostActionQueue = () => {
   let nextId = 0;
   const pending = [];

@@ -141,8 +141,6 @@ const cleanupWindowsNodeAddonApi = async () => {
 };
 
 if (process.argv.includes('--cleanup')) {
-  // The coordinator calls this only after the complete build job has exited.
-  // Forced process termination cannot run this script's normal finally block.
   await cleanupWindowsNodeAddonApi();
 } else {
   console.log(`[electron] rebuilding native modules against Electron ${electronVersion}...`);

@@ -1,33 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
 import { createDesktopDeepLinkQueue, createDesktopHostActionQueue } from './desktop-deep-links.mjs';
 import { createSessionLinkGate } from './session-link-gate.mjs';
 
-test('receiver and startup flushes release extension links queued after the initial drain exactly once', () => {
-  const source = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
-  const helper = source.match(/const flushPendingDeepLinks = \(\) => \{[\s\S]*?\n\};/);
-  assert.ok(helper, 'exercise the helper actually wired to desktop readiness');
+test('receiver and startup flushes release extension links queued after the initial drain exactly once', async () => {
   let ready = false;
-  let sessionFlushes = 0;
-  const pendingExtensionInstalls = [];
   const delivered = [];
-  const flush = runInNewContext(`${helper[0]}\nflushPendingDeepLinks`, {
-    pendingDeepLinks: { flush: () => { sessionFlushes++; } }, pendingExtensionInstalls,
-    isMainWindowReadyForDeepLink: () => ready, dispatchDeepLink: (link) => delivered.push(link),
+  const queue = createDesktopDeepLinkQueue({
+    isReady: (link) => link.type !== 'session' || ready,
+    dispatch: (link) => delivered.push(link),
+    onError: assert.fail,
   });
   const link = { type: 'extensions', value: 'install', raw: 'openchamber://extensions/install?url=https://example.test/repo' };
-  pendingExtensionInstalls.push(link);
-  flush();
+  queue.enqueue(link);
+  assert.deepEqual(queue.takeExtensionInstalls(), ['https://example.test/repo']);
+  const session = { type: 'session', value: 'one' };
+  queue.enqueue(session);
+  queue.enqueue(link);
+  await queue.flush();
   assert.deepEqual(delivered, []);
-  assert.deepEqual(pendingExtensionInstalls, [link]);
   ready = true;
-  flush();
-  flush();
-  assert.deepEqual(delivered, [link]);
-  assert.deepEqual(pendingExtensionInstalls, []);
-  assert.equal(sessionFlushes, 3);
+  await queue.flush();
+  await queue.flush();
+  assert.deepEqual(delivered, [session, link]);
+  assert.deepEqual(queue.takeExtensionInstalls(), []);
 });
 
 for (const outcome of ['committed', 'failed', 'renderer-gone']) {

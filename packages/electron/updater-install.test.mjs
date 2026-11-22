@@ -153,7 +153,8 @@ test('failure before installer handoff leaves proxy cleanup to the recovery rest
   assert.deepEqual(env, {});
 });
 
-test('async package installation retains exit ownership through the prompt and restarts after success', async () => {
+test('async package installation retains exit ownership through the prompt and restarts after success', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const packageInstalled = deferred();
   const storageFlushed = deferred();
   const f = fixture({
@@ -170,7 +171,8 @@ test('async package installation retains exit ownership through the prompt and r
   f.cleanup.resolve();
   await tick();
   f.autoUpdater.emit('error', new Error('background update check failed'));
-  await new Promise((done) => setTimeout(done, 30));
+  t.mock.timers.tick(30);
+  await tick();
   assert.equal(completed, false);
   assert.equal(f.state.updateInstallPending, true);
   assert.equal(f.state.allowWindowClose, false);

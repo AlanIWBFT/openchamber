@@ -1,4 +1,3 @@
-// release all of them before Electron exits. Only that owner terminates OpenCode.
 export async function stopEmbeddedServer(handle, { warn, timeoutMs = 35_000 }) {
   if (!handle) return;
   let timer;

@@ -27,7 +27,6 @@ export const readWindowsEnvironmentSnapshot = ({ env = process.env, commonPaths 
   try {
     registry = (readPaths ?? (() => loadWindowsShell(location).readEnvironmentPaths()))();
   } catch {
-    // A missing addon or inaccessible registry must not prevent startup.
   }
   const values = new Map(Object.entries(env).map(([key, value]) => [key.toLowerCase(), value]));
   const expand = (value) => String(value || '').replace(/%([^%]+)%/g, (match, key) => values.get(key.toLowerCase()) ?? match);
@@ -57,13 +56,11 @@ export const readWindowsEnvironmentSnapshot = ({ env = process.env, commonPaths 
       applied = true;
     }
     if (applied && values.get('no_proxy') === undefined) {
-      // WinINET's <local> and arbitrary wildcards have no portable NO_PROXY equivalent.
       const bypass = proxy.bypass.split(';').map((entry) => entry.trim().replace(/^\*\./, '.'))
         .filter((entry) => entry && !/[<>*?]/.test(entry));
       snapshot.NO_PROXY = [...bypass, 'localhost', '127.0.0.1', '::1'].join(',');
     }
   } catch {
-    // An unavailable native reader must not prevent startup or discard the PATH snapshot.
   }
   return snapshot;
 };

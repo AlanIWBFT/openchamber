@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+import { installRemotePackage } from './ssh-fork-package.mjs';
+import { isLocalPortAvailable, isLocalTunnelReachable, waitLocalForwardReady } from './ssh-forward-readiness.mjs';
 import { readJsonObjectForUpdate, replaceFileWithRetry } from './windows-file-replace.mjs';
 
 const LOCAL_HOST_ID = 'local';
@@ -29,7 +31,6 @@ const REMOTE_BIN_CANDIDATES = [
   '"${XDG_CACHE_HOME:-$HOME/.cache}/.bun/bin/openchamber"',
 ];
 const DEFAULT_CONTROL_PERSIST_SEC = 300;
-const DEFAULT_READY_TIMEOUT_SEC = 30;
 const DEFAULT_RECONNECT_MAX_ATTEMPTS = 5;
 const MAX_LOG_LINES_PER_INSTANCE = 1200;
 
@@ -388,46 +389,6 @@ const pickUnusedLocalPort = async () => {
   });
 };
 
-const isLocalPortAvailable = async (bindHost, port) => {
-  return await new Promise((resolve) => {
-    const server = net.createServer();
-    server.once('error', () => resolve(false));
-    server.listen(port, bindHost, () => {
-      server.close(() => resolve(true));
-    });
-  });
-};
-
-const isLocalTunnelReachable = async (localPort) => {
-  return await new Promise((resolve) => {
-    const socket = net.createConnection({ host: '127.0.0.1', port: localPort });
-    const finish = (value) => {
-      socket.destroy();
-      resolve(value);
-    };
-    socket.once('connect', () => finish(true));
-    socket.once('error', () => finish(false));
-    socket.setTimeout(500, () => finish(false));
-  });
-};
-
-const waitLocalForwardReady = async (localPort) => {
-  const deadline = Date.now() + (DEFAULT_READY_TIMEOUT_SEC * 1000);
-  let pollMs = 250;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${localPort}/health`, { signal: AbortSignal.timeout(1000) });
-      if (response.ok || response.status === 401) {
-        return;
-      }
-    } catch {
-    }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-    pollMs = Math.min(pollMs * 2, 2000);
-  }
-  throw new Error('Timed out waiting for forwarded OpenChamber health');
-};
-
 const parseVersionToken = (raw) => {
   for (const token of String(raw).split(/\s+/)) {
     let candidate = token.trim().replace(/^v/, '');
@@ -452,6 +413,7 @@ export class ElectronSshManager {
   constructor(options) {
     this.settingsFilePath = options.settingsFilePath;
     this.appVersion = options.appVersion;
+    this.chooseForkWebPackage = options.chooseForkWebPackage;
     this.emit = options.emit;
     this.platform = options.platform || process.platform;
     this.spawnProcess = options.spawn || spawn;
@@ -537,14 +499,14 @@ export class ElectronSshManager {
     return this.trackSshProcess(child, parsed);
   }
 
-  async runSshOutput(parsed, preDestinationArgs, remoteCommand = null) {
+  async runSshOutput(parsed, preDestinationArgs, remoteCommand = null, inputFd) {
     return await new Promise((resolve, reject) => {
       if (this.shuttingDown) {
         reject(new Error('SSH manager is shutting down'));
         return;
       }
       const child = this.trackSshProcess(this.spawnProcess('ssh', buildSshArgs(parsed, preDestinationArgs, remoteCommand), {
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [inputFd ?? 'ignore', 'pipe', 'pipe'],
         ...this.hiddenSpawnOptions(),
         env: this.authEnvironment(parsed),
       }), parsed);
@@ -571,7 +533,7 @@ export class ElectronSshManager {
     });
   }
 
-  async runRemoteCommand(parsed, controlPath, script, timeoutSec = DEFAULT_CONNECTION_TIMEOUT_SEC) {
+  async runRemoteCommand(parsed, controlPath, script, timeoutSec = DEFAULT_CONNECTION_TIMEOUT_SEC, inputFd) {
     const connectionArgs = this.usesControlMaster()
       ? ['-o', 'ControlMaster=no', '-o', `ControlPath=${controlPath}`]
       : this.independentConnectionArgs();
@@ -579,7 +541,7 @@ export class ElectronSshManager {
       ...connectionArgs,
       '-o', `ConnectTimeout=${timeoutSec}`,
       '-T',
-    ], `sh -lc ${shellQuote(script)}`);
+    ], `sh -lc ${shellQuote(script)}`, inputFd);
     if (code !== 0) {
       const auth = this.sshAuth.get(parsed);
       throw new Error(sanitizeProcessDiagnostic(stderr || stdout, auth?.sshPassword) || 'Remote command failed');
@@ -1094,8 +1056,10 @@ export class ElectronSshManager {
   async resolveRemoteTool(parsed, controlPath, commandName, extraCandidates = []) {
     const candidateList = [...extraCandidates, `"$(command -v ${commandName} 2>/dev/null)"`].join(' ');
     const script = [
+      `export PATH="${REMOTE_PATH_PREFIX}:$PATH";`,
       `for candidate in ${candidateList}; do`,
       '  [ -f "$candidate" ] && [ -x "$candidate" ] || continue;',
+      commandName === 'opencode' ? `  "$candidate" --openchamber-info 2>/dev/null | node -e 'const i=JSON.parse(require("fs").readFileSync(0));if(i.distribution!=="openchamber"||!i.version)process.exit(1)' 2>/dev/null || continue;` : '',
       `  printf '%s' "$candidate";`,
       '  exit 0;',
       'done',
@@ -1111,10 +1075,13 @@ export class ElectronSshManager {
 
   async remoteOpenChamberCandidates(parsed, controlPath) {
     const script = [
+      `export PATH="${REMOTE_PATH_PREFIX}:$PATH";`,
       `for candidate in ${REMOTE_BIN_CANDIDATES.join(' ')} "$(command -v openchamber 2>/dev/null)"; do`,
       '  [ -n "$candidate" ] || continue;',
       '  [ -x "$candidate" ] || continue;',
-      `  printf '%s\t%s\n' "$candidate" "$("$candidate" --version 2>/dev/null | head -n 1)";`,
+      '  info=$("$candidate" --version --json 2>/dev/null) || continue;',
+      `  version=$(printf '%s' "$info" | node -p 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));if(p.distribution!=="openchamber"||typeof p.version!=="string")process.exit(1);p.version' 2>/dev/null) || continue;`,
+      `  printf '%s\t%s\n' "$candidate" "$version";`,
       'done',
     ].join(' ');
 
@@ -1144,34 +1111,11 @@ export class ElectronSshManager {
     ]);
     const npmPath = await this.resolveRemoteTool(parsed, controlPath, 'npm', [`"${REMOTE_NVM_BIN}/npm"`]);
 
-    const bunCommand = bunPath ? `${shellQuote(bunPath)} add -g @openchamber/web@${version}` : null;
-    const npmCommand = npmPath
-      ? `mkdir -p "${REMOTE_USER_PREFIX}" && PATH="$(dirname ${shellQuote(npmPath)}):$PATH" ${shellQuote(npmPath)} install -g --prefix "${REMOTE_USER_PREFIX}" @openchamber/web@${version}`
-      : null;
-
-    const commands = [];
-    if (preferred === 'npm') {
-      if (npmCommand) commands.push(npmCommand);
-      if (bunCommand) commands.push(bunCommand);
-    } else {
-      if (bunCommand) commands.push(bunCommand);
-      if (npmCommand) commands.push(npmCommand);
-    }
-
-    if (commands.length === 0) {
-      throw new Error('Remote host has neither bun nor npm available');
-    }
-
-    let lastError = null;
-    for (const command of commands) {
-      try {
-        await this.runRemoteCommand(parsed, controlPath, command);
-        return;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError || new Error('Failed to install OpenChamber on remote host');
+    await installRemotePackage({
+      version, preferred, bunPath, npmPath, pathPrefix: REMOTE_PATH_PREFIX, userPrefix: REMOTE_USER_PREFIX, shellQuote,
+      chooseForkWebPackage: this.chooseForkWebPackage,
+      upload: (script, fd) => this.runRemoteCommand(parsed, controlPath, script, DEFAULT_CONNECTION_TIMEOUT_SEC, fd),
+    });
   }
 
   async probeRemoteSystemInfo(parsed, controlPath, port, openchamberPassword) {
@@ -1201,20 +1145,18 @@ export class ElectronSshManager {
         if (openchamberPassword && authStatus !== 200) {
           throw new Error(`Remote OpenChamber requires UI authentication and configured password was rejected (auth status ${authStatus})`);
         }
-        if (isLivenessHttpStatus(healthStatus)) return { info: {}, passwordAccepted, authStatus };
         throw new Error('Remote OpenChamber requires UI authentication on /api/system/info; configure OpenChamber UI password');
       }
-    } else if (isLivenessHttpStatus(healthStatus)) {
-      return { info: {}, passwordAccepted, authStatus };
     } else {
       throw new Error(`Remote OpenChamber probe failed (info status ${infoStatus}, health status ${healthStatus})`);
     }
 
-    try {
-      return { info: JSON.parse(body), passwordAccepted, authStatus };
-    } catch {
-      return { info: {}, passwordAccepted, authStatus };
+    let info;
+    try { info = JSON.parse(body); } catch {}
+    if (info?.distribution !== 'openchamber' || !parseVersionToken(info.openchamberVersion || '')) {
+      throw new Error('The remote Web service does not identify as the OpenChamber fork. Install or select the fork Web service.');
     }
+    return { info, passwordAccepted, authStatus };
   }
 
   async remoteServerRunning(parsed, controlPath, port, openchamberPassword) {
@@ -1237,7 +1179,8 @@ export class ElectronSshManager {
       `if(process.platform==="linux"&&!process.report?.getReport?.()?.header?.glibcVersionRuntime)process.exit(1);`,
       `const real=fs.realpathSync(process.argv[1]);`,
       `const dir=path.resolve(path.dirname(real),"..","opencode-server");`,
-      `if(!fs.existsSync(path.join(dir,"serve.mjs"))||!fs.existsSync(path.join(dir,"assets","manifest.json")))process.exit(1);`,
+      `if(process.platform!=="linux"||process.arch!=="x64")process.exit(1);`,
+      `const info=JSON.parse(require("node:child_process").execFileSync(process.execPath,[path.join(dir,"serve.mjs"),"--openchamber-info"],{encoding:"utf8",timeout:10000}));if(info.distribution!=="openchamber")process.exit(1);`,
       `process.stdout.write("bundled\\n");'`,
       shellQuote(binPath),
       '2>/dev/null || true',
@@ -1256,7 +1199,7 @@ export class ElectronSshManager {
       ? null
       : await this.resolveRemoteTool(parsed, controlPath, 'opencode', REMOTE_OPENCODE_CANDIDATES);
     if (!hasBundledOpenCode && !opencodePath) {
-      throw new Error('The opencode CLI is not installed on the remote machine. Install it there, then connect again');
+      throw new Error('The fork opencode CLI is not installed on the remote machine and no supported bundled backend is available.');
     }
 
     const secret = this.configuredOpenChamberPassword(instance);
@@ -1422,7 +1365,7 @@ export class ElectronSshManager {
       await this.installOpenChamberManaged(parsed, controlPath, this.appVersion, instance.remoteOpenchamber.installMethod);
 
       const afterInstall = await this.remoteOpenChamberCandidates(parsed, controlPath);
-      binary = afterInstall.find((candidate) => candidate.version === this.appVersion) || afterInstall[0] || existing;
+      binary = afterInstall.find((candidate) => candidate.version === this.appVersion);
       if (!binary) {
         throw new Error('OpenChamber was installed on the remote host but no openchamber binary could be found');
       }

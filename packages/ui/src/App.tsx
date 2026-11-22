@@ -40,7 +40,7 @@ import { useWindowTitle } from '@/hooks/useWindowTitle';
 import { useRootScrollLock } from '@/hooks/useRootScrollLock';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useServerAvailabilityStore } from '@/lib/serverAvailability';
-import { isDesktopLocalOriginActive, isDesktopShell, restartDesktopApp, invokeDesktop, getMiniChatRuntimeArgs, openSessionInOwningHostWindow, takePendingDesktopSessionLinks } from '@/lib/desktop';
+import { isDesktopLocalOriginActive, isDesktopShell, restartDesktopApp, invokeDesktop, getMiniChatRuntimeArgs } from '@/lib/desktop';
 import { isDesktopSafeStart } from '@/lib/desktopSafeStart';
 import { runPendingDesktopHostActions } from '@/lib/desktopHostActions';
 import {
@@ -54,7 +54,6 @@ import {
 } from '@/lib/desktopBoot';
 import type { RecoveryVariant } from '@/components/onboarding/DesktopConnectionRecovery';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { openSession, openSessionLink } from '@/lib/router/openSessionFromRoute';
 import { parseRoute } from '@/lib/router';
 import { beginLastSessionRestore, type LastSessionRestoreResult } from '@/sync/last-session-restore';
 import { markSessionViewed } from '@/sync/notification-store';
@@ -85,6 +84,7 @@ import { markStartupTrace, startupTraceEnabled } from '@/lib/startupTrace';
 import { fetchStartupDiagnostics, getInitRecoveryDescriptionKey, type StartupDiagnostics } from '@/lib/startupDiagnostics';
 import { fetchConnectedServerVersion, isServerBeforeOpenCode2 } from '@/lib/serverCompatibility';
 import { OutdatedServerNotice } from '@/components/update/OutdatedServerNotice';
+import { useDesktopSessionLinks } from './apps/useDesktopSessionLinks';
 
 // Lazy-loaded heavy views — loaded on demand to reduce initial bundle size.
 const OnboardingScreen = lazyWithChunkRecovery(() =>
@@ -502,44 +502,7 @@ function App({ apis }: AppProps) {
     // Session loading is handled by the sync system's bootstrap — no manual loadSessions needed.
   }, [currentDirectory, isSwitchingDirectory, isConnected, isVSCodeRuntime]);
 
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string; directory?: string; messageId?: string; runtimeKey?: string; requireKnownSession?: boolean }>).detail;
-      const sessionId = typeof detail?.sessionId === 'string' ? detail.sessionId.trim() : '';
-      if (!sessionId) return;
-      const directory = typeof detail?.directory === 'string' && detail.directory.trim().length > 0
-        ? detail.directory.trim()
-        : null;
-      const messageId = typeof detail?.messageId === 'string' ? detail.messageId.trim() || null : null;
-      if (openSessionInOwningHostWindow(sessionId, String(detail?.runtimeKey ?? '').trim(), messageId)) return;
-      // A session event carries the owning directory; a link carries none and
-      // lets the opener resolve it from the global session list.
-      void openSession(sessionId, { directory, messageId, requireKnownSession: detail?.requireKnownSession === true });
-    };
-
-    window.addEventListener('openchamber:open-session', handler as EventListener);
-    // A link that launched the app arrived before this listener existed; the
-    // desktop shell keeps it until the window asks, then dispatches its queue.
-    // Older shells return links instead; cleanup must not drop links already
-    // taken (Strict Mode re-runs this).
-    void takePendingDesktopSessionLinks().then((links) => {
-      for (const link of links) {
-        if (openSessionInOwningHostWindow(link.sessionId, link.runtimeKey, link.messageId)) continue;
-        if (link.requireKnownSession) void openSession(link.sessionId, { messageId: link.messageId, requireKnownSession: true });
-        else void openSessionLink(link.sessionId, link.messageId);
-      }
-    });
-    return () => {
-      window.removeEventListener('openchamber:open-session', handler as EventListener);
-      if (isDesktopShell() && window.parent === window) {
-        void invokeDesktop('desktop_navigation_ready', { ready: false }).catch((error) => {
-          console.warn('[desktop] Failed to report navigation readiness:', error);
-        });
-      }
-    };
-  }, []);
+  useDesktopSessionLinks();
 
   // Host work the desktop shell queued (a confirmed pairing link, a relay host
   // to activate): on mount for links that launched the app, then whenever the

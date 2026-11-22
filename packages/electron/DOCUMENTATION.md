@@ -25,6 +25,7 @@ Electron owns native windows, privileged IPC, desktop host credentials, browser-
 
 ### Windows and navigation
 
+- Queued extension installs can be taken by the main renderer at startup or dispatched once that document's session-link receiver is ready. Both paths drain the same entries, so a later readiness notification cannot deliver an install twice.
 - Main and mini-chat windows use the unsandboxed ESM preload with context isolation and Node integration disabled. Enabling the sandbox breaks that preload and removes the desktop bridge. Browser-panel pages have a separate sandboxed CommonJS preload that exposes nothing to the page.
 - Native macOS control positions change together with the header and mini-chat titlebar geometry in the shared UI. The plain hidden titlebar avoids the extra inset of `hiddenInset`; accepting the first mouse event lets a background window's controls work on the first click.
 - Revealing a live window preserves its renderer and navigation. macOS app activation precedes window restore/show/focus so the window can come forward from a backgrounded app. Native visibility events remain necessary when background throttling keeps Chromium's Page Visibility state visible.
