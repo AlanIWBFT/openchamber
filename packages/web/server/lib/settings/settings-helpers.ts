@@ -1,3 +1,4 @@
+import { hasUsageModelGroupFields, hasUsageGroupLabels } from './usage-group-input.js';
 import { z } from 'zod';
 import { createRequire } from 'node:module';
 
@@ -29,24 +30,6 @@ const hasSettingsFields = (value: unknown): value is Record<string, unknown> => 
 const isFiniteNumber = (value: unknown): value is number => Number.isFinite(value);
 const isSetMember = (values: ReadonlySet<string>, value: unknown): value is string => isString(value) && values.has(value);
 const hasIdleStopSetting = (value: unknown): value is z.infer<typeof idleStopSchema> => idleStopSchema.safeParse(value).success;
-type UsageModelGroupInput = {
-  customGroups?: unknown;
-  modelAssignments?: unknown;
-  renamedGroups?: unknown;
-};
-type UsageGroupInput = {
-  id?: unknown;
-  label?: unknown;
-  models?: unknown;
-  order?: unknown;
-};
-const hasUsageGroupFields = (value: unknown): value is UsageGroupInput => Boolean(value);
-const hasUsageModelGroupFields = (value: unknown): value is UsageModelGroupInput => value != null;
-const hasUsageGroupLabels = (value: unknown): value is { id: string; label: string; models?: unknown; order?: unknown } => {
-  if (!hasUsageGroupFields(value)) return false;
-  return isString(value.id) && isString(value.label);
-};
-
 interface RegistryField {
   computed?: boolean;
   local?: boolean;
