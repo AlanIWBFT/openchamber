@@ -9,6 +9,7 @@ This module provides Git repository operations for the web server runtime, inclu
   - `routes.js`: Express route registration for `/api/git/*` endpoints.
   - `status-tasks.js`: Process-wide authoritative/passive status task coordination and timeout ownership for Git status routes.
   - `git-binary.js`: Git executable validation and Git for Windows launcher-to-runtime resolution.
+  - `git-process.js`: The main server and read workers construct Git commands with the same per-directory environment, broker selection and cancellation rules. Repository operations still enter through `service.js`.
   - `git-read-worker-client.js` / `git-read-worker.js`: Fixed pool of four persistent Windows Worker Threads for latency-sensitive Git status, PR-context, and per-file diff reads.
   - `process-broker.js`: Client and lifecycle adapter for the single persistent Windows process broker staged with local OpenCode builds. Main-thread Git and all four Git workers share the broker, while each runtime thread keeps its own named-pipe connection.
   - `git-read-shared.js`: In-flight coalescing with per-caller cancellation for narrow shared Git reads.

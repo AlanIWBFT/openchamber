@@ -14,7 +14,7 @@ export const GIT_LAUNCH_DIRECTORY = os.tmpdir();
 
 export const gitArgsIn = (directory: string, args: string[]) => ['-C', path.resolve(directory), ...args];
 
-export const launchesFrom = (git: SimpleGit, directory: string) => {
+export const launchesFrom = (git: SimpleGit, directory: string): SimpleGit => {
   if (!hasPlugins(git)) throw new Error('simple-git no longer exposes its spawn plugins');
   git._plugins.append('spawn.args', (args) => gitArgsIn(directory, args));
   return git;

@@ -16,6 +16,7 @@ import { GitDirectoriesUnsupportedError, listGitDirectories } from '@/lib/gitApi
 import { notifyGitStatusInvalidated, subscribeGitStatusInvalidations } from '@/lib/gitStatusInvalidation';
 import { GitRepositoryUnreadableError } from '@/lib/gitRepositoryUnreadable';
 import { getWorktreeBootstrapState } from '@/lib/worktrees/worktreeBootstrap';
+import { inFlightStatusFetches, inFlightPassiveStatusFetches, getStatusFetchKey, withPassiveStatusReader, hasStatusChanged } from './git-status-fetches';
 
 const LOG_STALE_THRESHOLD = 10000;
 const REPO_CHECK_STALE_THRESHOLD = 60_000;
@@ -31,8 +32,8 @@ const DIFF_PREFETCH_LARGE_FILE_THRESHOLD = 500;
 const DIFF_CACHE_MAX_ENTRIES = 30;
 const DIFF_CACHE_MAX_TOTAL_SIZE_BYTES = 20 * 1024 * 1024;
 const DIFF_CACHE_MAX_GLOBAL_ENTRIES = 200;
-type GitStatusFetchMode = 'full' | 'light';
-type GitStatusReader = 'authoritative' | 'passive';
+export type GitStatusFetchMode = 'full' | 'light';
+export type GitStatusReader = 'authoritative' | 'passive';
 type GitStatusRequestOptions = { mode?: 'light'; fresh?: boolean };
 
 export type NestedRepoDiscovery = string[] | null | 'unsupported';
@@ -114,7 +115,7 @@ interface GitStore {
 }
 
 
-interface GitAPI {
+export interface GitAPI {
   checkIsGitRepository: (directory: string) => Promise<boolean>;
   getGitStatus: (directory: string, options?: GitStatusRequestOptions) => Promise<GitStatus>;
   getPassiveGitStatus?: (directory: string, options?: { mode?: 'light' }) => Promise<GitStatus>;
@@ -126,8 +127,6 @@ interface GitAPI {
 
 const inFlightDiffFetchesByDirectory = new Map<string, Set<string>>();
 const diffFetchGenerationByDirectory = new Map<string, number>();
-const inFlightStatusFetches = new Map<string, { promise: Promise<boolean>; statusMutationRevision: number }>();
-const inFlightPassiveStatusFetches = new Map<string, Promise<boolean>>();
 const inFlightEnsureAllByDirectory = new Map<string, Promise<void>>();
 const unreadableReadsInARow = new Map<string, number>();
 const directoriesAskingRemotes = new Set<string>();
@@ -139,8 +138,6 @@ let activeGitRuntimeKey = getRuntimeKey();
 
 const runtimeDirectoryKey = (runtimeKey: string, directory: string) =>
   JSON.stringify([runtimeKey, directory.trim()]);
-const getStatusFetchKey = (runtimeKey: string, directory: string, mode: GitStatusFetchMode, reader: GitStatusReader): string =>
-  JSON.stringify([runtimeKey, directory, mode, reader]);
 const channelKey = (runtimeKey: string, directory: string, channel: string) =>
   JSON.stringify([runtimeKey, directory, channel]);
 
@@ -207,13 +204,6 @@ const getInFlightDiffs = (directory: string): Set<string> => {
   const created = new Set<string>();
   inFlightDiffFetchesByDirectory.set(key, created);
   return created;
-};
-
-const withPassiveStatusReader = (git: GitAPI): GitAPI => {
-  if (!git.getPassiveGitStatus) {
-    return git;
-  }
-  return { ...git, getGitStatus: git.getPassiveGitStatus };
 };
 
 const createEmptyDirectoryState = (): DirectoryGitState => ({
@@ -454,83 +444,6 @@ const evictGlobalDiffCachesIfNeeded = (directories: Map<string, DirectoryGitStat
     totalSize -= entry.size;
   }
   return next;
-};
-
-const haveDiffStatsChanged = (
-  previous?: GitStatus['diffStats'],
-  next?: GitStatus['diffStats']
-): boolean => {
-  if (!previous && !next) return false;
-  if (!previous || !next) return true;
-
-  for (const scope of ['staged', 'working'] as const) {
-    const previousScope = previous[scope] ?? {};
-    const nextScope = next[scope] ?? {};
-    const paths = new Set([...Object.keys(previousScope), ...Object.keys(nextScope)]);
-    for (const path of paths) {
-      const prevEntry = previousScope[path];
-      const nextEntry = nextScope[path];
-
-      if (!prevEntry && !nextEntry) continue;
-      if (!prevEntry || !nextEntry) return true;
-      if (
-        prevEntry.insertions !== nextEntry.insertions ||
-        prevEntry.deletions !== nextEntry.deletions
-      ) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-};
-
-const haveRemoteComparisonChanged = (
-  previous?: GitStatus['upstreamComparison'],
-  next?: GitStatus['upstreamComparison']
-): boolean => {
-  if (!previous && !next) return false;
-  if (!previous || !next) return true;
-
-  return (
-    previous.remote !== next.remote
-    || previous.branch !== next.branch
-    || previous.ahead !== next.ahead
-    || previous.behind !== next.behind
-  );
-};
-
-const hasStatusChanged = (oldStatus: GitStatus | null, newStatus: GitStatus | null): boolean => {
-  if (!oldStatus && !newStatus) return false;
-  if (!oldStatus || !newStatus) return true;
-
-  const oldFiles = oldStatus.files ?? [];
-  const newFiles = newStatus.files ?? [];
-
-  if (oldFiles.length !== newFiles.length) return true;
-  if (oldStatus.ahead !== newStatus.ahead) return true;
-  if (oldStatus.behind !== newStatus.behind) return true;
-  if (oldStatus.current !== newStatus.current) return true;
-  if (oldStatus.tracking !== newStatus.tracking) return true;
-  if (oldStatus.isClean !== newStatus.isClean) return true;
-  if (oldStatus.unborn !== newStatus.unborn) return true;
-  if (
-    newStatus.upstreamComparison !== undefined
-    && haveRemoteComparisonChanged(oldStatus.upstreamComparison, newStatus.upstreamComparison)
-  ) {
-    return true;
-  }
-
-  const oldPaths = new Set(oldFiles.map(f => `${f.path}:${f.index}:${f.working_dir}`));
-  for (const file of newFiles) {
-    if (!oldPaths.has(`${file.path}:${file.index}:${file.working_dir}`)) {
-      return true;
-    }
-  }
-
-  if (newStatus.diffStats !== undefined && haveDiffStatsChanged(oldStatus.diffStats, newStatus.diffStats)) return true;
-
-  return false;
 };
 
 const getChangedFilePaths = (oldStatus: GitStatus | null, newStatus: GitStatus | null): Set<string> => {
@@ -794,7 +707,6 @@ export const useGitStore = create<GitStore>()(
 
             let isRepo = newStatus.isGitRepository;
             let repositoryCheckedAt = now;
-            // Adapters without a repository marker retain their existing probe/cache contract.
             if (isRepo === undefined) {
               const shouldProbe = dirState.isGitRepo == null || now - dirState.lastRepoCheckAt > REPO_CHECK_STALE_THRESHOLD;
               isRepo = shouldProbe ? await git.checkIsGitRepository(directory) : dirState.isGitRepo === true;
@@ -802,7 +714,6 @@ export const useGitStore = create<GitStore>()(
               if (!isRequestCurrent(token, directory)) return false;
             }
 
-            // Bootstrap snapshots cannot establish either repository presence or absence.
             if (getWorktreeBootstrapState(directory)?.status === 'pending') return false;
             unreadableReadsInARow.delete(runtimeDirectoryKey(getRuntimeKey(), directory));
             if (!isRepo) {

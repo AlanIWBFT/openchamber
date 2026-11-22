@@ -28,19 +28,14 @@ it('allows the process launcher to be injected', async () => {
 });
 
 it('waits for close when a managed process fails after exit', async () => {
+  const spawned = Promise.withResolvers();
   const spawn = vi.fn(() => {
     const child = new EventEmitter();
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.killed = false;
     child.kill = () => true;
-    setTimeout(() => child.emit('exit', 0, null), 0);
-    setTimeout(() => {
-      child.emit('error', new Error('broker disconnected'));
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.emit('close', -1, null);
-    }, 250);
+    spawned.resolve(child);
     return child;
   });
   const git = simpleGit({
@@ -50,6 +45,19 @@ it('waits for close when a managed process fails after exit', async () => {
   });
 
   const failure = Promise.resolve(git.raw(['--version'])).catch((error) => error);
+  const child = await spawned.promise;
+  await new Promise(setImmediate);
+  vi.useFakeTimers();
+  try {
+    child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(250);
+    child.emit('error', new Error('broker disconnected'));
+    child.stdout.destroy();
+    child.stderr.destroy();
+    child.emit('close', -1, null);
+  } finally {
+    vi.useRealTimers();
+  }
   expect((await failure).message).toContain('broker disconnected');
   expect(spawn).toHaveBeenCalledOnce();
 });

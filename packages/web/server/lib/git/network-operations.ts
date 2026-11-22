@@ -19,7 +19,7 @@ import { createLfsFileScanner, discoverLfs, scanLfsPushObjects, resolveLfsPushCo
 import { checkoutAuxiliaryOf, hydrationError, hydrationFailure, parseHydrationSubmodules, resolveHydrationSubmodule, withDerivedFromRemote } from './hydration-results.js';
 import { fingerprintRemoteUrl, redactRemoteUrl } from '../source-control/url-redaction.js';
 import { birthtimeHoldsStill } from './directory-birthtime.js';
-import type { NetworkChild, NetworkSpawn } from './network-execution-contracts.js';
+import type { NetworkChild } from './network-execution-contracts.js';
 import type { Stats } from 'node:fs';
 import type { BinaryLike } from 'node:crypto';
 import type { LfsEndpoint, LfsObjectEntry } from './lfs-discovery.js';
@@ -36,11 +36,8 @@ import type {
   PublicFailure, RunOptions, RunResult, SourceRequest, SyncPlan, TransportContext,
   TransportPlan, TrustedDirectoriesOptions,
 } from './network-execution-contracts.js';
+import { occupied, terminateProcessTree } from './network-child-shutdown.js';
 
-const occupied = <Value>(value: Value | undefined): Value => {
-  if (value === undefined) throw new TypeError('Git execution invariant value is missing');
-  return value;
-};
 type ErrorFields = {
   code?: unknown; message?: unknown; reason?: unknown; status?: unknown;
   cancelled?: unknown; timedOut?: unknown; stderr?: unknown; stdout?: unknown;
@@ -354,45 +351,6 @@ const configResetValue = (key: string) => {
   if (normalized.startsWith('http.')) return HTTP_CONFIG_RESETS.get(suffix);
   if (normalized.startsWith('credential.')) return CREDENTIAL_CONFIG_RESETS.get(suffix);
   return undefined;
-};
-
-const terminateProcessTree = (child: NetworkChild, { platform, spawnImpl, escalationMs }: {
-  platform: NodeJS.Platform; spawnImpl: NetworkSpawn; escalationMs: number;
-}) => {
-  if (isProcessBrokerChild(child)) {
-    child.kill();
-    return;
-  }
-  if (!child || child.exitCode !== null || child.signalCode) return;
-  try {
-    if (platform === 'win32' && Number.isInteger(child.pid)) {
-      const killer = spawnImpl('taskkill', ['/pid', String(child.pid), '/t'], {
-        shell: false, windowsHide: true, stdio: 'ignore',
-      });
-      killer.unref?.();
-    } else if (Number.isInteger(child.pid)) {
-      try { process.kill(-occupied(child.pid), 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch { void 0; } }
-    } else {
-      try { child.kill('SIGTERM'); } catch { void 0; }
-    }
-  } catch { void 0; }
-  const timer = setTimeout(() => {
-    if (child.exitCode !== null || child.signalCode) return;
-    try {
-      if (platform === 'win32' && Number.isInteger(child.pid)) {
-        const killer = spawnImpl('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
-          shell: false, windowsHide: true, stdio: 'ignore',
-        });
-        killer.unref?.();
-      } else if (Number.isInteger(child.pid)) {
-        try { process.kill(-occupied(child.pid), 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { void 0; } }
-      } else {
-        try { child.kill('SIGKILL'); } catch { void 0; }
-      }
-    } catch { void 0; }
-  }, escalationMs);
-  timer.unref?.();
-  child.once?.('close', () => clearTimeout(timer));
 };
 
 const appendBounded = (chunks: Buffer[], chunk: Buffer, state: { bytes: number }, limit: number) => {
