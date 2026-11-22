@@ -83,7 +83,7 @@ const pushArchiveState = async (openCode: SessionArchiveOnOpenCode, ids: string[
     }
   };
   await Promise.all(Array.from({ length: Math.min(ARCHIVE_CONCURRENCY, ids.length) }, lane));
-  return took;
+  return outcomes;
 };
 
 type SessionStateStoreOptions = {

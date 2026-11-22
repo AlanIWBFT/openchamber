@@ -6,7 +6,7 @@ import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { callKey, publishCallName, readAgentOptions, resolveForkSource } from './agent-call.js';
 import { WorkflowAgentStopped } from './agent-session.js';
 import { createReportDelivery } from './report-delivery.js';
-import { hasErrorCode, hasErrorMessage, hasErrorStatus, isAnswerWrapper, isWorkflowText } from './contracts.js';
+import { hasErrorCode, hasErrorMessage, isAnswerWrapper, isWorkflowText } from './contracts.js';
 import { findSchemaContradiction, parseJsonAnswer, validateJsonSchema } from './json-schema.js';
 import { createLimiter } from './limiter.js';
 import { readWorkflowProcessStart } from './process-owner.js';

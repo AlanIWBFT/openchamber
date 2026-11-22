@@ -1,5 +1,5 @@
 import { createVSCodeAPIs } from './api';
-import { z } from 'zod';
+
 import { createRemovalTombstones } from './inlineCommentRemovals';
 import { needsComposerDraft, resolveCommentTarget, type InlineCommentRecord } from './inlineCommentTarget';
 import { fetchLastAssistantMessageText } from './notificationMessage';
