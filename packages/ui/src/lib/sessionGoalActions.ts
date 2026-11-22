@@ -152,8 +152,6 @@ export async function setSessionGoalStatus(
       updatedAt: Date.now(),
     };
   });
-  // Persist the pause first so a metadata failure cannot leave an active goal
-  // that restarts after its current execution has been stopped.
   if (status === 'paused') {
     await stopSessionExecution(sessionId, directory);
   }
