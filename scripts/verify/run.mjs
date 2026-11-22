@@ -173,11 +173,22 @@ const WARMUP = [
   { do: "see", on: "files.row", path: "src", timeout: 60 },
 ]
 
-const warmUp = async ({ stand, browser, vocabulary }) => {
+const warmUp = async ({ stand, browser, vocabulary, log }) => {
   const page = await browser.newPage()
   const ctx = { page, stand, vocabulary, vars: { project: stand.project }, background: [], defaultModel: DEFAULT_MODEL }
   try {
-    for (const step of WARMUP) await runStep(step, ctx)
+    for (const step of WARMUP) {
+      try {
+        await runStep(step, ctx)
+      } catch (error) {
+        if (process.platform !== "win32" || step.on !== "diff.added") throw error
+        const timedOut = await page.evaluate(`document.querySelector("[data-diff-virtual-content]")?.innerText.includes("Timed out after 15000ms")`)
+        if (!timedOut) throw error
+        log("cold diff timed out; retrying the warm-up file")
+        await runStep({ do: "click", on: "diff.button", text: "Retry", exact: true }, ctx)
+        await runStep(step, ctx)
+      }
+    }
   } finally {
     await page.dispose()
   }
@@ -335,7 +346,7 @@ const main = async () => {
     browserStarting = startBrowser({ chrome: options.chrome, headed: options.headed, onSpawn: stand.trackProcess })
     browser = await browserStarting
     await stand.reset()
-    await warmUp({ stand, browser, vocabulary })
+    await warmUp({ stand, browser, vocabulary, log })
     refuseHosted("The warm-up")
     log(`warmed up after ${Math.round((Date.now() - startedAt) / 1000)}s`)
     for (let round = 1; round <= options.repeat; round += 1) {
