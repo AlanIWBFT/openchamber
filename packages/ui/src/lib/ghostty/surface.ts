@@ -14,6 +14,8 @@ import {
   type GhosttyCellRange,
   type GhosttyCellMetrics,
 } from './renderer';
+import { isMacPlatform, isTerminalCopyShortcut, primeTerminalCopyInput, clearPrimedTerminalCopyInput, terminalRestingInputValue } from './terminal-input-edit';
+export { isTerminalCopyShortcut } from './terminal-input-edit';
 
 const symbolsFontUrl = new URL('./fonts/SymbolsNerdFontMono-Regular.woff2', import.meta.url).href;
 
@@ -23,7 +25,6 @@ const MAX_TERMINAL_FONT_SIZE = 32;
 const SELECTION_MULTI_CLICK_INTERVAL_MS = 500;
 const TOUCH_MOUSE_COMPAT_WINDOW_MS = 1000;
 
-const isMacPlatform = (platform: string): boolean => /mac|iphone|ipad|ipod/i.test(platform);
 const TERMINAL_GLYPH_FALLBACKS =
   '"Symbols Nerd Font Mono", "Symbols Nerd Font", "JetBrainsMono Nerd Font", ' +
   '"JetBrainsMono NF", "FiraCode Nerd Font", "Hack Nerd Font", "MesloLGS NF", ' +
@@ -265,35 +266,6 @@ export function terminalLinkAtPositionWithRange(
     }
   }
   return null;
-}
-
-export function isTerminalCopyShortcut(
-  event: Pick<KeyboardEvent, 'ctrlKey' | 'key' | 'metaKey' | 'shiftKey'>,
-  platform = navigator.platform,
-) {
-  if (event.key.toLowerCase() !== 'c') return false;
-  return isMacPlatform(platform) ? event.metaKey : event.ctrlKey;
-}
-
-function primeTerminalCopyInput(
-  input: Pick<HTMLTextAreaElement, 'value' | 'select'>,
-  selection: string,
-): void {
-  input.value = selection;
-  input.select();
-}
-
-function clearPrimedTerminalCopyInput(
-  input: Pick<HTMLTextAreaElement, 'value'>,
-  primedSelection: string,
-  restingValue: string,
-): void {
-  if (primedSelection.length === 0 || input.value !== primedSelection) return;
-  input.value = restingValue;
-}
-
-function terminalRestingInputValue(userAgent: string): string {
-  return /Android/i.test(userAgent) ? ' ' : '';
 }
 
 interface TerminalCopyEventResult {
@@ -1319,23 +1291,16 @@ export class GhosttyTerminalSurface {
       ? 'Enter'
       : inputType === 'deleteContentBackward' ? 'Backspace' : null;
     if (!key) return '';
-    // Soft keyboards may provide only an editing intent (keydown has code 229
-    // or no physical code). Use the same terminal-mode-aware encoder as keys.
     const event = new KeyboardEvent('keydown', { key, code: key });
-    // An edit has no physical keyup; Kitty report-all programs need its release.
     return this.core.encodeKey(event, navigator.platform)
       + this.core.encodeKey(event, navigator.platform, 'release');
   }
 
   private readonly onBeforeInput = (event: InputEvent) => {
     if (this.composing || event.isComposing || !event.cancelable) return;
-    // Android can ignore cancellation of deletion edits. Its resting space
-    // guarantees an input event, so only that finished edit sends Backspace.
     if (this.restingInputValue.length > 0 && event.inputType === 'deleteContentBackward') return;
     const data = this.encodeInputEdit(event.inputType);
     if (!data) return;
-    // Handle deletion even when the empty textarea cannot produce an input
-    // event. Canceling also prevents a second send through onInput.
     event.preventDefault();
     this.clearPrimedCopy();
     this.clearCompositionInputSuppression();
@@ -1347,7 +1312,6 @@ export class GhosttyTerminalSurface {
     // SAFETY: registered for the textarea's "input" event, which is dispatched as an InputEvent.
     const inputEvent = event as InputEvent;
     if (this.composing || inputEvent.isComposing) return;
-    // Non-cancelable edits (or input without beforeinput) arrive here instead.
     const data = this.encodeInputEdit(inputEvent.inputType) || this.typedInput() || inputEvent.data || '';
     if (data === this.compositionInputToSuppress && isTerminalCompositionCommitInput(inputEvent)) {
       this.clearCompositionInputSuppression();

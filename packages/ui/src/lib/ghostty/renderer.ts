@@ -149,9 +149,6 @@ export function renderGhosttySnapshot(options: {
   const selectionBackground = options.selectionBackground ?? DEFAULT_SELECTION_BACKGROUND;
   const hoveredLinkRange = options.hoveredLinkRange ?? null;
   const originY = options.originY ?? padding;
-  // The surface installs a uniform DPR scale. Row ownership must be in whole
-  // backing pixels: antialiased clears at fractional edges leave old pixels
-  // behind, and rounding only the clear would erase a neighbour's text.
   const pixelRatio = context.getTransform().a;
   const snap = (value: number): number => Math.round(value * pixelRatio) / pixelRatio;
   const gridLeft = snap(padding);
