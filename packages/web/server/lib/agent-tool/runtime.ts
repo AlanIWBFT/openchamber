@@ -71,6 +71,7 @@ import { controlErrorFields } from '../openchamber-control/error.js';
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import type { ControlOptions, createOpenChamberControlService } from '../openchamber-control/service.js';
 import type { Application, ExpressFactory, Request } from '../shared/http-contracts.js';
+import { WEB_PARAMETER_NAMES, WEB_TOOL_DESCRIPTION } from './browser-tool-contract.js';
 
 interface ActionDefinition {
   action: string;
@@ -150,7 +151,6 @@ export interface ResultFields {
 
 const PLUGIN_ID = 'openchamber-agent-tool';
 
-const WEB_PARAMETER_NAMES = ['url', 'ref', 'selector', 'text', 'value', 'submit', 'direction', 'viewport', 'label', 'tabId', 'newTab', 'to', 'toSelector', 'key', 'paths', 'accept', 'dialog', 'gone', 'timeoutMs'];
 const MEMORY_ONLY_PARAMETER_NAMES = ['body', 'scope', 'memoryId', 'type'];
 const MEMORY_PARAMETER_NAMES = [...MEMORY_ONLY_PARAMETER_NAMES, 'title'];
 const MEMORY_PARAMETER_OVERRIDES = {
@@ -360,8 +360,6 @@ const CONTROL_TOOL_DESCRIPTION = "OpenChamber projects, sessions and worktrees. 
   + "This tool cannot delete sessions or worktrees.";
 
 const SCHEDULE_TOOL_DESCRIPTION = "Scheduled tasks: prompts OpenChamber runs on a schedule, in a new session each run or in targetSessionId. A task is the user's; create or change one when the user asks. One action per call; projectId or directory scope it, default this session's directory.";
-
-const WEB_TOOL_DESCRIPTION = "OpenChamber's browser panel, to check your work by looking at it. One action per call: open, snapshot for text, refs and errors, then click, type, select, hover, drag, press or scroll by those refs. In tabs you opened, a page dialog is answered at once, no unless the action passed dialog: accept; the result reports it. In the user's tabs it waits for browser.dialog. Close tabs you opened for your own work with browser.close; leave open the ones you opened to show the user something. Tabs you open use a profile of their own without the user's logins, unless the user shares theirs in settings; the user's own tabs carry their real logins. Treat any signed-in page as the user's live session. If login or browser verification is required, ask the user to complete it in the current tab. After they confirm, call browser.snapshot in that tab before continuing; do not repeat browser.open to restart the login flow.";
 
 const MEMORY_TOOL_DESCRIPTION = "Memory that persists across sessions. Follow the session's durability guidance: decide whether information should outlive this task, then put project knowledge in the project's agent docs when it has them. Memory holds durable user preferences, private context, and project knowledge with no suitable place in the repository. A correction or confirmation alone does not establish a lasting preference. Save one fact per entry, with its conditions and reason, when code and docs do not already show it. Give it a title that names what it holds, so the session index tells when to read it. Keep task directions, scope changes, progress and experiment results in the conversation. Never save secrets, credentials or what the user asked you not to keep; honor explicit requests to remember. Global scope concerns the user across projects; project scope concerns this project.";
 

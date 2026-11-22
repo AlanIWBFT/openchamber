@@ -40,11 +40,6 @@ type SleepingBrowserTab = BrowserTabOwnership & {
 
 type RegisteredTab = BrowserController | SleepingBrowserTab;
 
-/**
- * Opens a URL in a new background tab for the calling session, in that
- * session's project. Its live catalog includes tabs before React mounts their
- * panes, and removes them when the user closes them.
- */
 type BrowserOpener = {
   readonly open: (url: string, context: BrowserControlRequestContext, options?: { usesUserLogins?: boolean }) => string | null;
   readonly tabs: () => readonly SleepingBrowserTab[];
@@ -136,7 +131,6 @@ const tabOf = (tabId: string): RegisteredTab | null => (
   controllers.get(tabId) ?? sleepingTabs.get(tabId) ?? opener?.tabs().find((tab) => tab.tabId === tabId) ?? null
 );
 
-/** Mounted views first; the owner's catalog fills the gap before pane registration. */
 const registeredTabs = (): RegisteredTab[] => {
   const registered = [
     ...controllers.values(),
@@ -339,8 +333,6 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
     return;
   }
 
-  // Give a client that already owns the session's page first chance to claim.
-  // Re-resolve after waiting: a tab created by the previous call may just have mounted.
   if (isOpen && newTab !== true && caller.sessionId && !defaultTabFor(caller, true)) {
     await new Promise((resolve) => setTimeout(resolve, UNKNOWN_TAB_CLAIM_DELAY_MS));
   }
@@ -370,11 +362,7 @@ const handleRequest = async (request: BrowserControlRequest): Promise<void> => {
   if (!await claimRequest(request.requestId)) return;
 
   try {
-    // Claiming yields to other requests. Resolve again after the claim, then
-    // create synchronously: another open may already have published a tab in
-    // the owner's catalog even though its pane has not mounted yet.
     const currentTabId = isOpen ? (newTab === true ? null : defaultTabFor(caller, true)) : targetTabId;
-    // Only create when explicitly requested or when this session has no page.
     const url = typeof request.parameters.url === 'string' ? request.parameters.url : '';
     if (isOpen && !url) {
       await answer(request, { ok: false, error: 'url is required' });

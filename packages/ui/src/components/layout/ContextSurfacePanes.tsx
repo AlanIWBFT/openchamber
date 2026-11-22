@@ -162,8 +162,6 @@ export const ContextSurfacePanes: React.FC = () => {
       if (tabId) wakeBrowserTab(directory, tabId);
       return tabId;
     },
-    // Read the store at call time: React may not have rendered a just-created
-    // tab yet. Closing a tab also removes it from this catalog immediately.
     tabs: () => Object.entries(useUIStore.getState().contextPanelByDirectory).flatMap(([directory, state]) => (
       state.tabs.filter((tab) => tab.mode === 'browser' && (directory === directoryKey || tab.ownerSessionId !== null))
         .map((tab) => ({
