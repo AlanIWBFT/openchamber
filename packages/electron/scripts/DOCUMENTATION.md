@@ -6,6 +6,7 @@ These scripts own desktop asset staging, Electron bundling and native-module rep
 
 ## Invariants
 
+- Coordinator-owned native rebuild cleanup runs only after the entire build job exits. A forcibly terminated rebuild cannot run its `finally` block, and earlier cleanup could remove files still in use.
 - Packaging requires both each unpacked Git helper bootstrap and its sibling
   runtime. The helpers are launched from their physical unpacked paths.
 

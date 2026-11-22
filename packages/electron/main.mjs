@@ -156,7 +156,7 @@ import {
   setLinuxAutostartEnabled,
 } from './linux-autostart.mjs';
 import { reconcileAppImageDesktopEntry } from './linux-desktop-entry.mjs';
-import { editorFileLineUrl, tryOpenAssociatedCodeAtLine, unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
+import { createDesktopPathActions, editorFileLineUrl, unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
 import { flushWindowStorage, RENDERER_STORAGE_FLUSH_TIMEOUT_MS } from './renderer-storage.mjs';
 import {
   applyBrowserPanelUserAgent, browserPanelUserAgentOptions, keepCameraFromAppWindows,
@@ -3211,24 +3211,7 @@ const buildPlatformInstalledApps = async (apps) => {
 };
 
 const windowsShellAddon = () => loadWindowsShell({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
-const openValidatedPath = async (validated, line, column) => {
-  if (process.platform === 'win32' && validated.stats.isDirectory()) {
-    await windowsShellAddon().openDirectory(validated.path);
-    return;
-  }
-  if (process.platform === 'win32' && line !== undefined && validated.stats.isFile()
-    && await tryOpenAssociatedCodeAtLine(validated.path, line, column, (file) => windowsShellAddon().associatedCommand(file))) return;
-  const errorMessage = await shell.openPath(validated.path);
-  if (errorMessage) throw new Error(`Failed to open path: ${errorMessage}`);
-};
-
-const revealValidatedPath = async (validated) => {
-  if (validated.stats.isDirectory()) {
-    await openValidatedPath(validated);
-    return;
-  }
-  shell.showItemInFolder(validated.path);
-};
+const { openValidatedPath, revealValidatedPath } = createDesktopPathActions(shell, windowsShellAddon);
 
 const parseSshConfigImports = () => {
   const sshConfigPath = path.join(os.homedir(), '.ssh', 'config');
