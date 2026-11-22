@@ -1740,16 +1740,9 @@ under a running child.
 
 A TUI or another desktop may still own work in the registered daemon. Discovery verifies its fork identity before switching credentials or closing the managed child. A live registration that fails its health check is reported without terminating it. With no live registration, a non-enterprise host may start a verified fork CLI and wait for it to register. Desktop never calls `Service.ensure`: that API can terminate an unresponsive registered owner even without a version requirement. An explicit HMR backend takes precedence over the saved shared-service setting.
 
-The lifecycle's `restartOpenCode` answers whether the restart it performed or
-joined replaced the service; `refreshOpenCodeAfterConfigChange` is the only
-consumer, and the server's own `restartOpenCode` export stays `Promise<void>`.
-One restart owns the slot at a time. A caller that waited on a bootstrap retry
-or another restart checks the slot again before claiming it: a plain reload
-joins the restart that got there first, and a `whileStopped` caller waits and
-runs its task in a restart of its own, also when that restart moves from the
-managed server to the shared service: the task then runs after the managed
-server stops. A flag shared across restarts was
-rejected because an overlapping restart could overwrite another call's answer.
+Each settings reload waits for the previous settings reload before it reads the configuration. Its own restart reports whether it moved the route to a different verified endpoint. Reconnecting to the same shared origin restores forwarding but cannot prove that a new process loaded the settings. The settings page therefore still asks the owner to restart from the CLI. A shared verification failure clears the active route, not the last verified origin used for this comparison. A plain caller may join the restart already in flight; a `whileStopped` caller must acquire its own turn.
+
+If verification of the connected shared service fails, the desktop removes the proxy target and closes its upstream streams. After fixing the service, the user reconnects with **Restart OpenCode**. Checking an existing registration needs no local CLI; a new daemon uses the saved CLI path, and shutdown cancels a launch still waiting on CLI verification. Concurrent settings reloads run in order so the final connection follows the last saved mode.
 
 ### Why an unsupported shared service is left alone and not replaced
 

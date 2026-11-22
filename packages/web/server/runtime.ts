@@ -1835,7 +1835,8 @@ const openCodeLifecycleRuntime = createOpenCodeLifecycleRuntime({
   getActiveSessionCount,
   getWarmupDirectories: () => readWarmupDirectories({ readSettings: readSettingsFromDiskMigrated, isTrusted: openCodeTrust.isTrusted, updateSettings: (resolve) => settingsRuntime.persistResolvedSettings(resolve), resolveDirectory: resolveDirectoryCandidate, refuseDirectory: (candidate) => spacesHost?.refuseDirectory(candidate) ?? null, chatRoots: [path.join(OPENCHAMBER_USER_CONFIG_ROOT, 'chats'), OPENCHAMBER_CHATS_DIR] }),
   noProjectDirectory: OPENCHAMBER_CHATS_DIR,
-  onOpenCodeRestarted: () => {
+  // external: #2638 A managed restart can change the upstream port, so event readers reconnect to the current endpoint.
+  onUpstreamChanged: (transition) => {
     resetOpenCodeRuntimeProviders(); if (!isExternalOpenCode && !healthCheckInterval) startHealthMonitoring();
     sessionLead.pauseResume();
     sessionIndexRuntime.markStale();
@@ -1845,8 +1846,8 @@ const openCodeLifecycleRuntime = createOpenCodeLifecycleRuntime({
       console.warn('Failed to rebind message stream after OpenCode restart:', isRecord(error) ? error.message ?? error : error);
     }
     try {
-      const recovery = sessionRuntime.interruptBusySessionsAfterRestart();
-      const notification = buildRestartNotification(recovery);
+      if (transition === 'shared-endpoint') return;
+      const notification = buildRestartNotification(sessionRuntime.interruptBusySessionsAfterRestart());
       if (notification) broadcastUiNotification(notification);
     } catch (error) {
       console.warn('Failed to reconcile sessions after OpenCode restart:', isRecord(error) ? error.message ?? error : error);
@@ -1854,7 +1855,7 @@ const openCodeLifecycleRuntime = createOpenCodeLifecycleRuntime({
   },
   getManagedOpenCodeEnv: async () => (retireClaudePlugin({ buildOpenCodeUrl, getOpenCodeAuthHeaders, directory: await openCodeLifecycleRuntime.getDefaultOpenCodeDirectory(), notify: (payload) => broadcastUiNotification(payload) }), Object.assign({ OPENCHAMBER_CHATS_DIR }, managedConfigRuntime ? await managedConfigRuntime.buildManagedChildEnv() : undefined)),
   getUserEnvironment: () => environmentRuntime.forOpenCode(),
-  sharedService: createSharedOpenCodeServiceConnector({ readSettings: () => readSettingsFromDiskMigrated(), resolveBinary: () => ensureOpencodeCliEnv(), buildEnv: () => ({ ...getLoginShellEnvSnapshot(), ...process.env, PATH: buildManagedOpenCodePath() }), setAuthPassword: (password, source) => openCodeAuthStateRuntime.setOpenCodeAuthState(password, source), resolveLaunch: (binary) => resolveManagedOpenCodeLaunchSpec(binary) }),
+  sharedService: createSharedOpenCodeServiceConnector({ readSettings: readSettingsFromDiskMigrated, resolveBinary: ensureOpencodeCliEnv, applyBinarySettings: () => applyOpencodeBinaryFromSettings({ strict: true }), buildEnv: () => ({ ...getLoginShellEnvSnapshot(), ...process.env, PATH: buildManagedOpenCodePath() }), setAuthPassword: openCodeAuthStateRuntime.setOpenCodeAuthState, resolveLaunch: resolveManagedOpenCodeLaunchSpec }),
 });
 
 configureOpenCodeCredentials(openCodeCredentialSource({
