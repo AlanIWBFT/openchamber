@@ -3,7 +3,7 @@ import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client"
 import { z } from "zod"
 import { openchamberNotificationSchema } from "@/lib/notifications/notificationShapes"
 import { opencodeClient } from "@/lib/opencode/client"
-import { GLOBAL_EVENT_DIRECTORY, hostTurnStart, routeWireEvent, syncEventSessionID, type SyncEvent } from "@/lib/opencode/events"
+import { GLOBAL_EVENT_DIRECTORY, hostTurnStart, routeWireEvent, type SyncEvent } from "@/lib/opencode/events"
 import { createTurnBoundaryOrder, wireEventSchema, type StaleWireEventCheck } from "@/lib/opencode/wire-admission"
 import type { Metadata } from "@/lib/opencode/model"
 import { getRuntimeUrlResolver } from "@/lib/runtime-url"
@@ -19,7 +19,7 @@ import { syncDebug } from "./debug"
 import { readUpstreamStream, type UpstreamStream } from "./upstream-stream"
 import { countSyncPerformance } from "./performance-diagnostics"
 import { createEventFlushClock } from "./event-flush-clock"
-import { coalesceKey, mergeCoalesced } from "./event-coalescing"
+import { clearSupersededEvents, coalesceKey, mergeCoalesced, type DirectoryQueue } from "./event-coalescing"
 import { globalEventWsQuery, messageStreamHeartbeatIntervalMs } from "./message-stream-heartbeat"
 import { acquireEventStreamWsAuthToken } from "./ws-auth-token"
 
@@ -267,14 +267,6 @@ function openGlobalEventSocket(lastEventId?: string): RelayTunnelWebSocket {
   return openRuntimeWebSocket(url)
 }
 
-type DirectoryQueue = {
-  queue: SyncEvent[]
-  buffer: SyncEvent[]
-  coalesced: Map<string, number>
-  deltaKeys: Map<string, Set<string>>
-  clock: ReturnType<typeof createEventFlushClock>
-}
-
 type AttemptAbortReason =
   | "pipeline_stopped"
   | `${"ws" | "sse"}_${string}`
@@ -459,35 +451,7 @@ export function createEventPipeline(input: EventPipelineInput): EventPipeline {
     const routedDirectory = routeDirectory?.(directory, event) || directory
     const d = getOrCreateDir(routedDirectory)
 
-    if (event.type === "message.part.updated") {
-      const deltaPrefix = `message.part.delta:${event.properties.part.messageID}:${event.properties.part.id}:`
-      const keys = d.deltaKeys.get(deltaPrefix)
-      if (keys) for (const key of keys) d.coalesced.delete(key)
-      d.deltaKeys.delete(deltaPrefix)
-    } else if (event.type === "message.parts.replaced" || event.type === "message.removed") {
-      const prefix = `message.part.delta:${event.properties.messageID}:`
-      for (const [part, keys] of d.deltaKeys) {
-        if (!part.startsWith(prefix)) continue
-        for (const key of keys) d.coalesced.delete(key)
-        d.deltaKeys.delete(part)
-      }
-      if (event.type === "message.removed") d.coalesced.delete(`message.patched:${event.properties.sessionID}:${event.properties.messageID}`)
-    } else if (event.type === "message.updated") {
-      d.coalesced.delete(`message.patched:${event.properties.info.sessionID}:${event.properties.info.id}`)
-    }
-
-    const archiveChanged = event.type === "session.patched" && event.properties.patch.time?.archived !== undefined
-    if (event.type === "session.created" || event.type === "session.deleted" || event.type === "session.revert.committed" || archiveChanged) {
-      // Session lifetime changes are barriers only for that session's work.
-      const sessionID = syncEventSessionID(event)
-      if (sessionID) {
-        for (const [key, index] of d.coalesced) {
-          if (syncEventSessionID(d.queue[index]) === sessionID) d.coalesced.delete(key)
-        }
-      }
-    } else if (event.type === "session.idle" || event.type === "session.error") {
-      d.coalesced.delete(`session.status:${event.properties.sessionID}`)
-    }
+    clearSupersededEvents(d, event)
 
     const key = coalesceKey(event)
     if (key) {
