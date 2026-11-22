@@ -124,28 +124,29 @@ export const OpenCodeCliSettings: React.FC = () => {
   }, [setShowOpenCodeUpdateNotifications]);
 
   const handleUseSharedServiceChange = React.useCallback(async (enabled: boolean) => {
-    const previous = useSharedService;
-    setUseSharedService(enabled);
     setIsSaving(true);
     try {
       const saved = await updateDesktopSettings({ useGlobalOpenCodeService: enabled });
       if (!saved.ok) {
         throw new Error(t('settings.openchamber.opencodeCli.restart.failed'));
       }
+      setUseSharedService(enabled);
       await reloadOpenCodeConfiguration({
         message: t('settings.openchamber.opencodeCli.actions.restartingOpenCode'),
         scopes: ['all'],
       });
     } catch (error) {
-      setUseSharedService(previous);
-      await updateDesktopSettings({ useGlobalOpenCodeService: previous }).catch(() => {});
+      if (error instanceof Error && 'requiresManualRestart' in error && error.requiresManualRestart === true) {
+        toast.warning(t('settings.openchamber.opencodeCli.restart.external'));
+        return;
+      }
       const reason = error instanceof Error && error.message ? error.message : t('settings.openchamber.opencodeCli.restart.failed');
       toast.error(t('settings.openchamber.opencodeCli.sharedServiceSwitchFailed', { reason }));
     } finally {
       setIsSaving(false);
       setConnectionRefreshKey((key) => key + 1);
     }
-  }, [t, useSharedService]);
+  }, [t]);
 
   return (
     <SettingsSection title={t('settings.openchamber.opencodeCli.title')}>

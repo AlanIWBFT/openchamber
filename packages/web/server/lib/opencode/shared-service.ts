@@ -25,8 +25,8 @@ export interface ServiceCliLaunch {
 }
 
 export interface ConnectSharedServiceOptions {
-  binary?: string | null | undefined;
-  env?: NodeJS.ProcessEnv;
+  resolveBinary?: SharedServiceConnectorDependencies['resolveBinary'];
+  buildEnv?: SharedServiceConnectorDependencies['buildEnv'];
   platform?: NodeJS.Platform;
   enterpriseMode?: boolean;
   discoverService?: typeof discover;
@@ -35,17 +35,21 @@ export interface ConnectSharedServiceOptions {
   resolveLaunch?: ((binary: string) => ServiceCliLaunch) | undefined;
   readCliVersion?: ((launch: ServiceCliLaunch, env: NodeJS.ProcessEnv) => Promise<string>) | undefined;
   allowStart?: boolean;
+  assertNotShuttingDown?: (() => void) | undefined;
 }
 
 export interface SharedOpenCodeServiceConnector {
   isEnabled: () => Promise<boolean>;
-  connect: (options?: { allowStart?: boolean }) => Promise<SharedOpenCodeServiceEndpoint>;
+  connect: (options?: Pick<ConnectSharedServiceOptions, 'allowStart' | 'assertNotShuttingDown'>) => Promise<SharedOpenCodeServiceEndpoint>;
   useCredentials: (endpoint: SharedOpenCodeServiceEndpoint) => void;
 }
+
+export type OpenCodeUpstreamChanged = (transition: 'restart' | 'shared-endpoint') => void;
 
 export interface SharedServiceConnectorDependencies {
   readSettings: () => SharedServiceSettings | null | Promise<SharedServiceSettings | null>;
   resolveBinary: () => string | null | undefined | Promise<string | null | undefined>;
+  applyBinarySettings: () => Promise<string | null>;
   buildEnv: () => NodeJS.ProcessEnv;
   setAuthPassword: (password: string, source: string) => string | null;
   discoverService?: typeof discover;
@@ -164,8 +168,8 @@ async function startSharedCli(spec: ReturnType<typeof buildServiceLaunchSpec>) {
 }
 
 export const connectSharedOpenCodeService = async ({
-  binary = null,
-  env = process.env,
+  resolveBinary,
+  buildEnv = () => process.env,
   platform = process.platform,
   enterpriseMode = isEnterpriseMode(),
   discoverService = discover,
@@ -174,6 +178,7 @@ export const connectSharedOpenCodeService = async ({
   resolveLaunch = (cliBinary) => ({ binary: cliBinary, args: [] }),
   readCliVersion = (launch, cliEnv) => readOpenCodeCliVersion(launch, { env: cliEnv }),
   allowStart = true,
+  assertNotShuttingDown,
 }: ConnectSharedServiceOptions = {}): Promise<SharedOpenCodeServiceEndpoint> => {
   const find = async () => {
     const endpoint = await discoverService({ file: registrationFile });
@@ -188,15 +193,21 @@ export const connectSharedOpenCodeService = async ({
   if (enterpriseMode) {
     throw new Error('No running shared OpenCode service was found. Enterprise mode does not start a user-configured OpenCode daemon.');
   }
-  const cliBinary = allowStart && resolveServiceCliBinary(binary, env, platform);
+  if (!allowStart) throw new Error('No running shared OpenCode service was found.');
+  assertNotShuttingDown?.();
+  const configured = await resolveBinary?.();
+  const env = buildEnv();
+  const cliBinary = resolveServiceCliBinary(configured, env, platform);
   if (!cliBinary) {
     throw new Error('No running shared OpenCode service was found, and no OpenCode CLI binary is configured to start one. Install the OpenCode CLI or set the OpenCode binary path.');
   }
   const launch = resolveLaunch(cliBinary);
   await readCliVersion(launch, env);
+  assertNotShuttingDown?.();
   await startService(buildServiceLaunchSpec(launch, env, platform));
   const deadline = Date.now() + 30_000;
   do {
+    assertNotShuttingDown?.();
     const started = await find();
     if (started) return started;
     await delay(150);
@@ -207,6 +218,7 @@ export const connectSharedOpenCodeService = async ({
 export const createSharedOpenCodeServiceConnector = ({
   readSettings,
   resolveBinary,
+  applyBinarySettings,
   buildEnv,
   setAuthPassword,
   discoverService = discover,
@@ -216,11 +228,11 @@ export const createSharedOpenCodeServiceConnector = ({
   readCliVersion,
 }: SharedServiceConnectorDependencies): SharedOpenCodeServiceConnector => ({
   isEnabled: async () => isSharedOpenCodeServiceEnabled(await Promise.resolve(readSettings()).catch(() => null)),
-  connect: async ({ allowStart = true } = {}) =>
+  connect: async (options = {}) =>
     connectSharedOpenCodeService({
-      allowStart,
-      binary: await Promise.resolve(resolveBinary()).catch(() => null),
-      env: buildEnv(),
+      ...options,
+      resolveBinary: async () => (await applyBinarySettings()) ?? resolveBinary(),
+      buildEnv,
       discoverService,
       registrationFile,
       startService,
@@ -243,11 +255,13 @@ export interface SharedServiceLifecycleTarget {
     expressApp: unknown;
   };
   setOpenCodePort: (port: number) => void;
+  lastVerifiedOrigin?: string | null;
+  rememberVerifiedOrigin?: (origin: string) => void;
   recordDiagnostic: (event: string) => void;
   syncToHmrState: () => void;
   setupProxy: () => void;
   ensureOpenCodeApiPrefix: () => void;
-  onOpenCodeRestarted?: (() => void) | null;
+  onUpstreamChanged?: OpenCodeUpstreamChanged | null;
 }
 
 export const selectExternalOpenCode = (
@@ -269,11 +283,12 @@ export const selectExternalOpenCode = (
 export const attachSharedService = async (
   connector: SharedOpenCodeServiceConnector,
   target: SharedServiceLifecycleTarget,
-  { stopManaged = false, whileStopped }: { stopManaged?: boolean; whileStopped?: () => Promise<void> } = {},
+  { stopManaged = false, allowStart = true, whileStopped }: { stopManaged?: boolean; allowStart?: boolean; whileStopped?: () => Promise<void> } = {},
 ) => {
-  const endpoint = await connector.connect();
+  const endpoint = await connector.connect({ allowStart, assertNotShuttingDown: target.assertNotShuttingDown });
   target.assertNotShuttingDown();
-  const changed = stopManaged || target.state.openCodeBaseUrl !== endpoint.origin;
+  const previous = target.state.openCodeBaseUrl ?? target.lastVerifiedOrigin;
+  const changed = stopManaged || (previous != null && previous !== endpoint.origin);
   if (stopManaged && target.state.openCodeProcess) {
     if (!await target.state.openCodeProcess.close()) throw new Error('The managed OpenCode process did not stop.');
     target.state.openCodeProcess = null;
@@ -285,25 +300,22 @@ export const attachSharedService = async (
   connector.useCredentials(endpoint);
   console.log(`Connected to shared OpenCode service at ${endpoint.origin}`);
   selectExternalOpenCode(target, endpoint.port, endpoint.origin, true);
+  target.rememberVerifiedOrigin?.(endpoint.origin);
   if (target.state.expressApp) {
     target.setupProxy();
     target.ensureOpenCodeApiPrefix();
   }
-  if (changed) target.onOpenCodeRestarted?.();
+  target.onUpstreamChanged?.(stopManaged ? 'restart' : 'shared-endpoint');
   return changed;
 };
 
-export const restoreSharedServiceState = async (
-  connector: SharedOpenCodeServiceConnector | null,
-  prev: { origin: string | null; port: number | null },
-  target: Pick<SharedServiceLifecycleTarget, 'state' | 'setOpenCodePort' | 'syncToHmrState'>,
-) => {
-  const endpoint = await connector?.connect({ allowStart: false }).catch(() => null);
-  if (connector && endpoint) connector.useCredentials(endpoint);
-  const port = endpoint?.port ?? prev.port;
+export const disconnectSharedService = (target: SharedServiceLifecycleTarget) => {
+  target.state.openCodePort = null;
+  target.state.openCodeBaseUrl = null;
   target.state.isExternalOpenCode = true;
-  target.state.openCodeBaseUrl = endpoint?.origin ?? prev.origin;
-  if (port) target.setOpenCodePort(port);
-  target.state.isOpenCodeReady = Boolean(endpoint);
+  target.state.isOpenCodeReady = false;
+  target.state.openCodeNotReadySince = Date.now();
+  target.recordDiagnostic('external unavailable');
   target.syncToHmrState();
+  target.onUpstreamChanged?.('shared-endpoint');
 };

@@ -6,6 +6,7 @@ import express from 'express';
 import path from 'path';
 
 import { createSseBoundaryTracker, registerOpenCodeProxy, writeSseChunkWithBackpressure } from './lib/opencode/proxy.js';
+import { disconnectSharedService, selectExternalOpenCode } from './lib/opencode/shared-service.js';
 
 const listen = (app, host = '127.0.0.1') => new Promise((resolve, reject) => {
   const server = app.listen(0, host, () => resolve(server));
@@ -75,6 +76,31 @@ describe('OpenCode proxy SSE forwarding', () => {
   let upstreamServer;
   let proxyServer;
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+
+  it('withholds new requests from a previously verified shared address until it is reconnected', async () => {
+    const upstream = express();
+    let hits = 0;
+    upstream.use((_req, res) => { hits++; res.send('served'); });
+    upstreamServer = await listen(upstream);
+    const port = upstreamServer.address().port, origin = `http://127.0.0.1:${port}`;
+    const state = { previouslyReady: true, isRestartingOpenCode: false };
+    const target = { state, setOpenCodePort: (p) => { state.openCodePort = p; }, recordDiagnostic: vi.fn(), syncToHmrState: vi.fn() };
+    selectExternalOpenCode(target, port, origin, true);
+    const app = express();
+    registerOpenCodeProxy(app, {
+      path, OPEN_CODE_READY_GRACE_MS: 0, getRuntime: () => state,
+      buildOpenCodeUrl: (pathname) => `${origin}${pathname}`, getOpenCodeAuthHeaders: () => ({}), ensureOpenCodeApiPrefix: () => {},
+    });
+    proxyServer = await listen(app);
+    const request = () => fetch(`http://127.0.0.1:${proxyServer.address().port}/api/probe`);
+    expect(await (await request()).text()).toBe('served');
+    disconnectSharedService(target);
+    expect((await request()).status).toBe(503);
+    expect(hits).toBe(1);
+    selectExternalOpenCode(target, port, origin, true);
+    expect(await (await request()).text()).toBe('served');
+    expect(hits).toBe(2);
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();

@@ -2,8 +2,6 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import express from 'express';
-import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { injectedEnvKeys } from '../injected-env.js';
@@ -28,7 +26,6 @@ vi.mock('../diagnostics/startup-performance.js', () => ({
 }));
 
 const { createOpenCodeLifecycleRuntime } = await import('./lifecycle.js');
-const { registerSettingsUtilityRoutes } = await import('../server-frame/core-routes.js');
 const { createServerDiagnosticJournal } = await import('../diagnostics/server-journal.js');
 
 const originalOpencodeBinary = process.env.OPENCODE_BINARY;
@@ -155,6 +152,45 @@ const createRuntime = (overrides = {}, stateOverrides = {}, envOverrides = {}) =
 };
 
 describe('OpenCode lifecycle', () => {
+  it('revokes an unverified shared address until a manual reconnect succeeds', async () => {
+    vi.useFakeTimers();
+    const endpoint = { origin: 'http://localhost:4312', port: 4312, password: 'pw' };
+    const connect = vi.fn().mockResolvedValueOnce(endpoint).mockRejectedValueOnce(new Error('incompatible fork')).mockResolvedValue(endpoint);
+    const onUpstreamChanged = vi.fn();
+    const runtime = createRuntime({ onUpstreamChanged, sharedService: { isEnabled: async () => true, connect, useCredentials: vi.fn() } }, {}, { ENV_EFFECTIVE_PORT: null });
+    await runtime.restartOpenCode();
+    await expect(runtime.restartOpenCode()).rejects.toThrow('incompatible fork');
+    expect(runtime.state).toMatchObject({ isExternalOpenCode: true, isOpenCodeReady: false, openCodePort: null, openCodeBaseUrl: null });
+    expect(onUpstreamChanged).toHaveBeenLastCalledWith('shared-endpoint');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(2);
+    globalThis.fetch = vi.fn(async () => Response.json(forkInfo));
+    await expect(runtime.refreshOpenCodeAfterConfigChange('manual reconnect')).resolves.toEqual({ reloaded: true, external: false });
+    expect(runtime.state).toMatchObject({ isOpenCodeReady: true, openCodePort: 4312 });
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('applies the last saved service mode when configuration reloads overlap', async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let enabled = true;
+    const sharedService = { isEnabled: async () => enabled, connect: () => { entered.resolve(); return release.promise; }, useCredentials: vi.fn() };
+    const runtime = createRuntime({ sharedService }, {}, { ENV_EFFECTIVE_PORT: null });
+    globalThis.fetch = vi.fn(async () => Response.json(forkInfo));
+    spawnMock.mockImplementation(() => {
+      const child = createMockChild();
+      queueMicrotask(() => child.stdout.emit('data', '{"url":"http://127.0.0.1:45678"}\n'));
+      return child;
+    });
+    const first = runtime.refreshOpenCodeAfterConfigChange('enable shared service');
+    await entered.promise;
+    enabled = false;
+    const second = runtime.refreshOpenCodeAfterConfigChange('disable shared service');
+    release.resolve({ origin: 'http://localhost:4312', port: 4312, password: 'pw' });
+    await Promise.all([first, second]);
+    expect(runtime.state).toMatchObject({ isExternalOpenCode: false, isOpenCodeReady: true, openCodePort: 45678 });
+    await runtime.stopManagedOpenCode();
+  });
+
   it('fences a pending V2 preflight before it can migrate or spawn', async () => {
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();
@@ -1182,7 +1218,7 @@ describe('OpenCode lifecycle', () => {
     expect(spawnMock).toHaveBeenCalledTimes(1);
   });
 
-  it('calls onOpenCodeRestarted after a successful managed restart', async () => {
+  it('rebinds the upstream after a successful managed restart', async () => {
     const close = vi.fn(async () => {});
     const replacement = createMockChild();
     const onOpenCodeRestarted = vi.fn();
@@ -1196,7 +1232,7 @@ describe('OpenCode lifecycle', () => {
       });
       return replacement;
     });
-    const runtime = createRuntime({ onOpenCodeRestarted }, {
+    const runtime = createRuntime({ onUpstreamChanged: onOpenCodeRestarted }, {
       openCodePort: 45678,
       openCodeProcess: {
         pid: null,
@@ -1615,7 +1651,7 @@ describe('OpenCode lifecycle', () => {
     const [, , options] = spawnMock.mock.calls[0];
 
     expect(options.env.DATABASE_URL).toBe('postgres://db');
-    expect(options.env.PATH).toBe('/opt/tools/bin:/home/user/.bun/bin:/usr/local/bin:/usr/bin');
+    expect(options.env.PATH).toBe(['/opt/tools/bin', '/home/user/.bun/bin:/usr/local/bin:/usr/bin'].join(path.delimiter));
     expect(options.env.OPENCODE_PASSWORD).toBe('password');
     expect(options.env.OPENCHAMBER_AGENT_TOOL_TOKEN).toBe('ephemeral');
     expect(runtime.getManagedOpenCodeProcessEnv().DATABASE_URL).toBe('postgres://db');
@@ -1924,9 +1960,10 @@ describe('OpenCode lifecycle shared-service restart outcome', () => {
   const createSharedService = (connect) => ({
     isEnabled: vi.fn(async () => true),
     connect: vi.fn(connect),
+    useCredentials: vi.fn(),
   });
 
-  const sharedEndpoint = (replaced) => ({ origin: 'http://127.0.0.1:49374', port: 49374, password: null, replaced });
+  const sharedEndpoint = (port = 49374) => ({ origin: 'http://127.0.0.1:' + port, port, password: null });
 
   const createRetryingRuntime = async (overrides = {}, envOverrides = {}) => {
     vi.useFakeTimers();
@@ -1948,7 +1985,7 @@ describe('OpenCode lifecycle shared-service restart outcome', () => {
 
   it('resolves a shared-service restart with the replacement that call performed', async () => {
     const runtime = createRuntime(
-      { sharedService: createSharedService(async () => sharedEndpoint(true)) },
+      { sharedService: createSharedService(async () => sharedEndpoint()) },
       {},
       sharedServiceEnv,
     );
@@ -1958,11 +1995,12 @@ describe('OpenCode lifecycle shared-service restart outcome', () => {
 
   it('resolves a shared-service restart that reused the running service with replaced false', async () => {
     const runtime = createRuntime(
-      { sharedService: createSharedService(async () => sharedEndpoint(false)) },
+      { sharedService: createSharedService(async () => sharedEndpoint()) },
       {},
       sharedServiceEnv,
     );
 
+    Object.assign(runtime.testState, { isExternalOpenCode: true, openCodeBaseUrl: sharedEndpoint().origin, openCodePort: sharedEndpoint().port });
     await expect(runtime.restartOpenCode('shared-attach')).resolves.toBe(false);
   });
 
@@ -1972,7 +2010,8 @@ describe('OpenCode lifecycle shared-service restart outcome', () => {
       {
         sharedService: {
           isEnabled: vi.fn(async () => sharedEnabled),
-          connect: vi.fn(async () => sharedEndpoint(true)),
+          connect: vi.fn(async () => sharedEndpoint()),
+          useCredentials: vi.fn(),
         },
       },
       {},
@@ -1980,7 +2019,7 @@ describe('OpenCode lifecycle shared-service restart outcome', () => {
     );
     globalThis.fetch = vi.fn(async () => ({
       ok: true,
-      json: async () => ({ version: '2.4.1', pid: 1, urls: [], paths: { tmp: '/tmp' } }),
+      json: async () => ({ distribution: 'openchamber', version: '2.4.1', pid: 1, urls: [], paths: { tmp: '/tmp' } }),
     }));
 
     await runtime.refreshOpenCodeAfterConfigChange('enable-shared');
@@ -1989,63 +2028,33 @@ describe('OpenCode lifecycle shared-service restart outcome', () => {
     sharedEnabled = false;
     spawnMock.mockImplementation(() => {
       const child = createMockChild();
-      queueMicrotask(() => child.stdout.emit('data', 'opencode server listening on http://127.0.0.1:45678\n'));
+      queueMicrotask(() => child.stdout.emit('data', '{"url":"http://127.0.0.1:45678"}\n'));
       return child;
     });
 
     await expect(runtime.restartOpenCode('disable-shared')).resolves.toBe(false);
   });
 
-  it.each([
-    ['replaced', true, { success: true, requiresReload: true }],
-    ['reused', false, { success: true, requiresReload: false, requiresManualRestart: true }],
-  ])('answers two reloads waiting on one bootstrap retry from the single restart that %s the service', async (_name, replaced, answer) => {
+  it('serializes reloads and reports each switch independently of the next reconnect', async () => {
     const gate = Promise.withResolvers();
-    const connect = vi.fn()
-      .mockImplementationOnce(async () => { await gate.promise; return sharedEndpoint(replaced); })
-      .mockImplementation(async () => { await gate.promise; return sharedEndpoint(!replaced); });
-    const applyOpencodeBinaryFromSettings = vi.fn(async () => null);
-    const { runtime, retryRun } = await createRetryingRuntime(
-      { sharedService: createSharedService(connect), applyOpencodeBinaryFromSettings },
-      sharedServiceEnv,
-    );
-    globalThis.fetch = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({ version: '2.4.1', pid: 1, urls: [], paths: { tmp: '/tmp' } }),
-    }));
-    // The retry attaches the shared service before it waits for readiness.
-    runtime.testState.isExternalOpenCode = true;
-    runtime.testState.openCodePort = 49374;
-
-    const app = express();
-    registerSettingsUtilityRoutes(app, {
-      refreshOpenCodeAfterConfigChange: runtime.refreshOpenCodeAfterConfigChange,
-      clientReloadDelayMs: 800,
-    });
-    const reloads = Promise.all([
-      request(app).post('/api/config/reload'),
-      request(app).post('/api/config/reload'),
-    ]);
-    await vi.waitFor(() => expect(applyOpencodeBinaryFromSettings).toHaveBeenCalledTimes(2));
-    expect(connect).not.toHaveBeenCalled();
-
-    retryRun.resolve();
-    await vi.waitFor(() => expect(connect).toHaveBeenCalled());
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(runtime.testState.currentRestartPromise).not.toBeNull();
+    const connect = vi.fn(async () => { await gate.promise; return sharedEndpoint(49375); });
+    const runtime = createRuntime({ sharedService: createSharedService(connect) }, {}, sharedServiceEnv);
+    Object.assign(runtime.testState, { isExternalOpenCode: true, openCodeBaseUrl: sharedEndpoint().origin, openCodePort: sharedEndpoint().port });
+    globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ distribution: 'openchamber', version: '2.4.2', pid: 1, urls: [], paths: { tmp: '/tmp' } }) }));
+    const first = runtime.refreshOpenCodeAfterConfigChange('switch');
+    const second = runtime.refreshOpenCodeAfterConfigChange('reconnect');
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
     gate.resolve();
-
-    const [first, second] = await reloads;
-    expect(first.body).toMatchObject(answer);
-    expect(second.body).toMatchObject(answer);
-    expect(connect).toHaveBeenCalledTimes(1);
-    expect(runtime.testState.currentRestartPromise).toBeNull();
+    expect(await first).toEqual({ reloaded: true, external: false });
+    expect(await second).toEqual({ reloaded: false, external: true });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(runtime.testState.openCodePort).toBe(49375);
   });
 
   it('runs a whileStopped task in its own restart after a reload claimed the slot first', async () => {
     spawnMock.mockImplementation(() => {
       const child = createMockChild();
-      queueMicrotask(() => child.stdout.emit('data', 'opencode server listening on http://127.0.0.1:45678\n'));
+      queueMicrotask(() => child.stdout.emit('data', '{"url":"http://127.0.0.1:45678"}\n'));
       return child;
     });
     globalThis.fetch = vi.fn(async () => ({ ok: false, json: async () => null }));
@@ -2065,9 +2074,9 @@ describe('OpenCode lifecycle shared-service restart outcome', () => {
   });
 
   it('runs an upgrade that waited while the shared service was turned on, once the managed server is stopped', async () => {
-    const connect = vi.fn(async () => sharedEndpoint(false));
+    const connect = vi.fn(async () => sharedEndpoint());
     const { runtime, retryRun } = await createRetryingRuntime({ sharedService: createSharedService(connect) }, sharedServiceEnv);
-    const close = vi.fn(async () => {});
+    const close = vi.fn(async () => true);
     runtime.testState.openCodeProcess = { close };
     runtime.testState.openCodePort = 45678;
     const whileStopped = vi.fn(async () => {
