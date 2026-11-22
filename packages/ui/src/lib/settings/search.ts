@@ -22,6 +22,7 @@ import { SKILLS_SEARCH_ITEMS } from './search-skills';
 import { DESKTOP_APP_SEARCH_ITEMS } from './search-desktop-app';
 import { NOTIFICATION_SEARCH_ITEMS } from './search-notifications';
 import { PANEL_SIDES_SEARCH_ITEMS } from './search-panel-sides';
+import { fontSearchItems } from './font-search-items';
 
 type SettingsSearchTitle =
   | { titleKey: I18nKey; titleParams?: I18nParams; literalTitle?: never }
@@ -166,41 +167,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     descriptionKey: 'settings.openchamber.visual.field.animatedActivityIndicatorsInfo',
     keywords: ['spinner', 'animation', 'session', 'activity', 'motion', 'running', 'indicator'],
   },
-  {
-    id: 'appearance.interface-font-size',
-    page: 'appearance',
-    titleKey: 'settings.openchamber.visual.field.interfaceFontSize',
-    keywords: ['font', 'text size', 'ui scale'],
-    isAvailable: (ctx) => !ctx.isMobile,
-  },
-  {
-    id: 'appearance.chat-font-size',
-    page: 'appearance',
-    titleKey: 'settings.openchamber.visual.field.chatFontSize',
-    keywords: ['chat', 'font', 'text size', 'messages'],
-    isAvailable: (ctx) => !ctx.isMobile,
-  },
-  {
-    id: 'appearance.interface-font-weight',
-    page: 'appearance',
-    titleKey: 'settings.openchamber.visual.field.interfaceFontWeight',
-    descriptionKey: 'settings.openchamber.visual.field.interfaceFontWeightInfo',
-    keywords: ['font', 'weight', 'bold', 'medium', 'thickness', 'text'],
-    isAvailable: (ctx) => !ctx.isMobile,
-  },
-  {
-    id: 'appearance.font-pixel-alignment',
-    page: 'appearance',
-    titleKey: 'settings.openchamber.visual.field.fontPixelAlignment',
-    descriptionKey: 'settings.openchamber.visual.field.fontPixelAlignmentHint',
-    keywords: ['font', 'pixel', 'dpi', 'fractional', 'scaling', 'rounding'],
-  },
-  {
-    id: 'appearance.terminal-font-size',
-    page: 'appearance',
-    titleKey: 'settings.openchamber.visual.field.terminalFontSize',
-    keywords: ['terminal', 'font', 'text size'],
-  },
+  ...fontSearchItems,
   {
     id: 'appearance.terminal-shell',
     page: 'general',

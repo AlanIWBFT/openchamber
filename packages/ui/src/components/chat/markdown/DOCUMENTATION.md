@@ -259,7 +259,7 @@ difference once to narrow characters and twice to wide runs. This preserves the
 two-to-one advance of double-width coding fonts without scaling glyph outlines.
 It does not turn proportional fallback glyphs into fixed-width glyphs.
 
-`useAppFontEffects` owns `--code-grid-pixel` and updates it on resolution changes.
+`useAppFontEffects` installs `useFontPixelRatio`, which updates `--code-grid-pixel` on resolution changes.
 The browser recalculates `ch` when fonts or interface scale change. Inline code
 and terminal rendering use their own typography. Code copy and selection continue
 to use the original text, with no inserted spacing characters.
