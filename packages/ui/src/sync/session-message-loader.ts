@@ -18,6 +18,7 @@ import {
   withoutUndeliveredOutsidePage,
   type OptimisticItem,
 } from "./optimistic"
+import { hasSessionMessageRequirement, type SessionMessageRequirement } from "./session-message-requirement"
 import { findMessageIndex, insertMessageInEventOrder } from "./message-ordering"
 import { getSessionMaterializationStatus, materializeFetchedSessionPage } from "./materialization"
 import {
@@ -49,12 +50,6 @@ export type SessionMessageTarget = {
   directory: string
   sessionID: string
 }
-
-export type SessionMessageRequirement =
-  | { kind: "message"; messageID: string }
-  | { kind: "message-context"; messageID: string }
-  | { kind: "latest-user" }
-  | { kind: "previous-user"; messageID: string }
 
 export type SessionMessageLoadKind = "initial" | "older" | "refresh" | "prefetch"
 export type SessionMessageLoadStatus = "idle" | "loading" | "ready" | "error"
@@ -136,18 +131,6 @@ export const getInitialPageSize = () => isConstrainedRuntime()
 const getInitialWindowMaxRecords = () => isConstrainedRuntime()
   ? CONSTRAINED_INITIAL_WINDOW_MAX_RECORDS
   : INITIAL_WINDOW_MAX_RECORDS
-
-export function hasSessionMessageRequirement(messages: readonly Message[], requirement: SessionMessageRequirement, complete = false): boolean {
-  if (requirement.kind === "message") return messages.some((message) => message.id === requirement.messageID)
-  if (requirement.kind === "latest-user") return messages.some(isUserMessage)
-  const boundary = messages.findIndex((message) => message.id === requirement.messageID)
-  if (boundary < 0) return false
-  if (requirement.kind === "previous-user") return messages.slice(0, boundary).some(isUserMessage)
-  for (let index = boundary - 1; index >= 0; index -= 1) {
-    if (messages[index].role !== "synthetic") return true
-  }
-  return complete
-}
 
 const findHistoryTrimIndex = (messages: Message[]): number => {
   const maxRecords = getInitialWindowMaxRecords()

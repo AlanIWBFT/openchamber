@@ -3688,7 +3688,7 @@ describe("forkAfterMessage", () => {
             expect(objectiveRequests).toEqual([])
             expect(source.getState().session).toEqual([sourceSession, inheritedFork])
           } else {
-            expect(metadataRequest?.body).toEqual({ forkCleanup: { workTitle: null }, patch: { openchamber: {
+            expect(metadataRequest?.body).toEqual({ patch: { openchamber: {
               kind: null, btwSessionID: null, reviewSessionID: null,
               goal: { status: "paused", statusReason: "paused in fork" },
             } } })

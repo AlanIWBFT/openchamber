@@ -88,11 +88,7 @@ function shouldPreserveExistingPart(previous: Part, next: Part): boolean {
 
   const previousEnd = getPartEndTime(previous)
   const nextEnd = getPartEndTime(next)
-  if (previousEnd !== undefined && nextEnd === undefined) {
-    return true
-  }
-
-  return false
+  return previousEnd !== undefined && nextEnd === undefined
 }
 
 function areSessionStatusesEqual(left: SessionStatus | undefined, right: SessionStatus): boolean {
