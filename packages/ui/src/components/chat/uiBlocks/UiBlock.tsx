@@ -41,7 +41,7 @@ import {
 import {
   answerFieldNotes,
   answerFieldValues,
-  describeUiBlockAnswer,
+  blockPageForm, describeUiBlockAnswer,
   pageAnswerNamesButton,
   describeUiBlockReplyAnswer,
   type UiBlockAnswer,
@@ -1205,8 +1205,8 @@ export function UiBlock({ source, complete, host = noHost, onNotDrawn, onDrawn, 
     const data = pageData(button, value);
     if (button !== undefined) setChosen(new Map([[value ?? '', button]]));
     const namesButton = button !== undefined && pageAnswerNamesButton(decisions.length, fields.length);
-    void deliver(from, () => submit({ summary: describeUiBlockAnswer(fields, data, t('chat.uiBlock.note.label'), namesButton), data }));
-  }, [decisions.length, deliver, disabled, fields, host, pageData, t]);
+    void deliver(from, () => submit({ summary: describeUiBlockAnswer(fields, data, t('chat.uiBlock.note.label'), namesButton, root ? () => blockPageForm(root) : undefined), data }));
+  }, [decisions.length, deliver, disabled, fields, host, pageData, root, t]);
   const extensionContext = React.useMemo(() => ({
     blocks: extensionBlocks,
     complete,
