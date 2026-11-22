@@ -314,7 +314,6 @@ export const readHostBlockingRequestsSnapshot = async (
   }
 };
 
-/** Publish an event-reconciled snapshot, clearing only its directory or explicit session scope. */
 export const applyGlobalBlockingRequestSnapshot = (
   rawDirectory: string,
   snapshot: { kind: 'permissions'; groups: Record<string, PermissionRequest[]> } | { kind: 'forms'; groups: Record<string, FormRequest[]> },

@@ -94,16 +94,6 @@ export function useResolvedSessionActivity(input: Omit<SessionActivityInput, 'fa
   ]);
 }
 
-/**
- * Determines if a session is actively working.
- * Uses live session_status whenever it is available. An unfinished assistant
- * message is only a bounded fallback while the initial live snapshot is unresolved.
- * Returns idle when a permission or a form that holds the turn is pending (the
- * permission / form indicator takes priority, and the send button must stay
- * available so the user can supersede the prompt with a new message). A form
- * whose tool call has ended holds nothing, so a running turn keeps Stop and
- * Queue (#5391).
- */
 export function useSessionActivity(sessionId: string | null | undefined, directory?: string): SessionActivityResult {
   const status = useSessionStatus(sessionId ?? '', directory);
   const statusSnapshotReady = useSessionStatusSnapshotReady(directory, sessionId ?? '');

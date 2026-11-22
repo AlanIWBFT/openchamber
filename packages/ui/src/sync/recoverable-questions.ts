@@ -105,7 +105,6 @@ function forgetReleasedForm(sessionID: string, formID: string): void {
 
 const QUESTION_DISMISSED_ERROR = "The user dismissed this question"
 
-/** Preserve the form's original question fields and submitted values, never parsed Markdown. */
 export function recoveredQuestionAnswerMetadata(question: RecoveredQuestion, answer: Record<string, FormValue>) {
   const link = questionToolLink(question.form)
   if (!link) throw new Error("Recovered question has no source tool")

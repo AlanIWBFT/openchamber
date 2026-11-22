@@ -42,7 +42,6 @@ export function getSyncChildStores(): ChildStoreManager {
   return _childStores
 }
 
-/** Global polling can run before SyncProvider has registered a directory owner. */
 export function getOptionalSyncChildStores(): ChildStoreManager | null {
   return _childStores
 }

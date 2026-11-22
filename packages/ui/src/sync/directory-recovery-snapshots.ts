@@ -77,8 +77,6 @@ export function readDirectoryStatusSnapshot(
       if (status) snapshot[id] = status
       else delete snapshot[id]
     }
-    // The store includes accepted events and subsequent optimistic mutations.
-    // No-op events protect unchanged entries, but cannot undo a newer turn.
     const current = source.getState().session_status
     for (const id of new Set([...Object.keys(before), ...Object.keys(current)])) {
       if (before[id] === current[id]) continue
@@ -86,7 +84,6 @@ export function readDirectoryStatusSnapshot(
       else delete snapshot[id]
     }
     const protectedSnapshot = withPromptsInFlight(snapshot, current)
-    // Reconcile and publish without yielding; keep observing until publication.
     return !commit || commit(protectedSnapshot) ? protectedSnapshot : null
   })
 }

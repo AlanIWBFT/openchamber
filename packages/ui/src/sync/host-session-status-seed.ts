@@ -65,7 +65,6 @@ let scope: {
   inFlight: Promise<void> | null;
 } | null = null;
 
-/** Unopened directories use host hints; only existing child stores receive authoritative recovery. */
 export const seedGlobalSessionStatusFromHost = (force = false): Promise<void> => {
   const runtime = getRuntimeKey();
   const sdk = opencodeClient.getSdkClient();

@@ -17,7 +17,6 @@ import { setSyncRefs } from "./sync-refs"
 import { useSessionUIStore } from "./session-ui-store"
 import { useUIStore } from "@/stores/useUIStore"
 import { selectNewChildSessions } from "./child-session-discovery"
-import { normalizePath } from "@/lib/pathNormalization"
 import { mergeBootstrapSessions } from "./reconnect-recovery"
 import { opencodeClient } from "@/lib/opencode/client"
 import { usePermissionStore } from "@/stores/permissionStore"
@@ -75,6 +74,7 @@ import { handleEvent } from "./sync-event-dispatch"
 import { applyControlStreamOnlyEvent } from "./sync-control-events"
 import { createDirectoryEventBatch, publishDirectoryEventBatch } from "./directory-event-batch"
 import { dropCachedSessionMessageRecordsSnapshots } from "./session-message-records"
+import { followCurrentChatToArchive } from './archive-navigation'
 
 useWorkflowRunsStore.subscribe((state) => {
   setWorkflowRunningSessions(Object.entries(state.bySession).flatMap(([sessionId, entry]) => (
@@ -117,17 +117,6 @@ const dispatchVSCodeRuntimeNotificationEvent = (directory: string, payload: Sync
 const dispatchOpenCodeUpdateAvailable = (payload: { version: string }) => {
   if (typeof window === "undefined") return
   window.dispatchEvent(new CustomEvent("openchamber:opencode-update-available", { detail: payload }))
-}
-
-const followCurrentChatToArchive = (goneIds: ReadonlySet<string>): boolean => {
-  const ui = useSessionUIStore.getState()
-  const current = normalizePath(ui.currentSessionDirectory)
-  const spaceId = spaceIdOfDirectory(current)
-  if (!ui.currentSessionId || spaceId === null || !goneIds.has(spaceId)) return true
-  const archived = normalizePath(useGlobalSessionsStore.getState().entityById.get(ui.currentSessionId)?.directory)
-  if (!archived || archived === current) return false
-  ui.setSessionDirectory(ui.currentSessionId, archived)
-  return true
 }
 
 type SyncStores = { childStores: ChildStoreManager; messageLoader: SessionMessageLoader }
