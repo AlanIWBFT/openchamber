@@ -5,7 +5,7 @@ import { ROOTS_ONLY_CAPABILITY, ROOTS_ONLY_HEADER, ServerCapabilities } from "./
 import { readFolderAgents } from "./folder-agents"
 import { requireModelCatalogLocations, waitForLocationPlugins } from "./location-plugins"
 import { isLocationNotFoundError } from "./location-errors"
-import { ClientError, OpenCode, type OpenCodeClient } from "@opencode/client"
+import { OpenCode, type OpenCodeClient } from "@opencode/client";
 import type {
   FileDiffInfo,
   SessionDiffInput,
@@ -18,7 +18,7 @@ import type {
 import { z } from "zod"
 import type { FilesAPI } from "../api/types"
 import { getDesktopHomeDirectory } from "../desktop"
-import { isAmbiguousTransportFailure, isDefiniteTransportFailure, markAmbiguousTransportFailure, markDefiniteTransportFailure, markUndeliveredTransportFailure } from "@/lib/relay/transport-error"
+import { isDefiniteTransportFailure } from "@/lib/relay/transport-error";
 import { FilesystemError, parseFilesystemErrorReason } from "@/lib/api/files-errors"
 import type { ContextPartMetadata } from "@/lib/messages/contextParts"
 import { getRuntimeUrlResolver } from "@/lib/runtime-url"
@@ -33,7 +33,7 @@ import { getRegisteredRuntimeAPIs } from "@/contexts/runtimeAPIRegistry"
 import { markStartupTrace } from "@/lib/startupTrace"
 import { assertProviderCircuitClosed, recordProviderError, recordProviderSuccess } from "./provider-tracker"
 import { captureSendRuntime, inSessionSendOrder, resendWhileUndelivered, stopPendingResends } from "./prompt-resend"
-import { runtimeRoutingFailureOf, validateRuntimeResponse } from "./runtime-routing"
+import { validateRuntimeResponse } from "./runtime-routing"
 import { normalizePath } from "@/lib/pathNormalization"
 import { PART_SHELLS_HEADER, PART_SHELLS_VERSION } from "./toolContentShells"
 import { isAutoModel } from "@/lib/routing/autoModel"
@@ -80,6 +80,8 @@ import {
   readProviderPolicyConfig,
   type IntegrationPolicy,
 } from "./projection"
+import { OpencodeApiError, normalizeOpencodeError } from './runtime-http-errors';
+export { OpencodeApiError, normalizeOpencodeError } from './runtime-http-errors';
 
 export type { OpenCodeClient }
 
@@ -89,96 +91,9 @@ const OPENCODE_HEALTH_TIMEOUT_MS = 4_000
 const DEFAULT_SESSION_PAGE_LIMIT = 100
 const SHELL_OUTPUT_TAIL_BYTES = 64 * 1024
 const OPENS_LOCATION = /\/api\/(?:agent|provider|config)$/
-
-
-// external: https://github.com/anomalyco/opencode/tree/v2.3.0/packages/client The generated client throws declared tagged error bodies without their HTTP status.
-const STATUS_BY_TAG = new Map<string, number>([
-  ["InvalidRequestError", 400],
-  ["InvalidCursorError", 400],
-  ["FormInvalidAnswerError", 400],
-  ["UnauthorizedError", 401],
-  ["ForbiddenError", 403],
-  ["SessionNotFoundError", 404],
-  ["MessageNotFoundError", 404],
-  ["PermissionNotFoundError", 404],
-  ["FormNotFoundError", 404],
-  ["AgentNotFoundError", 404],
-  ["CommandNotFoundError", 404],
-  ["SkillNotFoundError", 404],
-  ["ProviderNotFoundError", 404],
-  ["McpServerNotFoundError", 404],
-  ["ProjectNotFoundError", 404],
-  ["FileNotFoundError", 404],
-  ["PtyNotFoundError", 404],
-  ["ShellNotFoundError", 404],
-  ["ConflictError", 409],
-  ["SessionBusyError", 409],
-  ["FormAlreadySettledError", 409],
-  ["ServiceUnavailableError", 503],
-  ["UnknownError", 500],
-])
-
 export type OpencodeHealthProbe = "healthy" | "unhealthy" | "unreachable"
 
-export class OpencodeApiError extends Error {
-  readonly operation: string
-  readonly status: number | undefined
-  readonly tag: string | undefined
-  readonly detail: string
-  readonly ref: string | undefined
-
-  constructor(operation: string, message: string, options: { status?: number; tag?: string; ref?: string; cause?: unknown }) {
-    super(`${operation} failed${options.status ? ` (${options.status})` : ""}: ${message}`, { cause: options.cause })
-    this.name = "OpencodeApiError"
-    this.operation = operation
-    this.status = options.status
-    this.tag = options.tag
-    this.detail = message
-    this.ref = options.ref
-  }
-}
-
 export { AgentUnavailableError }
-
-const taggedErrorSchema = z.object({ _tag: z.string(), message: z.string().optional(), ref: z.string().optional() })
-
-export function normalizeOpencodeError(operation: string, error: unknown): OpencodeApiError {
-  if (error instanceof OpencodeApiError) return error
-  const routingError = runtimeRoutingFailureOf(error)
-  if (routingError) {
-    const wrapped = new OpencodeApiError(operation, routingError.message, { status: routingError.status, cause: error })
-    return routingError.undelivered ? markUndeliveredTransportFailure(wrapped) : markDefiniteTransportFailure(wrapped)
-  }
-  if (error instanceof ClientError) {
-    if (error.reason === "UnexpectedStatus") {
-      const status = (error.cause as { status?: unknown } | undefined)?.status
-      return new OpencodeApiError(operation, `unexpected status`, {
-        status: typeof status === "number" ? status : undefined,
-        cause: error,
-      })
-    }
-    const wrapped = new OpencodeApiError(operation, error.reason === "Transport" ? "transport failure" : error.reason, {
-      cause: error.cause ?? error,
-    })
-    if (error.reason === "Transport") markAmbiguousTransportFailure(wrapped)
-    return wrapped
-  }
-  const tagged = taggedErrorSchema.safeParse(error)
-  if (tagged.success) {
-    return new OpencodeApiError(operation, tagged.data.message ?? tagged.data._tag, {
-      status: STATUS_BY_TAG.get(tagged.data._tag),
-      tag: tagged.data._tag,
-      ref: tagged.data.ref,
-      cause: error,
-    })
-  }
-  if (error instanceof Error) {
-    const wrapped = new OpencodeApiError(operation, error.message, { cause: error })
-    if (isAmbiguousTransportFailure(error)) markAmbiguousTransportFailure(wrapped)
-    return wrapped
-  }
-  return new OpencodeApiError(operation, String(error), { cause: error })
-}
 
 export type SkillMentions = {
   names: readonly string[]
@@ -1238,8 +1153,6 @@ class OpencodeService {
   }): Promise<string> {
     const { assertCanSend, isCurrent } = captureSendRuntime(params.runtimeKey)
 
-    // Context is owned by the prompt; OpenCode assigns its visible message IDs
-    // at delivery, after any staged revert has committed.
     const context = (params.context ?? [])
       .filter((item) => item.text.trim())
       .map((item) => ({ text: item.text, description: item.description, metadata: item.metadata ? toJsonRecord(item.metadata) : undefined }))

@@ -2,62 +2,28 @@
 import type { OpenchamberNotification } from "@/lib/notifications/notificationShapes"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { WorkflowRun } from "@/lib/workflows/model"
+import { toolTransition, type ToolTransition } from "./tool-event"
+export type { ToolTransition } from "./tool-event"
 import {
   compact,
   partIds,
-  type FilePart,
   type FormRequest,
-  type JsonValue,
   type Message,
-  type Metadata,
-  type ModelRef,
   type Part,
   type PermissionRequest,
-  type PermissionRuleset,
   type Session,
   type SessionStatus,
   type SessionOutcome,
   type StructuredError,
   type TokenUsageInfo,
-} from "./model"
-import { projectInboxMessage, sessionParentID, structuredErrorText, toolAttachments, toolOutputText } from "./projection"
+} from "./model";
 import { runningShellFromWire, type RunningShell, type ShellEnd } from "./background-shell"
 import { imageJobUpdate, type ImageJobUpdate } from "./background-image"
+import { projectInboxMessage, sessionParentID, structuredErrorText, toolAttachments, toolOutputText } from "./projection"
+import type { SessionPatch, MessagePatch, SessionTurnStart } from './event-patches';
+export { hostTurnStart } from './event-patches';
+export type { SessionPatch, MessagePatch, SessionTurnStart } from './event-patches';
 
-
-export type SessionPatch = {
-  title?: string
-  directory?: string
-  projectID?: string
-  subpath?: string | null
-  agent?: string
-  model?: ModelRef
-  cost?: number
-  tokens?: TokenUsageInfo
-  permissions?: PermissionRuleset
-  revert?: Session["revert"] | null
-  outcome?: Session["outcome"]
-  metadata?: Metadata
-  time?: Partial<Omit<Session["time"], "archived">> & { archived?: number | null }
-}
-
-export type MessagePatch = {
-  time?: { created?: number; firstToken?: number; streamed?: number; completed?: number }
-  finish?: Extract<Message, { role: "assistant" }>["finish"]
-  error?: StructuredError
-  cost?: number
-  tokens?: TokenUsageInfo
-  snapshot?: { start?: string; end?: string; files?: string[] }
-  retry?: Extract<Message, { role: "assistant" }>["retry"] | null
-  shell?: { status: "running" | "exited" | "timeout" | "killed"; exit?: number; signal?: string; output?: Extract<Message, { role: "shell" }>["output"] }
-}
-
-export type ToolTransition =
-  | { kind: "input"; raw: string }
-  | { kind: "called"; input: Record<string, JsonValue>; executed: boolean; start: number }
-  | { kind: "progress"; metadata: Metadata }
-  | { kind: "success"; output: string; attachments?: FilePart[]; metadata?: Metadata; executed: boolean; end: number }
-  | { kind: "failed"; error: string; errorType?: string; output?: string; metadata?: Metadata; executed: boolean; end: number }
 
 export type CatalogKind =
   | "config"
@@ -70,13 +36,6 @@ export type CatalogKind =
   | "credential"
   | "project"
   | "websearch"
-
-export type SessionTurnStart = { at: number; source: "host" | "live" }
-
-export const hostTurnStart = (startedAt: number, hostNow: number): SessionTurnStart => ({
-  at: Date.now() - Math.max(0, hostNow - startedAt),
-  source: "host",
-})
 
 export type SyncEvent =
   | { type: "server.connected"; properties: Record<never, never> }
@@ -154,11 +113,6 @@ const messagePatch = (sessionID: string, messageID: string, patch: MessagePatch)
 const partUpdated = (sessionID: string, part: Part): SyncEvent => ({
   type: "message.part.updated",
   properties: { sessionID, part },
-})
-
-const toolTransition = (sessionID: string, messageID: string, callID: string, transition: ToolTransition): SyncEvent => ({
-  type: "message.tool.transition",
-  properties: { sessionID, messageID, partID: partIds.tool(callID), transition },
 })
 
 const finiteExit = (exit: number | "Infinity" | "-Infinity" | "NaN" | undefined): number | undefined =>
