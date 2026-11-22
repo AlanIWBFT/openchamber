@@ -664,8 +664,8 @@ again.
 ### Why pin ownership filtering applies only to child sessions
 
 Child and subagent sessions must not display parent pins. User forks retain
-their existing pin inheritance and compaction cursor. Copied messages receive
-new ids, so mapping inherited pins to forked messages needs a separate change.
+their pin inheritance and compaction cursor. Fork creation maps inherited pins
+to the copied message IDs when role and creation time identify a unique counterpart.
 
 ### PR status is deliberately read-only
 

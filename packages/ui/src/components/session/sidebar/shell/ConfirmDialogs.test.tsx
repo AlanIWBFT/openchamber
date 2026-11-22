@@ -89,7 +89,7 @@ for (const kind of ['single', 'bulk'] as const) {
       const onConfirm = () => { confirmed += 1; };
       await act(async () => root.render(<I18nProvider>
         {kind === 'single'
-          ? <SessionDeleteConfirmDialog value={{ session, descendantCount: 0, descendantIds: [], archivedBucket }} setValue={() => undefined} onConfirm={onConfirm} />
+          ? <SessionDeleteConfirmDialog value={{ session, descendantIds: [], archivedBucket }} setValue={() => undefined} onConfirm={onConfirm} />
           : <BulkSessionDeleteConfirmDialog value={{ sessionIds: ['a', 'b'], sessionCount: 2, archivedBucket }} setValue={() => undefined} onConfirm={onConfirm} />}
       </I18nProvider>));
       expect(confirmationCheckbox().getAttribute('aria-checked')).toBe('false');
