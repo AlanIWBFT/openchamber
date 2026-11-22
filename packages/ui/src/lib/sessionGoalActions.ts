@@ -191,8 +191,11 @@ export async function clearSessionGoal(sessionId: string, directory: string | un
   const isCurrentRuntime = captureRuntimeInstance();
   await writeGoal(sessionId, directory, (currentGoal) => currentGoal
     ? { ...currentGoal, status: 'paused', statusReason: '', updatedAt: Date.now() }
-    : null);
+    : null, isCurrentRuntime);
+  assertRuntime(isCurrentRuntime);
   await stopSessionExecution(sessionId, directory);
-  await writeGoal(sessionId, directory, () => null);
+  assertRuntime(isCurrentRuntime);
+  await writeGoal(sessionId, directory, () => null, isCurrentRuntime);
+  assertRuntime(isCurrentRuntime);
   deleteGoalObjectiveFile(sessionId);
 }

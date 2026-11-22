@@ -24,7 +24,6 @@ import { useOpenProjectLabel } from '@/components/session/useOpenProjectLabel';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useGitBranchLabel } from '@/stores/useGitStore';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
-import { archiveUndoToastOptions, collectSessionSubtreeIds, deleteSessionsAfterUndo } from '@/components/session/sidebar/sessions/sessionSubtreeActions';
 import { SessionConfirmationPreference } from '@/components/session/sidebar/shell/ConfirmDialogs';
 import { streamPerfCount } from '@/stores/utils/streamDebug';
 
@@ -53,7 +52,6 @@ import { canUseElectronDesktopIPC, getMiniChatRuntimeArgs, invokeDesktop, isDesk
 import { Icon } from "@/components/icon/Icon";
 import { getInlineStartSide, useI18n } from '@/lib/i18n';
 import { useShallow } from 'zustand/react/shallow';
-import { toast } from '@/components/ui';
 import { handleSessionRenameKeyDown } from '@/components/session/sessionRenameKeyboard';
 import { useIsSessionAiRenamePending } from '@/sync/use-session-ai-rename';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -63,6 +61,7 @@ import { titlebarControlsWidthReaderRef } from './titlebarControlsWidth';
 import { useLayoutAnimationMs } from '@/hooks/useLayoutAnimationMs';
 import { SIDEBAR_SPACER_SPRING } from '@/lib/motion/panelSpring';
 import { findWorktreeHoldingDirectory } from '@/lib/worktrees/worktreePaths';
+import { useHeaderSessionRetention } from './useHeaderSessionRetention';
 
 const normalize = (value: string): string => {
   if (!value) return '';
@@ -332,18 +331,13 @@ export const Header: React.FC = () => {
     return trimmedTitle && trimmedTitle.length > 0 ? trimmedTitle : 'Untitled Session';
   }, [activeProjectLabel, currentSession?.title, currentSessionId]);
   const updateSessionTitle = useSessionUIStore((state) => state.updateSessionTitle);
-  const archiveSessions = useSessionUIStore((state) => state.archiveSessions);
-  const deleteSessions = useSessionUIStore((state) => state.deleteSessions);
   const [isRenamingHeaderSession, setIsRenamingHeaderSession] = React.useState(false);
   const [isHeaderSessionMenuOpen, setIsHeaderSessionMenuOpen] = React.useState(false);
   const pendingHeaderRenameRef = React.useRef<string | null>(null);
   const [headerSessionTitleDraft, setHeaderSessionTitleDraft] = React.useState('');
   const [moveSessionTarget, setMoveSessionTarget] = React.useState<{ sessionId: string; directory: string } | null>(null);
   const sessionExport = useSessionMarkdownExport();
-  const [pendingHeaderRetentionAction, setPendingHeaderRetentionAction] = React.useState<{ action: 'archive' | 'delete'; sessionId: string } | null>(null);
-  const pendingRetentionSessionTitle = useGlobalSessionsStore((state) => (pendingHeaderRetentionAction
-    ? state.entityById.get(pendingHeaderRetentionAction.sessionId)?.title?.trim() || null
-    : null)) ?? t('sessions.sidebar.session.untitled');
+  const { pendingHeaderRetentionAction, setPendingHeaderRetentionAction, pendingRetentionSessionTitle, requestHeaderRetentionAction, confirmHeaderRetentionAction } = useHeaderSessionRetention();
   const headerRenameFormRef = React.useRef<HTMLFormElement | null>(null);
   const headerRenameOpenRef = React.useRef(false);
   headerRenameOpenRef.current = isRenamingHeaderSession;
@@ -375,7 +369,7 @@ export const Header: React.FC = () => {
     }
     setIsRenamingHeaderSession(false);
     setHeaderSessionTitleDraft('');
-  }, [currentSessionId]);
+  }, [currentSessionId, setPendingHeaderRetentionAction]);
 
   const saveHeaderSessionRename = React.useCallback(async () => {
     if (!currentSessionId) return;
@@ -398,38 +392,6 @@ export const Header: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleDocumentMouseDown);
   }, [isRenamingHeaderSession, saveHeaderSessionRename]);
 
-  const runHeaderRetentionAction = React.useCallback(async (action: 'archive' | 'delete', sessionId: string) => {
-    const ids = [sessionId, ...collectSessionSubtreeIds(sessionId, [], action === 'delete')];
-    const reopenId = useSessionUIStore.getState().currentSessionId === sessionId ? sessionId : null;
-    if (action === 'delete') {
-      const result = await deleteSessionsAfterUndo({ ids, message: t('sessions.sidebar.session.delete.success'), remove: deleteSessions }, t);
-      if (result && result.failedIds.length > 0) toast.error(t('sessions.sidebar.session.delete.error'));
-      return;
-    }
-    const { archivedIds, failedIds } = await archiveSessions(ids);
-    if (failedIds.length > 0) {
-      toast.error(t('sessions.sidebar.session.archive.error'));
-      return;
-    }
-    toast.success(t('sessions.sidebar.session.archive.success'), archiveUndoToastOptions(archivedIds, reopenId, t));
-  }, [archiveSessions, deleteSessions, t]);
-
-  const requestHeaderRetentionAction = React.useCallback((action: 'archive' | 'delete', sessionId: string) => {
-    const settings = useUIStore.getState();
-    const showConfirmation = action === 'delete' ? settings.showDeletionDialog : settings.showArchiveDialog;
-    if (!showConfirmation) {
-      void runHeaderRetentionAction(action, sessionId);
-      return;
-    }
-    setPendingHeaderRetentionAction({ action, sessionId });
-  }, [runHeaderRetentionAction]);
-
-  const confirmHeaderRetentionAction = React.useCallback(async () => {
-    if (!pendingHeaderRetentionAction) return;
-    const { action, sessionId } = pendingHeaderRetentionAction;
-    setPendingHeaderRetentionAction(null);
-    await runHeaderRetentionAction(action, sessionId);
-  }, [pendingHeaderRetentionAction, runHeaderRetentionAction]);
 
   const openGuestPageId = useUIStore((state) => state.openGuestPageId);
   const guestPage = useGuestsStore((state) => state.guests.find((guest) => guest.id === openGuestPageId));
