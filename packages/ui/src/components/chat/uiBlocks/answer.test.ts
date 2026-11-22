@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { describeUiBlockAnswer, describeUiBlockReplyAnswer, pageAnswerNamesButton, pageAnswerSummary, stableReplyInputId, uiBlockKey } from './answer';
+import { blockPageForm, parseUiBlock } from './catalog';
 
 describe('describeUiBlockAnswer', () => {
   const fields = [
@@ -7,6 +8,7 @@ describe('describeUiBlockAnswer', () => {
     { name: 'tags', label: 'Tags' },
     { name: 'notes', label: 'Notes' },
   ];
+  const form = () => ({ questions: fields.map((field) => field.label), buttonCount: 0 });
 
   test('reads as what the user said: the button, then each filled field', () => {
     expect(describeUiBlockAnswer(fields, { button: 'Send', values: { database: 'PostgreSQL', tags: ['a', 'b'], notes: '  ' } }, 'Note'))
@@ -14,8 +16,21 @@ describe('describeUiBlockAnswer', () => {
   });
 
   test('the Send button the form adds itself stays out of the summary', () => {
-    expect(describeUiBlockAnswer(fields, { button: 'Send', values: { database: 'PostgreSQL' }, note: 'soon' }, 'Note', false))
+    expect(describeUiBlockAnswer(fields, { button: 'Send', values: { database: 'PostgreSQL' }, note: 'soon' }, 'Note', false, form))
       .toBe('Which database do you use? PostgreSQL\nNote: soon');
+  });
+
+  test('a note sent on its own keeps the questions it answers', () => {
+    expect(describeUiBlockAnswer(fields, { button: 'Send', values: { tags: [], notes: '  ' }, note: 'Ask again after migration' }, 'Note', false, form))
+      .toBe('Which database do you use?\nTags\nNotes\nNote: Ask again after migration');
+  });
+
+  test('long questions leave room for the only answer in the saved summary', () => {
+    const question = 'Which database? '.padEnd(489, '.') + '📚 More context?';
+    const parsed = parseUiBlock(`root = Stack([Card("${question}", [Choice("database", ["A", "B"])])])`, true);
+    if (parsed.kind !== 'ready') throw new Error('Expected a question card');
+    const summary = describeUiBlockAnswer([{ name: 'database', label: 'database' }], { button: 'Send', values: {}, note: 'OK' }, 'Note', false, () => blockPageForm(parsed.root));
+    expect(pageAnswerSummary(summary)).toBe(`${question.slice(0, 489)}…\nNote: OK`);
   });
 
   test('a button value names what the pressed button is about', () => {
@@ -23,8 +38,13 @@ describe('describeUiBlockAnswer', () => {
   });
 
   test('the user\'s note comes last under its label', () => {
-    expect(describeUiBlockAnswer(fields, { button: 'Minimal fix', values: {}, note: 'add a regression test' }, 'Note'))
+    const parsed = parseUiBlock('root = Stack([Input("why", "Why?"), Button("Minimal fix"), Button("Rewrite")])', true);
+    if (parsed.kind !== 'ready') throw new Error('Expected a form with two actions');
+    const fields = [{ name: 'why', label: 'Why?' }];
+    const form = () => blockPageForm(parsed.root);
+    expect(describeUiBlockAnswer(fields, { button: 'Minimal fix', values: {}, note: 'add a regression test' }, 'Note', false, form))
       .toBe('Minimal fix\nNote: add a regression test');
+    expect(describeUiBlockAnswer(fields, { button: 'Minimal fix', values: { why: 'Less risk' } }, 'Note', false, form)).toBe('Why? Less risk');
   });
 
   test('a page summary fits the server limit', () => {

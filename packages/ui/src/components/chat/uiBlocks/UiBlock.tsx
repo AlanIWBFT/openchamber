@@ -25,7 +25,8 @@ import { useExtensionBlocks } from './useExtensionBlocks';
 import { localizedProblem } from './strayQuote';
 import { dispatchTabStep } from '../lib/scroll/timelineScrollIntent';
 import {
-  answeringFrame, NO_EXTENSION_BLOCKS, type ExtensionBlocks, blockDecisions, blockFields, cardDecision, choiceOption, DEFAULT_TIME, decisionOf, decisionTitles, blockName, blockNode, blockPath, blockProps, noteSlot, parseUiBlock, sliderStart, type BlockName, type BlockPath, type BlockValue, tones,
+  answeringFrame, blockPageForm,
+  NO_EXTENSION_BLOCKS, type ExtensionBlocks, blockDecisions, blockFields, cardDecision, choiceOption, DEFAULT_TIME, decisionOf, decisionTitles, blockName, blockNode, blockPath, blockProps, noteSlot, parseUiBlock, sliderStart, type BlockName, type BlockPath, type BlockValue, tones,
 } from './catalog';
 import {
   describeUiBlockAnswer,
@@ -1469,14 +1470,14 @@ export function UiBlock({ source, complete, host = noHost, onNotDrawn, actions, 
       if (disabled) return;
       const decision = value ?? '';
       if (host.kind === 'page') {
-        if (!host.submit) return;
+        if (!host.submit || !root) return;
         const { submit } = host;
-        const trimmedNote = note.trim();
         const data: UiBlockAnswerData = { button, values: answerValues };
         if (value) data.value = value;
         if (trimmedNote) data.note = trimmedNote;
         setChosen(new Map([[decision, button]]));
-        void deliver(() => submit({ summary: describeUiBlockAnswer(fields, data, t('chat.uiBlock.note.label'), pageAnswerNamesButton(decisions.length, fields.length)), data }));
+        const withButton = pageAnswerNamesButton(decisions.length, fields.length);
+        void deliver(() => submit({ summary: describeUiBlockAnswer(fields, data, t('chat.uiBlock.note.label'), withButton, () => blockPageForm(root)), data }));
         return;
       }
       const next = new Map(chosen);
@@ -1485,7 +1486,7 @@ export function UiBlock({ source, complete, host = noHost, onNotDrawn, actions, 
       setChosen(next);
       if (decisions.every((item) => next.has(item))) sendReply(next);
     },
-  }), [answerValues, disabled, chosen, titles, notes, host, fields, decisions, deliver, sendReply, note, t]);
+  }), [answerValues, disabled, chosen, titles, notes, host, fields, decisions, root, deliver, sendReply, trimmedNote, t]);
   const savedFrameNote = frameName ? notes.get(frameName) ?? '' : '';
   const shownNote = note || savedFrameNote;
   const showNote = (host.kind === 'page' || frameName !== null) && Boolean(host.submit || shownNote);

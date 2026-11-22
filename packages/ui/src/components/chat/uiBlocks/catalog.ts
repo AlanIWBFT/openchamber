@@ -457,16 +457,18 @@ export function blockFields(root: BlockValue): BlockField[] {
   return fields;
 }
 
-export function blockQuestions(root: BlockValue): string[] {
+export function blockPageForm(root: BlockValue) {
   const questions: string[] = [];
   const seen = new Set<string>();
+  let buttonCount = 0;
   eachNode(root, (node, cardTitle) => {
+    if (node.typeName === 'Button') buttonCount++;
     const field = fieldOf(node);
     if (!field || seen.has(field.name)) return;
     seen.add(field.name);
     questions.push(field.label !== field.name ? field.label : cardTitle.trim() || field.name);
   });
-  return questions;
+  return { questions, buttonCount };
 }
 
 export function answeringFrame(root: BlockValue, extensions: ExtensionBlocks): string | null {
