@@ -50,7 +50,6 @@ const openCodeClientFor = (manager: OpenCodeManager | undefined, directory?: str
   return OpenCode.make({ baseUrl: apiUrl.replace(/\/+$/, ''), headers });
 };
 
-/** ID-scoped archive writes use the backend's confirmed timestamp. */
 const sessionArchiveOnOpenCode = (manager: OpenCodeManager | undefined): SessionArchiveOnOpenCode => {
   const client = openCodeClientFor(manager);
   return {
@@ -421,8 +420,6 @@ export async function handleSystemBridgeMessage(
       }
     }
 
-    // Archive state and persistent-command cleanup belong to OpenCode.
-    // Metadata keeps its existing merge-patch and legacy migration behavior.
     case 'api:sessions/archive': {
       const { ids } = (payload || {}) as { ids?: JsonValue };
       const targets = asSessionIdList(ids);

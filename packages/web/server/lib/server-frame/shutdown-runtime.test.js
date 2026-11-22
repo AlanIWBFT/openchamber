@@ -59,25 +59,36 @@ describe('graceful shutdown runtime', () => {
   it('joins terminal grace alongside managed OpenCode cleanup within the desktop budget', async () => {
     vi.useFakeTimers();
     const start = Date.now();
+    const backend = Promise.withResolvers();
+    const terminal = Promise.withResolvers();
     const completed = [];
+    const stopTerminal = vi.fn(async () => {
+      await terminal.promise;
+      completed.push('terminals');
+    });
+    const stopBackend = vi.fn(async ({ deadline }) => {
+      expect(deadline).toBe(start + 35000 - 500);
+      await backend.promise;
+      completed.push('opencode');
+    });
     const runtime = createRuntime(null, {
       shutdownTimeoutMs: 35000,
-      stopManagedOpenCode: async ({ deadline }) => {
-        expect(deadline).toBe(start + 35000 - 500);
-        await new Promise((resolve) => setTimeout(resolve, 5000));
-        completed.push('opencode');
-      },
-      getTerminalRuntime: () => ({ shutdown: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20000));
-        completed.push('terminals');
-      } }),
+      stopManagedOpenCode: stopBackend,
+      getTerminalRuntime: () => ({ shutdown: stopTerminal }),
     });
     let finished = false;
     const shutdown = runtime.gracefulShutdown().then(() => { finished = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopBackend).toHaveBeenCalledOnce();
+    expect(stopTerminal).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(5000);
+    backend.resolve();
+    await Promise.resolve();
     expect(completed).toEqual(['opencode']);
     expect(finished).toBe(false);
     await vi.advanceTimersByTimeAsync(15000);
+    expect(finished).toBe(false);
+    terminal.resolve();
     await shutdown;
     expect(completed).toEqual(['opencode', 'terminals']);
     expect(Date.now() - start).toBe(20000);
@@ -587,8 +598,9 @@ describe('graceful shutdown runtime', () => {
     vi.useFakeTimers();
     const deadline = Date.now() + 35_000;
     const openCodeProcess = { close: vi.fn(async () => {}) };
+    const terminal = Promise.withResolvers();
     const runtime = createRuntime(null, {
-      getTerminalRuntime: () => ({ shutdown: () => new Promise((resolve) => setTimeout(resolve, 20_000)) }),
+      getTerminalRuntime: () => ({ shutdown: () => terminal.promise }),
       stopManagedOpenCode: openCodeProcess.close,
     });
     let finished = false;
@@ -597,6 +609,8 @@ describe('graceful shutdown runtime', () => {
     expect(openCodeProcess.close).toHaveBeenCalledWith({ deadline: deadline - 500 });
     expect(finished).toBe(false);
     await vi.advanceTimersByTimeAsync(18_000);
+    expect(finished).toBe(false);
+    terminal.resolve();
     await shutdown;
     expect(openCodeProcess.close).toHaveBeenCalledWith({ deadline: deadline - 500 });
     expect(vi.getTimerCount()).toBe(0);

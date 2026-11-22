@@ -75,7 +75,6 @@ type ProxyRuntimeDeps = {
   tryHandleLocalFsProxy: (method: string, requestPath: string) => Promise<ApiProxyResponsePayload | null>;
   /** Resolves once no worktree holding the directory is being removed (gitService). */
   waitForWorktreeRemoval: (directory: string) => Promise<void>;
-  /** Legacy metadata and unread baseline; archive facts come from OpenCode. */
   sessionState?: Pick<SessionStateStore, 'readMetadata' | 'readUnreadBaseline'>;
   /** The folder trust check shared with the web server; absent opens every folder. */
   openCodeTrust?: OpenCodeTrust;
@@ -165,11 +164,6 @@ const performApiProxyFetch = async (
   }
 };
 
-/**
- * `GET /api/session` and `GET /api/session/:id` come back with OpenChamber's
- * legacy metadata and unread baseline folded in. Archive state comes directly from OpenCode.
- * A file that cannot be read leaves the upstream record untouched.
- */
 const overlayOwnedSessionState = async (
   method: string,
   requestPath: string,

@@ -8,7 +8,7 @@ import { z } from 'zod';
 import type { ManagedProcessRegistry } from './managed-process-registry.js';
 import { managedLaunchFingerprint, managedLaunchEnvironmentKeys, managedUserEnvironmentKeyList, recoverManagedOpenCode, type ManagedOpenCodeAdoptionOptions } from './managed-process-adoption.js';
 import { resolveManagedOpenCodePort, waitForManagedPortRelease } from './network-runtime.js';
-import { hasChildProcessExited, isManagedOpenCodeProcessAlive, waitForChildProcessClose } from './managed-process-stop.js';
+import { closeManagedOpenCodeChild, hasChildProcessExited, isManagedOpenCodeProcessAlive } from './managed-process-stop.js';
 import { prepareManagedOpenCodeEnv } from './managed-opencode-env.js';
 import { overlayEnvironment } from '../environment/variables.js';
 import { recordStartupPerformance } from '../diagnostics/startup-performance.js';
@@ -17,7 +17,6 @@ import { attachSharedService, disconnectSharedService, selectExternalOpenCode, U
 import { createConfigReload } from './config-reload.js';
 import { serverDiagnosticJournal } from '../diagnostics/server-journal.js';
 import type { OpenCodeHealthFailure, OpenCodeHealthResult, OpenCodeHealthProbeResult } from './health-contract.js';
-import type { ChildProcess } from 'node:child_process';
 import type { Application } from '../shared/http-contracts.js';
 import type { DiagnosticJournal } from '../diagnostics/contracts.js';
 import type { EnvironmentVariables, ProcessEnvironment } from '../environment/variables.js';
@@ -173,8 +172,6 @@ const WARMUP_DIRECTORY_LIMIT = 1;
 const WARMUP_REQUEST_TIMEOUT_MS = 30000;
 const MANAGED_STDERR_TAIL_MAX_BYTES = 32 * 1024;
 const HEALTH_FAILURE_DETAIL_MAX_LENGTH = 256;
-const MANAGED_SHUTDOWN_TIMEOUT_MS = 15000;
-const MANAGED_FORCE_TERMINATION_RESERVE_MS = 2000;
 const managedStartupInfo = z.object({ url: z.url({ protocol: /^https?$/ }) });
 
 const getBoundedTextTail = (value: string | null | undefined, maxBytes: number) => {
@@ -342,105 +339,6 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
   const waitForPortRelease = (port: number | null, timeoutMs: number, hostname = env.ENV_CONFIGURED_OPENCODE_HOSTNAME) => waitForManagedPortRelease(port, timeoutMs, hostname);
 
-  const terminateChildProcess = async (child: ChildProcess | null, timeoutMs: number) => {
-    if (!child) {
-      return true;
-    }
-
-    const pid = child.pid;
-    const deadline = Date.now() + Math.max(0, timeoutMs);
-    const remaining = () => Math.max(0, deadline - Date.now());
-    if (!pid || (process.platform === 'win32' && hasChildProcessExited(child))) {
-      return await waitForChildProcessClose(child, Math.min(250, remaining()));
-    }
-
-    const signalProcessTree = (signal: NodeJS.Signals) => {
-      if (process.platform !== 'win32') {
-        try {
-          process.kill(-pid, signal);
-        } catch {
-          void 0;
-        }
-      }
-
-      try {
-        if (!hasChildProcessExited(child)) child.kill(signal);
-      } catch {
-        void 0;
-      }
-    };
-
-    const forceProcessTree = () => {
-      if (process.platform !== 'win32') {
-        signalProcessTree('SIGKILL');
-        return;
-      }
-
-      try {
-        spawnSync('taskkill', ['/pid', String(pid), '/f', '/t'], {
-          stdio: 'ignore',
-          windowsHide: true,
-          timeout: Math.max(1, remaining()),
-        });
-      } catch { void 0; }
-      signalProcessTree('SIGKILL');
-    };
-
-    if (remaining() === 0) {
-      forceProcessTree();
-      return await waitForChildProcessClose(child, 0);
-    }
-
-    if (process.platform === 'win32') {
-      forceProcessTree();
-      return await waitForChildProcessClose(child, remaining());
-    }
-
-    signalProcessTree('SIGTERM');
-    await waitForChildProcessClose(child, Math.min(2500, remaining()));
-    signalProcessTree('SIGKILL');
-
-    return await waitForChildProcessClose(child, remaining());
-  };
-
-  const closeManagedOpenCodeChild = async (child: ChildProcess, options: { deadline?: number } = {}) => {
-    const pid = child?.pid;
-    setActiveOpenCodeProxy(null);
-    let graceful = hasChildProcessExited(child);
-    const deadline = options.deadline !== undefined && Number.isFinite(options.deadline)
-      ? options.deadline
-      : Date.now() + MANAGED_SHUTDOWN_TIMEOUT_MS;
-    const remaining = () => Math.max(0, deadline - Date.now());
-    try {
-      if (!hasChildProcessExited(child)) {
-        state.isOpenCodeReady = false;
-        state.openCodeNotReadySince = Date.now();
-        syncToHmrState();
-        if (process.platform === 'win32' && child.stdin?.writable) {
-          child.stdin.once?.('error', () => {});
-          try {
-            child.stdin.end();
-            const exited = await waitForChildProcessClose(child, Math.max(0, remaining() - MANAGED_FORCE_TERMINATION_RESERVE_MS));
-            graceful = exited;
-            if (exited) return true;
-          } catch (error) {
-            console.warn('OpenCode control pipe shutdown failed:', optionalErrorFields(error)?.message ?? error);
-          }
-        }
-      }
-      if (!(await terminateChildProcess(child, remaining()))) {
-        throw Object.assign(new Error(`OpenCode process ${pid || '(unknown)'} did not exit before the shutdown deadline`), { code: 'OPENCHAMBER_OPENCODE_EXIT_UNCONFIRMED' });
-      }
-      return graceful;
-    } finally {
-      if (Number.isInteger(pid) && hasChildProcessExited(child)) {
-        await managedProcessRegistry?.unregisterManagedProcess(pid).catch(() => {
-          console.warn(`[lifecycle] could not clear the stopped OpenCode registry record for pid ${pid}`);
-        });
-      }
-    }
-  };
-
   const getManagedOpenCodeProcessInfo = () => {
     const managed = !managedProcessRegistry?.supportsRecovery && Boolean(state.openCodeProcess && !env.ENV_SKIP_OPENCODE_START && !state.isExternalOpenCode);
     return {
@@ -591,7 +489,14 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       get signalCode() { return observedSignalCode ?? child.signalCode; },
       get stderrTail() { return getManagedProcessSnapshot().stderrTail; },
       close(options) {
-        if (!closePromise) closePromise = Promise.resolve(registration).then(() => closeManagedOpenCodeChild(child, options)).finally(() => {
+        if (!closePromise) closePromise = Promise.resolve(registration).then(() => {
+          setActiveOpenCodeProxy(null);
+          return closeManagedOpenCodeChild(child, options?.deadline, () => {
+            state.isOpenCodeReady = false;
+            state.openCodeNotReadySince = Date.now();
+            syncToHmrState();
+          }, managedProcessRegistry);
+        }).finally(() => {
           if (hasChildProcessExited(child)) ownedServers.delete(serverProcess);
         });
         return closePromise;
