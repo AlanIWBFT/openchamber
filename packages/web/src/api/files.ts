@@ -407,7 +407,6 @@ export const createWebFilesAPI = ({ getDirectory, searchFiles = defaultSearchFil
 
   async revealPath(targetPath: string): Promise<{ success: boolean }> {
     const headers = directoryHeaders(getDirectory, undefined, targetPath);
-    // Share Explorer's native selection path; an isolated space still belongs to its server.
     if (isWindows() && hasDesktopInvoke() && isDesktopLocalOriginActive() && spaceIdOfDirectory(headers?.['x-opencode-directory']) === null) {
       await invokeDesktop('desktop_reveal_path', { path: targetPath });
       return { success: true };

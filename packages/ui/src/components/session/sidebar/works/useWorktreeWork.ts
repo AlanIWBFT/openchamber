@@ -168,8 +168,6 @@ export function useWorktreeWork({ group, projectId, collapsed, onNavigate }: Arg
       setFinishing(false);
     }
   };
-  // Manual archive asks before Done or navigation. Enabled automatic archive
-  // on Done deliberately goes straight to finish instead.
   const archive = async (): Promise<void> => {
     if (!canArchive || !project || finishing) return;
     if (!await confirm({

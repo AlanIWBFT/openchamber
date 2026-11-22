@@ -75,6 +75,7 @@ import type { BtwSelection } from '@/stores/useBtwStore';
 import { listModelVariantIds, type ModelVariantSource } from '@/lib/modelVariants';
 import { effortMemoryKey, rememberEffort, resolveEffortChoice, resolveEffortForModelSelection } from '@/lib/modelEfforts';
 import { restingAgentColor } from '@/lib/agentColors';
+import { useMobileControlsPanel } from './useMobileControlsPanel';
 
 type IconComponent = IconName;
 
@@ -461,15 +462,10 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     const isDesktop = React.useMemo(() => isDesktopShell(), []);
     const isVSCodeRuntime = useIsVSCodeRuntime();
     const isCompact = isMobile;
-    const [localMobilePanel, setLocalMobilePanel] = React.useState<MobileControlsPanel>(null);
-    const usingExternalMobilePanel = mobilePanel !== undefined && typeof onMobilePanelChange === 'function';
-    const activeMobilePanel = usingExternalMobilePanel ? mobilePanel : localMobilePanel;
-    const setActiveMobilePanel = usingExternalMobilePanel ? onMobilePanelChange : setLocalMobilePanel;
+    const { activeMobilePanel, setActiveMobilePanel, mobileModelQuery, setMobileModelQuery, closeMobilePanel } = useMobileControlsPanel(mobilePanel, onMobilePanelChange);
     const [mobileTooltipOpen, setMobileTooltipOpen] = React.useState<'model' | 'agent' | null>(null);
-    const [mobileModelQuery, setMobileModelQuery] = React.useState('');
     const [mobileDetailsEntry, setMobileDetailsEntry] = React.useState<ModelPickerEntry | null>(null);
     const manualVariantSelectionRef = React.useRef(false);
-    const closeMobilePanel = React.useCallback(() => setActiveMobilePanel(null), [setActiveMobilePanel]);
     const closeMobileTooltip = React.useCallback(() => setMobileTooltipOpen(null), []);
     const longPressTimerRef = React.useRef<NodeJS.Timeout | undefined>(undefined);
     const agentMenuOpen = isModelSelectorOpen;
@@ -509,11 +505,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     const [adjustedThinkingModels, setAdjustedThinkingModels] = React.useState<Set<string>>(new Set());
     const [modelPickerRenderVersion, setModelPickerRenderVersion] = React.useState(0);
 
-    React.useEffect(() => {
-        if (activeMobilePanel !== 'model') {
-            setMobileModelQuery('');
-        }
-    }, [activeMobilePanel]);
 
     const prevModelSelectorOpenRef = React.useRef(isModelSelectorOpen);
     React.useEffect(() => {

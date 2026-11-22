@@ -164,7 +164,6 @@ export const useAutoReviewStore = create<AutoReviewState>()((set) => {
         applyRun(owner, result.revision, originalSessionID, directory, result.run);
       } catch (error) {
         if (runtimeKey !== getRuntimeKey()) return;
-        // Keep the row and any newer live Stop state; never restore an old run.
         await readOwner(owner).catch(() => undefined);
         throw error;
       }

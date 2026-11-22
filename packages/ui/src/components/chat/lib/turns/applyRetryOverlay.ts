@@ -78,8 +78,6 @@ export const applyRetryOverlay = (
             id: `synthetic_retry_notice_${sessionId}`,
             sessionID: sessionId,
             role: 'assistant',
-            // A status-only notice has no recorded agent/model yet. Empty identity
-            // fields let the renderer use its selection fallback until a real step arrives.
             agent: '',
             providerID: '',
             modelID: '',

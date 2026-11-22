@@ -70,7 +70,6 @@ const codePathCandidates = new HighlightResultCache<Array<{ raw: string; start: 
 export function useNativeMarkdownFiles(): boolean {
   const { fileNavigation } = useMarkdownPresentation();
   const apis = React.useContext(RuntimeAPIContext);
-  // The native bridge can stay present when the active instance becomes remote.
   const localDesktop = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, isDesktopLocalOriginActive, () => false);
   return fileNavigation && !apis?.runtime.isVSCode && hasDesktopInvoke() && localDesktop;
 }

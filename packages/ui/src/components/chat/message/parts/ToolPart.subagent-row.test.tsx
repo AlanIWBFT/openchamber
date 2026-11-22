@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { expect, spyOn, test } from 'bun:test';
+import { expect, jest, spyOn, test } from 'bun:test';
 import { createRoot } from 'react-dom/client';
 import { Window } from 'happy-dom';
 import { OpenCode, type OpenCodeEvent } from '@opencode/client';
@@ -174,10 +174,15 @@ for (const terminal of ['success', 'failed'] as const) {
     const pending = apply({ ...base, durable, type: 'session.tool.input.started', data: { ...data, name: 'patch' } });
     await withHarness(pending, true, async (_store, container, render) => {
       expect(container.querySelector('pre')).toBeNull();
-      for (const delta of [prefix.slice(0, 24), prefix.slice(24)]) {
-        await render(apply({ ...base, type: 'session.tool.input.delta', data: { ...data, delta } }));
+      jest.useFakeTimers();
+      try {
+        for (const delta of [prefix.slice(0, 24), prefix.slice(24)]) {
+          await render(apply({ ...base, type: 'session.tool.input.delta', data: { ...data, delta } }));
+        }
+        await act(async () => { jest.advanceTimersByTime(120); });
+      } finally {
+        jest.useRealTimers();
       }
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 120)); });
       expect(container.querySelector('pre')?.textContent).toContain('+preview-only');
       expect(container.querySelector('pre span[style*="--tools-edit-added-bg"]')).not.toBeNull();
       await render(apply({ ...base, durable, type: 'session.tool.input.ended', data: { ...data, text: raw } }));
