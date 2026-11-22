@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,14 +47,24 @@ describe.runIf(available)('Windows process broker', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openchamber-broker-input-'));
     const controller = new AbortController();
     const reason = Object.assign(new Error('read expired'), { code: 'ETIMEDOUT' });
-    const timer = setTimeout(() => controller.abort(reason), 300);
+    const marker = path.join(directory, 'ready');
+    const watcher = fs.watch(directory);
+    let command;
     try {
-      await expect(execFileWithProcessBroker(process.execPath, ['-e', 'setInterval(()=>{},60000)'], {
+      const ready = once(watcher, 'change', { signal: AbortSignal.timeout(5_000) });
+      command = execFileWithProcessBroker(process.execPath, ['-e', "require('node:fs').writeFileSync('ready','');setInterval(()=>{},60000)"], {
         cwd: directory, input: Buffer.alloc(1024 * 1024), signal: controller.signal,
-      })).rejects.toBe(reason);
+      });
+      await Promise.race([ready, command.then(() => { throw new Error('Command exited before cancellation'); })]);
+      watcher.close();
+      controller.abort(reason);
+      await expect(command).rejects.toBe(reason);
+      fs.unlinkSync(marker);
       fs.rmdirSync(directory);
     } finally {
-      clearTimeout(timer);
+      watcher.close();
+      controller.abort(reason);
+      await command?.catch(() => {});
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -166,34 +177,23 @@ describe.runIf(available)('Windows process broker', () => {
     const child = managedSpawn(process.execPath, ['-e', script]);
     const failed = new Promise((_, reject) => child.once('error', reject));
     const closed = new Promise((resolve) => child.once('close', resolve));
-    const marker = new Promise((resolve) => child.stderr.once('data', resolve));
-    const withTimeout = (task, stage) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${stage}`)), 3_000);
-      task.then(
-        (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      );
-    });
+    const marker = once(child.stderr, 'data', { signal: AbortSignal.timeout(3_000) });
+    const command = (text) => {
+      const deadline = AbortSignal.timeout(3_000);
+      return Promise.race([
+        execFileWithProcessBroker(process.execPath, ['-e', `process.stdout.write('${text}')`], { signal: deadline }),
+        once(deadline, 'abort').then(() => { throw deadline.reason; }),
+        failed,
+      ]);
+    };
     try {
-      await withTimeout(Promise.race([marker, failed]), 'independent stderr');
-      const result = await withTimeout(Promise.race([
-        execFileWithProcessBroker(process.execPath, ['-e', "process.stdout.write('independent')"]),
-        failed,
-      ]), 'independent command');
+      await Promise.race([marker, failed]);
+      const result = await command('independent');
       expect(result).toEqual({ stdout: 'independent', stderr: '' });
-      const flowing = new Promise((resolve) => child.stdout.once('data', resolve));
+      const flowing = once(child.stdout, 'data', { signal: AbortSignal.timeout(3_000) });
       child.stdout.resume();
-      await withTimeout(Promise.race([flowing, failed]), 'continuous output');
-      const fair = await withTimeout(Promise.race([
-        execFileWithProcessBroker(process.execPath, ['-e', "process.stdout.write('fair')"]),
-        failed,
-      ]), 'fair command');
+      await Promise.race([flowing, failed]);
+      const fair = await command('fair');
       expect(fair).toEqual({ stdout: 'fair', stderr: '' });
     } finally {
       child.kill();
@@ -210,15 +210,12 @@ describe.runIf(available)('Windows process broker', () => {
     let resolveStarted;
     let rejectStarted;
     let resolveClosed;
-    let rejectClosed;
-    let timeout;
     const started = new Promise((resolve, reject) => {
       resolveStarted = resolve;
       rejectStarted = reject;
     });
-    const closed = new Promise((resolve, reject) => {
+    const closed = new Promise((resolve) => {
       resolveClosed = resolve;
-      rejectClosed = reject;
     });
     const spawn = (...args) => {
       child = managedSpawn(...args);
@@ -229,7 +226,6 @@ describe.runIf(available)('Windows process broker', () => {
       child.once('error', rejectStarted);
       child.on('error', () => events.push('error'));
       child.on('close', (code) => {
-        if (timeout) clearTimeout(timeout);
         closeCode = code;
         events.push('close');
         resolveClosed();
@@ -247,19 +243,18 @@ describe.runIf(available)('Windows process broker', () => {
       (error) => ({ error }),
     );
     await started;
-    timeout = setTimeout(() => rejectClosed(new Error('Timed out waiting for broker disconnect')), 5_000);
-
+    const deadline = AbortSignal.timeout(5_000);
+    const disconnected = Promise.race([closed, once(deadline, 'abort').then(() => { throw deadline.reason; })]);
     let result;
     try {
       const brokerPid = findBrokerPid();
       expect(brokerPid).toBeGreaterThan(0);
       process.kill(brokerPid, 'SIGKILL');
-      await closed;
+      await disconnected;
       result = await outcome;
     } finally {
-      if (timeout) clearTimeout(timeout);
       if (child && !child.closed) child.kill();
-      await closed.catch(() => {});
+      await disconnected.catch(() => {});
     }
     expect(result.error).toBeInstanceOf(Error);
     expect(result.error.message).toContain('Windows process broker');

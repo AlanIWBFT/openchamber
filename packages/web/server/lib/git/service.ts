@@ -1,10 +1,8 @@
 import { createGitPathError, expandDirectoryEntries, GIT_PATH_IS_NESTED_REPOSITORY, GIT_PATH_IS_UNTRACKED_DIRECTORY, GIT_PATH_NOT_FOUND, literalPathspec, resolveDirectoryEntry } from './directory-entry.js';
 import { z } from 'zod';
-import { simpleGit } from './simple-git-loader.js';
 import { createSerialRefresh } from './serial-refresh.js';
 import { requestedRevertScopeSchema, resolveRevertScope, unstageForRevert } from './revert-scope.js';
 import { readIndexEntries, restoreIndexEntries, unstageIndexEntries, type IndexEntrySnapshot } from './index-snapshot.js';
-import { stripAppImageLauncherEnv } from '../inherited-env.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -19,9 +17,9 @@ import { normalizeGitOutputPath } from './output-path.js';
 import { readStatusLayoutSeparately, runRepositoryProbe } from './status-layout.js';
 import { stripGitStartupWarnings } from './startup-warnings.js';
 import { DIRECTORY_UNREACHABLE, directoryReachability, directoryUnreachableError } from '../directory-reachability/index.js';
-import { GIT_LAUNCH_DIRECTORY, gitArgsIn, launchesFrom } from './git-launch.js';
+import { GIT_LAUNCH_DIRECTORY, gitArgsIn } from './git-launch.js';
 import { assertLinkedRepositoryReachable, assertPathReachable, assertRepositoryReachable, directoryExists, execFileAsync, realpathOf } from './reachable-disk.js';
-import { spawnGit, type GitProcess } from '../git-process/index.js';
+import { spawnGit, type GitExecOptions, type GitProcess } from '../git-process/index.js';
 import { readWorktreeTopologyFingerprint } from './worktree-fingerprint.js';
 import { readIsLinkedWorktree } from './worktree-type.js';
 import { createWorktreeRegistry } from './worktree-registry.js';
@@ -29,10 +27,8 @@ import { createSubmoduleArchive } from './worktree-archive-submodules.js';
 import {
   WORKTREE_ARCHIVE_REF_PREFIX, assertWorktreeArchiveId, formatWorktreeArchiveMessage, parseArchivedSubmodules, parseWorktreeArchiveMessage, sessionIdListSchema,
 } from './worktree-archive-record.js';
-import { overlayEnvironment } from '../environment/variables.js';
 import { primaryWorktreeRootFromGitDir, unsupportedRepositoryRootReason } from './repository-root.js';
 import { createRemoteRefRefresher } from './refresh-remote-ref.js';
-import { resolveSshAuthSock } from './ssh-auth-sock.js';
 import { knownWorktreeBootstrapFailureCode, worktreeBootstrapFailureMessage } from './worktree-bootstrap-storage.js';
 import { createIntegration, normalizeIntegrateBranch } from './integrate.js';
 import { createIntegrateCheckouts, flagIntegrateCheckouts } from './integrate-checkouts.js';
@@ -47,7 +43,7 @@ import type { SimpleGit, BranchSummary, FileStatusResult, RemoteWithRefs } from 
 import type { ChildProcess } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import type {
-  GitEnvironment, GitUnsafeOptions, GitFactoryOptions, GitOptions, GitCommandOptions, GitCommandResult, GitReadOptions,
+  GitOptions, GitCommandOptions, GitCommandResult, GitReadOptions,
   PlannedRemote, WorktreeBootstrapState, BootstrapStore, BootstrapOptions,
   WorktreeCreateInput, WorktreeServerOptions, WorktreeCandidate, WorktreeProjectContext,
   WorktreeCreateResult, UpstreamConfiguration, WorktreeBootstrapTask, WorktreeRemovalInput,
@@ -58,12 +54,9 @@ import type {
 } from './service-contracts.js';
 export type { RepositoryGitPaths } from './service-contracts.js';
 import { isMainThread } from 'node:worker_threads';
-import { AsyncLocalStorage } from 'node:async_hooks';
-import {
-  resolveGitBinary,
-} from './git-binary.js';
-import { runGitReadWorkerTask as dispatchGitReadWorkerTask } from './git-read-worker-client.js';
-import type { GitReadInputs, ReadEnvironment, ReadOperation } from './git-read-protocol.js';
+import { resolveGitBinary } from './git-binary.js';
+import { buildGitEnv, createGit, normalizeDirectoryPath, runGitReadWorkerTask, throwIfGitReadCancelled } from './git-environment.js';
+export { buildGitEnv, configureGitEnvironment, runGitReadWorkerTask, throwIfGitReadCancelled, withGitReadEnvironment } from './git-environment.js';
 import { runSharedGitReadTask } from './git-read-shared.js';
 import { getProcessBrokerSpawn } from './process-broker.js';
 
@@ -74,7 +67,6 @@ const worktreeBootstrapState = new Map<string, WorktreeBootstrapState>();
 const activeWorktreeBootstrapTasks = new Map<string, Set<Promise<unknown>>>();
 const worktreeSetupCancellations = new Map<string, AbortController>();
 const remoteExistenceCache = new Map<string, { exists: boolean; checkedAt: number }>();
-const SIMPLE_GIT_UNSAFE_BINARY_WARNING = 'Invalid value supplied for custom binary, restricted characters must be removed';
 const REMOTE_EXISTENCE_CACHE_TTL_MS = 30_000;
 const gitIndexMutationQueues = new Map<string, Promise<unknown>>();
 
@@ -89,23 +81,6 @@ const GIT_NULL_REF = '0'.repeat(40);
 const WORKTREE_INDEX_LOCK_RETRY_DELAY_MS = 250;
 const WORKTREE_INDEX_LOCK_STALE_DELAY_MS = 750;
 const WORKTREE_COMMAND_OUTPUT_MAX_CHARS = 20 * 1024 * 1024;
-
-export const throwIfGitReadCancelled = (options: GitReadOptions = {}, fallbackError?: Error) => {
-  const sharedCancelled = options.cancellationView
-    ? Atomics.load(options.cancellationView, 0) !== 0
-    : false;
-  if (!sharedCancelled && !options.signal?.aborted) {
-    return;
-  }
-
-  if (options.signal?.reason instanceof Error) {
-    throw options.signal.reason;
-  }
-  if (fallbackError instanceof Error) {
-    throw fallbackError;
-  }
-  throw Object.assign(new Error('Git read cancelled'), { code: 'ABORT_ERR' });
-};
 
 const toBootstrapStateKey = (directory: string) => {
   const normalized = normalizeDirectoryPath(directory);
@@ -290,176 +265,7 @@ const hasActiveWorktreeBootstrap = async (directory: string) => {
   return false;
 };
 
-const createSimpleGit = (options: GitFactoryOptions) => {
-  if (!options?.unsafe?.allowUnsafeCustomBinary) {
-    return simpleGit(options);
-  }
-
-  const originalWarn = console.warn;
-  console.warn = (...args) => {
-    if (String(args[0] || '').includes(SIMPLE_GIT_UNSAFE_BINARY_WARNING)) {
-      return;
-    }
-    originalWarn(...args);
-  };
-
-  try {
-    return simpleGit(options);
-  } finally {
-    console.warn = originalWarn;
-  }
-};
-
-const getGitBinary = () => resolveGitBinary();
-
-let gitEnvironment: GitEnvironment | null = null;
-const gitReadEnvironment = new AsyncLocalStorage<{ variables: ReadEnvironment }>();
-export const withGitReadEnvironment = <T>(variables: ReadEnvironment | undefined, run: () => T) =>
-  gitReadEnvironment.run({ variables: variables ?? null }, run);
-
-export const runGitReadWorkerTask = async <K extends ReadOperation>(operation: K, payload: GitReadInputs[K], options: GitReadOptions = {}) => {
-  throwIfGitReadCancelled(options);
-  const environment = await directoryEnvironmentForGit(payload.directory, { refresh: false });
-  throwIfGitReadCancelled(options);
-  return dispatchGitReadWorkerTask(operation, { ...payload, environment }, options);
-};
-
-export const configureGitEnvironment = (runtime: GitEnvironment | null) => {
-  gitEnvironment = runtime;
-};
-
-const SIMPLE_GIT_REFUSED_ENV_CATEGORIES = new Map<string, keyof GitUnsafeOptions>([
-  ['editor', 'allowUnsafeEditor'],
-  ['git_askpass', 'allowUnsafeAskPass'],
-  ['git_config', 'allowUnsafeConfigPaths'],
-  ['git_config_count', 'allowUnsafeConfigEnvCount'],
-  ['git_config_global', 'allowUnsafeConfigPaths'],
-  ['git_config_parameters', 'allowUnsafeConfigEnvCount'],
-  ['git_config_system', 'allowUnsafeConfigPaths'],
-  ['git_editor', 'allowUnsafeEditor'],
-  ['git_exec_path', 'allowUnsafeExec'],
-  ['git_external_diff', 'allowUnsafeDiffExternal'],
-  ['git_pager', 'allowUnsafePager'],
-  ['git_proxy_command', 'allowUnsafeGitProxy'],
-  ['git_sequence_editor', 'allowUnsafeEditor'],
-  ['git_ssh', 'allowUnsafeSshCommand'],
-  ['git_ssh_command', 'allowUnsafeSshCommand'],
-  ['git_template_dir', 'allowUnsafeTemplateDir'],
-  ['pager', 'allowUnsafePager'],
-  ['prefix', 'allowUnsafeConfigPaths'],
-  ['ssh_askpass', 'allowUnsafeAskPass'],
-  ['visual', 'allowUnsafeEditor'],
-]);
-const isRefusedBySimpleGit = (name: string) => {
-  const lower = name.toLowerCase();
-  return SIMPLE_GIT_REFUSED_ENV_CATEGORIES.has(lower) || lower.startsWith('git_config_key_') || lower.startsWith('git_config_value_');
-};
-const REPOSITORY_LOCATION_ENV_NAMES = new Set([
-  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_COMMON_DIR', 'GIT_NAMESPACE',
-]);
-const isKeptOutOfGitOverlay = (name: string) => isRefusedBySimpleGit(name) || REPOSITORY_LOCATION_ENV_NAMES.has(name.toUpperCase());
-
-const directoryEnvironmentForGit = async (directory: string, options?: { refresh: boolean }) => {
-  const request = gitReadEnvironment.getStore();
-  if (request) return request.variables;
-  if (!gitEnvironment || !directory) return null;
-  const normalized = normalizeDirectoryPath(directory);
-  const variables = options ? await gitEnvironment.forDirectory(normalized, options) : await gitEnvironment.forDirectory(normalized);
-  if (!variables) return null;
-  return Object.fromEntries(Object.entries(variables).filter(([name]) => !isKeptOutOfGitOverlay(name)));
-};
-
-export const buildGitEnv = async (directory: string) => {
-  const inherited = stripAppImageLauncherEnv({ ...process.env });
-  const variables = await directoryEnvironmentForGit(directory);
-  const env = variables ? overlayEnvironment(inherited, variables) : inherited;
-  delete env.GIT_LITERAL_PATHSPECS;
-  if (process.platform === 'win32') {
-    env.MSYS = [env.MSYS, 'noglob'].filter(Boolean).join(' ');
-  }
-  if (!env.SSH_AUTH_SOCK || !env.SSH_AUTH_SOCK.trim()) {
-    const resolved = await resolveSshAuthSock();
-    if (resolved) {
-      env.SSH_AUTH_SOCK = resolved;
-    }
-  }
-  if (env.GIT_TERMINAL_PROMPT === undefined || variables?.GIT_TERMINAL_PROMPT !== undefined) {
-    env.GIT_TERMINAL_PROMPT = '0';
-  }
-  return env;
-};
-
-const simpleGitEnvOptions = (env: NodeJS.ProcessEnv) => {
-  const unsafe: GitUnsafeOptions = {};
-  for (const [key, value] of Object.entries(env)) {
-    const category = SIMPLE_GIT_REFUSED_ENV_CATEGORIES.get(key.toLowerCase());
-    if (category && process.env[key] === value) {
-      unsafe[category] = true;
-    }
-  }
-  return { allowEnvironment: Object.keys(env), unsafe };
-};
-
-const createGit = async (directory: string, options: GitOptions = {}) => {
-  await directoryReachability.assertReachable(directory);
-  const { signal, stallTimeoutMs = 0, optionalLocks = true, extraEnv } = options;
-  throwIfGitReadCancelled(options);
-  const env = { ...(await buildGitEnv(directory)), ...extraEnv };
-  throwIfGitReadCancelled(options);
-  if (!optionalLocks) {
-    env.GIT_OPTIONAL_LOCKS = '0';
-  }
-  const spawnOptions = { windowsHide: true };
-  const timeout = stallTimeoutMs > 0 ? { block: stallTimeoutMs } : undefined;
-  const binary = getGitBinary();
-  const hasCustomBinary = binary.trim() && binary !== 'git' && binary !== 'git.exe';
-  const { allowEnvironment, unsafe } = simpleGitEnvOptions(env);
-  if (hasCustomBinary) {
-    unsafe.allowUnsafeCustomBinary = true;
-  }
-  const baseDir = normalizeDirectoryPath(directory);
-  if (!isPrimitiveString(baseDir) || !baseDir.trim()) {
-    throw new Error('Git directory is required');
-  }
-  const gitOptions: GitFactoryOptions = {
-    baseDir: GIT_LAUNCH_DIRECTORY,
-    spawnOptions,
-    binary,
-    unsafe,
-    allowEnvironment,
-    ...(timeout ? { timeout } : {}),
-  };
-  if (!process.versions.bun && getProcessBrokerSpawn()) {
-    gitOptions.completion = { onClose: true, onExit: false };
-  }
-  if (signal) {
-    gitOptions.abort = signal;
-  }
-  return launchesFrom(createSimpleGit(gitOptions), baseDir).env(env);
-};
-
 const createGitForGlobalConfig = async () => createGit(os.homedir());
-
-const normalizeDirectoryPath = <Value>(value: Value) => {
-  if (!isPrimitiveString(value)) {
-    return value;
-  }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return trimmed;
-  }
-
-  if (trimmed === '~') {
-    return os.homedir();
-  }
-
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return path.join(os.homedir(), trimmed.slice(2));
-  }
-
-  return trimmed;
-};
 
 const normalizePath = <Value>(value: Value) => {
   const normalized = normalizeDirectoryPath(value);
@@ -998,15 +804,19 @@ export const runGitCommand = async (cwd: string, args: string[], options: GitCom
     await directoryReachability.assertReachable(cwd);
     const env = envOverride || await buildGitEnv(cwd);
     throwIfGitReadCancelled(options);
-    const { stdout, stderr } = await execFileAsync(getGitBinary(), args, {
+    const execOptions: GitExecOptions & { encoding?: BufferEncoding } = {
       cwd,
       env,
       windowsHide: true,
       maxBuffer: 20 * 1024 * 1024,
-      ...(timeoutMs > 0 ? { timeout: timeoutMs, killSignal: 'SIGKILL' } : {}),
-      ...(options.input !== undefined ? { input: options.input } : {}),
       signal: options.signal,
-    });
+    };
+    if (options.input !== undefined) execOptions.input = options.input;
+    if (timeoutMs > 0) {
+      execOptions.timeout = timeoutMs;
+      execOptions.killSignal = 'SIGKILL';
+    }
+    const { stdout, stderr } = await execFileAsync(resolveGitBinary(), args, execOptions);
     throwIfGitReadCancelled(options);
     return {
       success: true,
@@ -2445,7 +2255,7 @@ const listUntrackedFilesBounded = async (repoRoot: string, dirPath: string, limi
   const env = await buildGitEnv(repoRoot);
   await directoryReachability.assertReachable(repoRoot);
   return new Promise<{ paths: string[]; truncated: boolean }>((resolve, reject) => {
-    const child = spawnGit(getGitBinary(), gitArgsIn(repoRoot, ['ls-files', '--others', '--exclude-standard', '-z', '--', dirPath]), {
+    const child = spawnGit(resolveGitBinary(), gitArgsIn(repoRoot, ['ls-files', '--others', '--exclude-standard', '-z', '--', dirPath]), {
       cwd: GIT_LAUNCH_DIRECTORY,
       env,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -3274,7 +3084,7 @@ export async function getRangeFileVersions(directory: string, { base, head, path
     .map((candidate) => toGitPath(path.relative(repoRoot, candidate)));
   const readRevision = async (revision: string, repoPath: string) => {
     try {
-      const { stdout } = await execFileAsync(getGitBinary(), ['show', `${revision}:${repoPath}`], {
+      const { stdout } = await execFileAsync(resolveGitBinary(), ['show', `${revision}:${repoPath}`], {
         cwd: repoRoot,
         encoding: 'buffer',
         windowsHide: true,
@@ -3631,7 +3441,7 @@ const getFileDiffDirect = async (directory: string, options: DiffOptions = {}) =
   for (const revision of originalRevisions) {
     try {
       if (isImage) {
-        const { stdout } = await execFileAsync(getGitBinary(), ['show', revision], {
+        const { stdout } = await execFileAsync(resolveGitBinary(), ['show', revision], {
           cwd: repoRoot,
           encoding: 'buffer',
           windowsHide: true,
@@ -3657,7 +3467,7 @@ const getFileDiffDirect = async (directory: string, options: DiffOptions = {}) =
   try {
     if (staged) {
       if (isImage) {
-        const { stdout } = await execFileAsync(getGitBinary(), ['show', `:${repoPath}`], {
+        const { stdout } = await execFileAsync(resolveGitBinary(), ['show', `:${repoPath}`], {
           cwd: repoRoot,
           encoding: 'buffer',
           windowsHide: true,
@@ -7262,7 +7072,7 @@ export async function getCommitFileDiff(directory: string, hash: string, filePat
   if (isDocument) {
     const readRevision = async (revision: string, candidate: string) => {
       try {
-        const { stdout } = await execFileAsync(getGitBinary(), ['show', `${revision}:${candidate}`], {
+        const { stdout } = await execFileAsync(resolveGitBinary(), ['show', `${revision}:${candidate}`], {
           cwd: repoRoot,
           encoding: 'buffer',
           windowsHide: true,

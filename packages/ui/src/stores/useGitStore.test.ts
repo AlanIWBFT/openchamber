@@ -277,10 +277,14 @@ describe('useGitStore', () => {
 
   test('discards a legacy repository probe after runtime reset', async () => {
     const probe = createDeferred<boolean>();
+    const started = createDeferred<void>();
     const git = createGitApi(async () => createStatus());
-    git.checkIsGitRepository = () => probe.promise;
+    git.checkIsGitRepository = () => {
+      started.resolve();
+      return probe.promise;
+    };
     const pending = useGitStore.getState().fetchStatus('/repo', git);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await started.promise;
     useGitStore.getState().resetForRuntimeSwitch(getRuntimeKey());
     probe.resolve(true);
     expect(await pending).toBe(false);

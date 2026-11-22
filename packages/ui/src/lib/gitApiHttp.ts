@@ -74,6 +74,17 @@ import { notifyGitStatusInvalidated, subscribeGitStatusInvalidations } from './g
 import { notifyGitPush } from './gitPushEvents';
 import { GitPathUnavailableError, gitPathUnavailableBodySchema, gitSubmoduleStateSchema } from './api/git-path-diff';
 import { GIT_REPOSITORY_UNREADABLE, GitRepositoryUnreadableError } from './gitRepositoryUnreadable';
+import {
+  cacheGitStatus,
+  GIT_REPO_CHECK_CACHE_TTL_MS,
+  gitStatusCache,
+  gitStatusInFlight,
+  gitRepoCache,
+  getDirectoryCacheKey,
+  getStatusCacheKey,
+  getStatusCacheVersion,
+  clearGitStatusCache,
+} from './git-status-cache';
 
 const API_BASE = '/api/git';
 const gitFileVersionsSchema = z.object({ original: z.string(), modified: z.string() });
@@ -124,12 +135,6 @@ async function rangeResponseError(response: Response, fallback: string): Promise
   const parsed = gitRangeErrorSchema.safeParse(await response.json().catch(() => null));
   return new Error(parsed.success ? parsed.data.error : `${fallback}: ${response.statusText}`);
 }
-const GIT_STATUS_CACHE_TTL_MS = 1200;
-const GIT_REPO_CHECK_CACHE_TTL_MS = 5000;
-const gitStatusCache = new Map<string, { value: GitStatus; expiresAt: number }>();
-const gitStatusInFlight = new Map<string, Promise<GitStatus>>();
-const gitStatusCacheVersions = new Map<string, number>();
-const gitRepoCache = new Map<string, { value: boolean; expiresAt: number }>();
 const gitRepoInFlight = new Map<string, Promise<boolean>>();
 const NETWORK_OPERATION_TRACKING_MAX_ENTRIES = 256;
 const NETWORK_OPERATION_ACTIVE_RETENTION_MS = 15 * 60 * 1000;
@@ -529,25 +534,6 @@ export const gitNetworkOperationSchema = z.discriminatedUnion('state', [
     context.addIssue({ code: 'custom', message: 'Git operation transport does not match its target' });
   }
 });
-
-const normalizeDirectoryKey = (directory: string): string => directory.trim();
-const getDirectoryCacheKey = (runtimeKey: string, directory: string): string =>
-  JSON.stringify([runtimeKey, normalizeDirectoryKey(directory)]);
-const getStatusCacheKey = (runtimeKey: string, directory: string, mode?: 'light'): string =>
-  JSON.stringify([runtimeKey, normalizeDirectoryKey(directory), mode ?? 'full']);
-
-const getStatusCacheVersion = (runtimeKey: string, directory: string): number =>
-  gitStatusCacheVersions.get(getDirectoryCacheKey(runtimeKey, directory)) ?? 0;
-
-const clearGitStatusCache = (runtimeKey: string, directory: string): void => {
-  const key = getDirectoryCacheKey(runtimeKey, directory);
-  gitStatusCacheVersions.set(key, getStatusCacheVersion(runtimeKey, directory) + 1);
-  for (const mode of [undefined, 'light'] as const) {
-    const statusKey = getStatusCacheKey(runtimeKey, directory, mode);
-    gitStatusCache.delete(statusKey);
-    gitStatusInFlight.delete(statusKey);
-  }
-};
 
 const getTrackingKey = (runtimeKey: string, serverRuntimeId: string, operationId: string): string =>
   JSON.stringify([runtimeKey, serverRuntimeId, operationId]);
@@ -1006,12 +992,7 @@ export async function getGitStatus(directory: string, options?: { mode?: 'light'
     throw new Error(`Failed to get git status: ${response.statusText}`);
   }
   const payload = parseGitStatus(await response.json());
-  if (getStatusCacheVersion(runtimeKey, directory) === cacheVersion) {
-    gitStatusCache.set(getStatusCacheKey(runtimeKey, directory, mode), {
-      value: payload,
-      expiresAt: Date.now() + GIT_STATUS_CACHE_TTL_MS,
-    });
-  }
+  cacheGitStatus(runtimeKey, directory, mode, cacheVersion, payload);
   return payload;
 }
 
@@ -1042,16 +1023,7 @@ export async function getPassiveGitStatus(directory: string, options?: { mode?: 
       return parseGitStatus(await response.json());
     });
     const payload = result.isGitRepository === undefined ? result.status : { ...result.status, isGitRepository: result.isGitRepository };
-    if (getStatusCacheVersion(runtimeKey, directory) === cacheVersion) {
-      if (result.isGitRepository !== undefined) gitRepoCache.set(getDirectoryCacheKey(runtimeKey, directory), {
-        value: result.isGitRepository,
-        expiresAt: Date.now() + GIT_REPO_CHECK_CACHE_TTL_MS,
-      });
-      gitStatusCache.set(key, {
-        value: payload,
-        expiresAt: Date.now() + GIT_STATUS_CACHE_TTL_MS,
-      });
-    }
+    cacheGitStatus(runtimeKey, directory, mode, cacheVersion, payload, result.isGitRepository);
     return payload;
   })();
 

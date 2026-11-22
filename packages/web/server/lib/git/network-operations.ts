@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { createGitCredentialBroker, GIT_CREDENTIAL_NONCE_ENV } from './credential-broker.js';
+import { terminateProcessTree } from './network-child-shutdown.js';
 import { isProcessBrokerChild } from './process-broker.js';
 import { helperShellCommand } from './helper-launch.js';
 import { gitLfsCredentialEndpointAliases, normalizeGitRemoteEndpoint, parseGitCredentialReference } from './credential-resolver.js';
@@ -18,7 +19,7 @@ import { createLfsFileScanner, discoverLfs, scanLfsPushObjects, resolveLfsPushCo
 import { checkoutAuxiliaryOf, hydrationError, hydrationFailure, parseHydrationSubmodules, resolveHydrationSubmodule, withDerivedFromRemote } from './hydration-results.js';
 import { fingerprintRemoteUrl, redactRemoteUrl } from '../source-control/url-redaction.js';
 import { birthtimeHoldsStill } from './directory-birthtime.js';
-import { spawnGit, type GitProcess, type StartGit } from '../git-process/index.js';
+import { spawnGit, type GitProcess } from '../git-process/index.js';
 import type { Stats } from 'node:fs';
 import type { BinaryLike } from 'node:crypto';
 import type { LfsEndpoint, LfsObjectEntry } from './lfs-discovery.js';
@@ -348,39 +349,6 @@ const configResetValue = (key: string) => {
   if (normalized.startsWith('http.')) return HTTP_CONFIG_RESETS.get(suffix);
   if (normalized.startsWith('credential.')) return CREDENTIAL_CONFIG_RESETS.get(suffix);
   return undefined;
-};
-
-const terminateProcessTree = (child: GitProcess, options: {
-  platform: NodeJS.Platform; spawnImpl: StartGit; escalationMs: number;
-}) => {
-  if (!child || child.exitCode !== null || child.signalCode) return;
-  if (isProcessBrokerChild(child)) {
-    child.kill();
-    return;
-  }
-  const { platform, spawnImpl, escalationMs } = options;
-  const pid = child.pid;
-  if (pid === undefined || !Number.isInteger(pid)) {
-    child.once('spawn', () => terminateProcessTree(child, options));
-    return;
-  }
-  const signalTree = (force: boolean) => {
-    try {
-      if (platform === 'win32') {
-        spawnImpl('taskkill', ['/pid', String(pid), '/t', ...(force ? ['/f'] : [])], {
-          shell: false, windowsHide: true, stdio: 'ignore',
-        }).unref?.();
-        return;
-      }
-      try { process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM'); } catch { child.kill(force ? 'SIGKILL' : 'SIGTERM'); }
-    } catch { void 0; }
-  };
-  signalTree(false);
-  const timer = setTimeout(() => {
-    if (child.exitCode === null && !child.signalCode) signalTree(true);
-  }, escalationMs);
-  timer.unref?.();
-  child.once('close', () => clearTimeout(timer));
 };
 
 const appendBounded = (chunks: Buffer[], chunk: Buffer, state: { bytes: number }, limit: number) => {

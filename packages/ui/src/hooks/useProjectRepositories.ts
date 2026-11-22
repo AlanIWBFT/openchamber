@@ -17,7 +17,8 @@ import {
 import { sessionEvents } from '@/lib/sessionEvents';
 import { selectNestedReposCompleteness } from '@/stores/nestedRepoDiscovery';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useGitStore, withPassiveStatusReader } from '@/stores/useGitStore';
+import { useGitStore } from '@/stores/useGitStore';
+import { withPassiveStatusReader } from '@/stores/git-status-fetches';
 
 const NO_DIRECTORIES: ReadonlySet<string> = new Set();
 const READS_OF_A_SUPERSEDED_STATUS = 3;
