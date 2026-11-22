@@ -40,10 +40,6 @@ import { ascendingId } from "@/lib/opencode/ids"
 import { mergeSessionDirectoryMetadata, resolveGlobalSessionDirectory, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
 import { loadSessionChildren, loadSessionLineage } from "./session-lineage-loader"
 import { readDescendantSessions, type DescendantSession } from "./session-descendants"
-import { findWorktreeHoldingDirectory } from "@/lib/worktrees/worktreePaths"
-import { createMessageQueueTarget, useMessageQueueStore } from "@/stores/messageQueueStore"
-import { followSessionTabMove } from "@/lib/sessionTabs"
-import { useSessionFoldersStore } from "@/stores/useSessionFoldersStore"
 import { readGlobalSessionLineage } from "@/stores/sessionLineage"
 import { isRestorableOnItsOwn } from "./session-restore-rule"
 import { useConfigStore } from "@/stores/useConfigStore"
@@ -82,7 +78,6 @@ import { isVSCodeRuntime } from "@/lib/desktop"
 import { getErrorStatus, isAmbiguousSendFailure } from "./send-failure-classification"
 import { isFormAlreadySettledError, isFormRequestNotFoundError } from "./form-request-error"
 import { ConnectionLostError } from "./connection-lost-error"
-import { noteSessionMoveEvent, requestSessionMove } from "./session-move-confirmation"
 import { promoteRestoredSessionOrdering } from "./session-ordering"
 import { normalizePath } from "@/lib/pathNormalization"
 import { createOptimisticRollbackPatch, createOptimisticUserMessage, mergeMessages, shouldMarkBusyFromIdle, withoutHistoryOutsideWindow } from "./optimistic"
@@ -98,6 +93,8 @@ import { applyForkInheritance } from "@/lib/sessionForkInheritance"
 import { getSessionGoal } from "@/lib/sessionGoalMetadata"
 import { fetchGoalObjectiveContent, writeGoalObjectiveFile } from "@/lib/goalObjectiveFiles"
 import { messagesFrom } from "./message-ordering"
+import { _childStores, _getDirectory, _enqueueSessionMaterialization, sessionsMutationPatch, sessionMutationPatch, invalidateSessionLoads } from './session-location-actions'
+export { setActionRefs, moveSessionToDirectory, adoptSessionMove } from './session-location-actions'
 
 const SEND_CONFIRMATION_REFETCH_LIMIT = 30
 const MESSAGE_REFETCH_LIMIT = 100
@@ -105,9 +102,6 @@ const SEND_CONFIRMATION_REFETCH_ATTEMPTS = 3
 const SEND_CONFIRMATION_REFETCH_BASE_RETRY_MS = 250
 const SEND_CONFIRMATION_RECONNECT_TIMEOUT_MS = 3000
 const SEND_CONFIRMATION_RECONNECT_POLL_MS = 100
-let _childStores: ChildStoreManager | null = null
-let _getDirectory: () => string = () => ""
-let _enqueueSessionMaterialization: ((directory: string, sessionID: string, messageID: string) => void) | null = null
 type OptimisticAddInput = { sessionID: string; directory?: string | null; message: Message; parts: Part[] }
 type OptimisticRemoveInput = { sessionID: string; directory?: string | null; messageID: string }
 type OptimisticConfirmInput = OptimisticRemoveInput
@@ -117,58 +111,7 @@ let _optimisticRemove: ((input: OptimisticRemoveInput) => void) | null = null
 let _optimisticConfirm: ((input: OptimisticConfirmInput) => void) | null = null
 let _optimisticAdmit: ((input: OptimisticConfirmInput) => void) | null = null
 
-function sessionsMutationPatch(
-  state: ReturnType<DirectoryStoreApi["getState"]>,
-  sessionIds: Iterable<string>,
-  deleted: boolean,
-) {
-  const revision = (state.sessionRevision ?? 0) + 1
-  const sessionEventRevision = { ...(state.sessionEventRevision ?? {}) }
-  const sessionDeletedRevision = { ...(state.sessionDeletedRevision ?? {}) }
-  for (const sessionId of sessionIds) {
-    if (deleted) {
-      sessionDeletedRevision[sessionId] = revision
-      delete sessionEventRevision[sessionId]
-    } else {
-      sessionEventRevision[sessionId] = revision
-      delete sessionDeletedRevision[sessionId]
-    }
-  }
-  return {
-    sessionListSource: "live" as const,
-    sessionRevision: revision,
-    sessionEventRevision,
-    sessionDeletedRevision,
-  }
-}
-
-function sessionMutationPatch(
-  state: ReturnType<DirectoryStoreApi["getState"]>,
-  sessionId: string,
-  deleted: boolean,
-) {
-  return sessionsMutationPatch(state, [sessionId], deleted)
-}
-
-function invalidateSessionLoads(sessionId: string, directories: Iterable<string | null | undefined>): void {
-  const loader = getImperativeSessionMessageLoader()
-  if (!loader) return
-  for (const directory of new Set(directories)) {
-    if (directory) loader.invalidateSession({ directory, sessionID: sessionId })
-  }
-}
-
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-export function setActionRefs(
-  childStores: ChildStoreManager,
-  getDirectory: () => string,
-  enqueueSessionMaterialization?: (directory: string, sessionID: string, messageID: string) => void,
-) {
-  _childStores = childStores
-  _getDirectory = getDirectory
-  _enqueueSessionMaterialization = enqueueSessionMaterialization ?? null
-}
 
 export function setOptimisticRefs(
   add: (input: OptimisticAddInput) => void,
@@ -266,191 +209,6 @@ export function mirrorSessionIntoLiveStores(session: Session, directory?: string
   updateLiveSession(session)
 }
 
-function moveRecordEntries<T>(
-  source: Record<string, T>,
-  destination: Record<string, T>,
-  keys: Iterable<string>,
-): { source: Record<string, T>; destination: Record<string, T> } {
-  let nextSource = source
-  let nextDestination = destination
-
-  for (const key of keys) {
-    if (!Object.prototype.hasOwnProperty.call(source, key)) continue
-    if (nextSource === source) nextSource = { ...source }
-    if (nextDestination === destination) nextDestination = { ...destination }
-    nextDestination[key] = source[key]
-    delete nextSource[key]
-  }
-
-  return { source: nextSource, destination: nextDestination }
-}
-
-function reconcileSessionMove(
-  session: Session,
-  sourceDirectory: string,
-  destinationDirectory: string,
-): Session {
-  const stores = _childStores
-  const sourceStore = stores?.getChild(sourceDirectory)
-  const destinationStore = stores?.ensureChild(destinationDirectory, { bootstrap: false })
-  const sourceState = sourceStore?.getState()
-  const destinationState = destinationStore?.getState()
-  const liveSession = sourceState?.session.find((candidate) => candidate.id === session.id)
-  const adoptedSession = liveSession
-    ? undefined
-    : destinationState?.session.find((candidate) => candidate.id === session.id)
-  const movedSession: Session = {
-    ...(adoptedSession ?? mergeSessionDirectoryMetadata(session, liveSession)),
-    directory: destinationDirectory,
-  }
-
-  if (!destinationStore || !destinationState || sourceStore === destinationStore) {
-    return movedSession
-  }
-
-  const destinationSessionIndex = destinationState.session.findIndex((candidate) => candidate.id === session.id)
-  const destinationSessions = [...destinationState.session]
-  if (destinationSessionIndex === -1) destinationSessions.push(movedSession)
-  else destinationSessions[destinationSessionIndex] = movedSession
-
-  if (!sourceStore || !sourceState) {
-    destinationStore.setState({
-      session: destinationSessions,
-      sessionTotal: destinationSessionIndex === -1
-        ? destinationState.sessionTotal + 1
-        : destinationState.sessionTotal,
-    })
-    return movedSession
-  }
-
-  const sourceContainsSession = sourceState.session.some((candidate) => candidate.id === session.id)
-  const status = moveRecordEntries(sourceState.session_status, destinationState.session_status, [session.id])
-  const permissions = moveRecordEntries(sourceState.permission, destinationState.permission, [session.id])
-  const forms = moveRecordEntries(sourceState.form, destinationState.form, [session.id])
-  const messages = moveRecordEntries(sourceState.message, destinationState.message, [session.id])
-  const messageIds = sourceState.message[session.id]?.map((message) => message.id) ?? []
-  const parts = moveRecordEntries(sourceState.part, destinationState.part, messageIds)
-
-  sourceStore.setState({
-    session: sourceState.session.filter((candidate) => candidate.id !== session.id),
-    sessionTotal: sourceContainsSession ? Math.max(0, sourceState.sessionTotal - 1) : sourceState.sessionTotal,
-    session_status: status.source,
-    permission: permissions.source,
-    form: forms.source,
-    message: messages.source,
-    part: parts.source,
-    ...sessionMutationPatch(sourceState, session.id, true),
-  })
-  destinationStore.setState({
-    session: destinationSessions,
-    sessionTotal: destinationSessionIndex === -1
-      ? destinationState.sessionTotal + 1
-      : destinationState.sessionTotal,
-    session_status: status.destination,
-    permission: permissions.destination,
-    form: forms.destination,
-    message: messages.destination,
-    part: parts.destination,
-    ...sessionMutationPatch(destinationState, session.id, false),
-  })
-
-  return movedSession
-}
-
-export async function moveSessionToDirectory(
-  session: Session,
-  sourceDirectory: string,
-  destinationDirectory: string,
-  isCurrent?: () => boolean,
-): Promise<string> {
-  const confirmed = await requestSessionMove(session.id, () => opencodeClient.moveSession(session.id, destinationDirectory))
-
-  if ((isCurrent && !isCurrent()) || confirmed) return confirmed ?? destinationDirectory
-
-  return relocateSession(session, sourceDirectory, destinationDirectory).directory
-}
-
-export function adoptSessionMove(sessionId: string, sourceDirectory: string, destinationDirectory: string): void {
-  const session = _childStores?.getChild(sourceDirectory)?.getState().session.find((candidate) => candidate.id === sessionId)
-    ?? _childStores?.getChild(destinationDirectory)?.getState().session.find((candidate) => candidate.id === sessionId)
-    ?? useGlobalSessionsStore.getState().entityById.get(sessionId)
-  noteSessionMoveEvent(sessionId, destinationDirectory)
-  if (!session) {
-    // Events can precede the first session detail. Retire that pending read
-    // even without a record, and let the destination recover its transcript.
-    const sourceStore = _childStores?.getChild(sourceDirectory)
-    _childStores?.ensureChild(destinationDirectory, { bootstrap: false })
-    invalidateSessionLoads(sessionId, [sourceDirectory, destinationDirectory])
-    if (sourceStore) {
-      sourceStore.setState(sessionMutationPatch(sourceStore.getState(), sessionId, true))
-    }
-    dropSessionLiveStateOutside(sessionId, destinationDirectory)
-    registerSessionDirectory(sessionId, destinationDirectory)
-    useSessionUIStore.getState().setSessionDirectory(sessionId, destinationDirectory)
-    return
-  }
-  relocateSession(session, sourceDirectory, destinationDirectory)
-}
-
-function withNewRequests<T extends { id: string }>(current: T[], incoming: T[] | undefined) {
-  const added = incoming?.filter((request) => !current.some((existing) => existing.id === request.id)) ?? []
-  return added.length > 0 ? [...current, ...added] : current
-}
-
-function dropSessionLiveStateOutside(sessionId: string, ownerDirectory: string): void {
-  const stores = _childStores
-  const owner = stores?.getChild(ownerDirectory)
-  if (!stores || !owner) return
-  let permissions = owner.getState().permission[sessionId] ?? []
-  let forms = owner.getState().form[sessionId] ?? []
-  for (const store of stores.children.values()) {
-    if (store === owner) continue
-    const state = store.getState()
-    const holdsSession = [state.message, state.session_status, state.permission, state.form]
-      .some((record) => Object.prototype.hasOwnProperty.call(record, sessionId))
-      || Object.values(state.part).some((parts) => parts?.some((part) => part.sessionID === sessionId))
-    if (!holdsSession) continue
-    permissions = withNewRequests(permissions, state.permission[sessionId])
-    forms = withNewRequests(forms, state.form[sessionId])
-    const draft = {
-      message: { ...state.message },
-      part: { ...state.part },
-      session_status: { ...state.session_status },
-      permission: { ...state.permission },
-      form: { ...state.form },
-    }
-    dropSessionCaches(draft, [sessionId])
-    store.setState(draft)
-  }
-  const ownerState = owner.getState()
-  if (permissions.length > 0 && permissions !== ownerState.permission[sessionId]) {
-    owner.setState({ permission: { ...ownerState.permission, [sessionId]: permissions } })
-  }
-  if (forms.length > 0 && forms !== ownerState.form[sessionId]) {
-    owner.setState({ form: { ...ownerState.form, [sessionId]: forms } })
-  }
-}
-
-function relocateSession(session: Session, sourceDirectory: string, destinationDirectory: string): Session {
-  invalidateSessionLoads(session.id, [sourceDirectory, destinationDirectory])
-  const moved = reconcileSessionMove(session, sourceDirectory, destinationDirectory)
-  dropSessionLiveStateOutside(session.id, destinationDirectory)
-  registerSessionDirectory(session.id, destinationDirectory)
-  const ui = useSessionUIStore.getState()
-  ui.setSessionDirectory(session.id, destinationDirectory)
-  const destinationWorktree = findWorktreeHoldingDirectory(
-    [...ui.availableWorktreesByProject.values()].flat(),
-    destinationDirectory,
-  )
-  ui.setWorktreeMetadata(session.id, destinationWorktree ?? null, destinationDirectory)
-  useSessionFoldersStore.getState().followSessionMove(session.id, destinationDirectory, destinationWorktree?.path ?? null)
-  useGlobalSessionsStore.getState().upsertSession(moved)
-  const queueTarget = createMessageQueueTarget(session.id, destinationDirectory)
-  if (queueTarget) useMessageQueueStore.getState().followSessionMove(queueTarget)
-  followSessionTabMove(session.id, destinationDirectory)
-  return moved
-}
-
 function dir() {
   return _getDirectory() || undefined
 }
@@ -514,7 +272,7 @@ type SessionListSnapshot = {
   directory: string
 }
 
-type DirectoryStoreApi = ReturnType<ChildStoreManager["ensureChild"]>
+export type DirectoryStoreApi = ReturnType<ChildStoreManager["ensureChild"]>
 
 export type SessionLiveActivity = "unknown" | "idle" | "active"
 
@@ -1394,7 +1152,6 @@ function cleanupSessionDataInLiveStores(sessionIds: readonly string[]): void {
       || current.permission[sessionId] !== undefined
       || current.form[sessionId] !== undefined,
     )
-    // Even an empty store can have a pre-deletion list request in flight.
     const revision = sessionsMutationPatch(current, sessionIds, true)
     if (applicable.length === 0) {
       store.setState(revision)
@@ -1413,7 +1170,6 @@ function cleanupSessionDataInLiveStores(sessionIds: readonly string[]): void {
   }
 }
 
-/** Commit a server-confirmed deletion without crossing the captured runtime. */
 function finalizeConfirmedSessionDeletion(
   sessionId: string,
   deletedSessionIds: readonly string[],
@@ -1735,8 +1491,6 @@ async function restoreArchivedSession(
     if (store) {
       const before = store.getState()
       const sdk = opencodeClient.getSdkClient()
-      // The restore already committed. A rejected status read is unknown, not
-      // an action failure or a reason to mark this session idle.
       await readDirectoryStatusSnapshot(store, () => opencodeClient.getActiveSessionStatuses(sessionDirectory), (statuses) => {
         if (isStaleRuntime(expectedRuntimeKey) || opencodeClient.getSdkClient() !== sdk
           || !sessionDirectory || _childStores?.getChild(sessionDirectory) !== store) return false
@@ -1994,11 +1748,7 @@ export async function optimisticSend(input: {
     assertRuntimeUnchanged()
     requestSent = true
     await input.send(messageID, context)
-    // A completed send still succeeded at its original runtime. Its previews
-    // must not be removed from a replacement store, including a round-trip switch.
     if (!isCurrentRuntime() || opencodeClient.getSdkClient() !== sdk || (targetDirectory && _childStores?.getChild(targetDirectory) !== store)) return
-    // These are previews of inline prompt context. Their canonical synthetic
-    // message IDs are assigned by OpenCode when the owning prompt is delivered.
     for (const optimisticID of optimisticIDs) {
       if (optimisticID === messageID) continue
       optimisticRemove({ sessionID: input.sessionId, directory: targetDirectory, messageID: optimisticID })
@@ -2049,8 +1799,6 @@ export async function optimisticSend(input: {
     recordSendFailure(failureRecord)
     console.warn("[session-actions] prompt send rejected; rolling back optimistic message", failureRecord)
 
-    // Admission commits the revert atomically. A lost response may still have
-    // committed it even when confirmation could not find the delivered prompt.
     const revertStaged = revertMessageID && ambiguousFailure
       ? await opencodeClient.getSession(input.sessionId, targetDirectory).then((record) => !!record.revert, () => true)
       : true
@@ -2660,11 +2408,7 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
 
   const status = initialState.session_status[sessionId]
   if (status && status.type !== "idle") {
-    try {
-      await opencodeClient.abortSession(sessionId, directory)
-    } catch {
-      // The stage request checks whether the session can be reverted.
-    }
+    await opencodeClient.abortSession(sessionId, directory).catch(() => false)
   }
   assertCurrent()
   const contextLoaded = targetMsg.role !== "user" || await ensureSessionMessageRequirement(sessionId, { kind: "message-context", messageID: messageId })
@@ -2682,13 +2426,10 @@ async function stageRevertToMessage(sessionId: string, messageId: string): Promi
       const record = await opencodeClient.getSessionMessage(sessionId, messageId, directory)
       assertCurrent()
 
-      // Prefer an event that arrived while the exact read was in flight.
       const refreshed = store.getState()
       parts = Object.hasOwn(refreshed.part, messageId) ? refreshed.part[messageId] ?? [] : record.parts
     } catch (error) {
       assertCurrent()
-      // Missing parts are already an exceptional cache/data state. Keep this
-      // fallback best-effort: one exact read, no pagination or retry loop.
       console.error("[sync] Failed to load revert target parts", { sessionId, messageId, error })
     }
   }

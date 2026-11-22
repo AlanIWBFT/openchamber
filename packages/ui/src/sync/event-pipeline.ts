@@ -1,9 +1,8 @@
-
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client"
 import { z } from "zod"
 import { openchamberNotificationSchema } from "@/lib/notifications/notificationShapes"
 import { opencodeClient } from "@/lib/opencode/client"
-import { GLOBAL_EVENT_DIRECTORY, hostTurnStart, routeWireEvent, syncEventSessionID, type SyncEvent } from "@/lib/opencode/events"
+import { GLOBAL_EVENT_DIRECTORY, hostTurnStart, routeWireEvent, type SyncEvent } from "@/lib/opencode/events"
 import { createTurnBoundaryOrder, wireEventSchema, type StaleWireEventCheck } from "@/lib/opencode/wire-admission"
 import { compact, type Metadata, type SessionStatus } from "@/lib/opencode/model"
 import { getRuntimeUrlResolver } from "@/lib/runtime-url"
@@ -16,6 +15,7 @@ import { isServerOffline } from "@/lib/server-offline"
 import { spaceCreationStepSchema, spaceTaskTitleSchema, type SpaceTaskTitle } from "@/lib/spaces/spaces-api"
 import { workflowRunSchema } from "@/lib/workflows/model"
 import { syncDebug } from "./debug"
+import { clearSupersededEvents } from "./event-coalescing"
 import { countSyncPerformance } from "./performance-diagnostics"
 import { globalEventWsQuery, messageStreamHeartbeatIntervalMs } from "./message-stream-heartbeat"
 
@@ -315,19 +315,6 @@ type AttemptAbortReason =
   | `${"ws" | "sse"}_${string}`
   | null
 
-function clearPartDeltaCoalescing(queue: DirectoryQueue, messageID: string, partID?: string) {
-  const prefix = partID ? `message.part.delta:${messageID}:${partID}:` : `message.part.delta:${messageID}:`
-  for (const key of queue.coalesced.keys()) {
-    if (key.startsWith(prefix)) queue.coalesced.delete(key)
-  }
-}
-
-function clearSessionCoalescing(queue: DirectoryQueue, sessionID: string) {
-  for (const [key, index] of queue.coalesced) {
-    if (syncEventSessionID(queue.queue[index]) === sessionID) queue.coalesced.delete(key)
-  }
-}
-
 function coalesceKey(event: SyncEvent): string | undefined {
   switch (event.type) {
     case "session.status":
@@ -561,26 +548,7 @@ export function createEventPipeline(input: EventPipelineInput): EventPipeline {
     const routedDirectory = routeDirectory?.(directory, event) || directory
     const d = getOrCreateDir(routedDirectory)
 
-    if (event.type === "message.part.updated") {
-      clearPartDeltaCoalescing(d, event.properties.part.messageID, event.properties.part.id)
-    } else if (event.type === "message.parts.replaced" || event.type === "message.removed") {
-      clearPartDeltaCoalescing(d, event.properties.messageID)
-      if (event.type === "message.removed") d.coalesced.delete(`message.patched:${event.properties.sessionID}:${event.properties.messageID}`)
-    } else if (event.type === "message.updated") {
-      // A retry can restart the same assistant ID. Its later completion must
-      // not merge into a patch queued before the restart.
-      d.coalesced.delete(`message.patched:${event.properties.info.sessionID}:${event.properties.info.id}`)
-    }
-
-    const archiveChanged = event.type === "session.patched" && event.properties.patch.time?.archived !== undefined
-    if (event.type === "session.created" || event.type === "session.deleted" || event.type === "session.revert.committed" || archiveChanged) {
-      // Session lifetime changes are barriers only for that session's work.
-      const sessionID = syncEventSessionID(event)
-      if (sessionID) clearSessionCoalescing(d, sessionID)
-    } else if (event.type === "session.idle" || event.type === "session.error") {
-      d.coalesced.delete(`session.status:${event.properties.sessionID}`)
-    }
-
+    clearSupersededEvents(d, event)
     const key = coalesceKey(event)
     if (key) {
       const index = d.coalesced.get(key)

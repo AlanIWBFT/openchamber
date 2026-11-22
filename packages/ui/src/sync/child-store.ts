@@ -8,6 +8,7 @@ import { normalizePath } from "@/lib/pathNormalization"
 import { startSessionLoadPerformanceEvent } from "./session-load-performance"
 import { countSyncPerformance } from "./performance-diagnostics"
 import { isFilesystemError } from "@/lib/api/files-errors"
+import { holdsLiveState, ownsAnySession } from './directory-ownership'
 
 export type DirectoryStore = State & {
   patch: (partial: Partial<State>) => void
@@ -282,20 +283,6 @@ type RunningBootstrap = QueuedBootstrap & {
 type ManualBootstrapDemand = {
   demand: DirectoryBootstrapDemand
   revision: number
-}
-
-function holdsLiveState(state: State | undefined): boolean {
-  if (!state) return false
-  if (hasPendingBlockingRequests(state)) return true
-  for (const status of Object.values(state.session_status ?? {})) {
-    if (status && status.type !== "idle") return true
-  }
-  return false
-}
-
-function ownsAnySession(state: State, sessionIDs: ReadonlySet<string>): boolean {
-  if (state.session.some((session) => sessionIDs.has(session.id))) return true
-  return Object.keys(state.session_status ?? {}).some((sessionID) => sessionIDs.has(sessionID))
 }
 
 function createDirectoryStore(directory: string, seedSessions: boolean): StoreApi<DirectoryStore> {

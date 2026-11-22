@@ -1612,6 +1612,8 @@ Retry actions and classified retry errors survive host and message projection. A
 
 ## Session message loading
 
+`SessionMessageLoader` owns the current runtime, load generation and coverage. Its page reader resolves the SDK at read time, including on retry, so reconfiguration cannot leave it bound to the old backend. Publication still checks the generation and reconciles against the live snapshot.
+
 The event pipeline's reconnect callback carries `replayReset`. A global WS
 `ready` frame with that flag means the server's bounded replay suffix no longer
 covers the client cursor. The pipeline clears that cursor and the sync provider
