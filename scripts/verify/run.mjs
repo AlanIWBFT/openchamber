@@ -193,16 +193,28 @@ const WARMUP = [
   { do: "see", on: "files.row", path: "src", timeout: 60 },
 ]
 
-const warmUp = async ({ stand, browser, vocabulary, outDir }) => {
+const warmUp = async ({ stand, browser, vocabulary, outDir, log, retryFile }) => {
   const page = await browser.newPage()
   const ctx = { page, stand, vocabulary, vars: { project: stand.project }, background: [], defaultModel: DEFAULT_MODEL }
   try {
-    for (const step of WARMUP) await runStep(step, ctx)
+    for (const step of WARMUP) {
+      try {
+        await runStep(step, ctx)
+      } catch (error) {
+        if (!retryFile || process.platform !== "win32" || step.on !== "diff.added") throw error
+        const timedOut = await page.evaluate(`document.querySelector("[data-diff-virtual-content]")?.innerText.includes("Timed out after 15000ms")`)
+        if (!timedOut) throw error
+        log("cold diff timed out; retrying the warm-up file")
+        await runStep({ do: "click", on: "diff.button", text: "Retry", exact: true }, ctx)
+        await runStep(step, ctx)
+      }
+    }
   } catch (error) {
     const shot = join(outDir, "warm-up-failure.png")
     const shown = await page.screenshot(shot).then(() => `\n     ${relative(REPO_ROOT, shot)}`, () => "")
     const errors = [...new Set(page.consoleErrors)].slice(0, 5).map((line) => `\n     page error: ${line}`).join("")
     throw new Error(`The warm-up failed: ${error.message}${shown}${errors}`, { cause: error })
+
   } finally {
     await page.dispose()
   }
@@ -394,7 +406,7 @@ const main = async () => {
     browser = await browserStarting
     const reset = await stand.reset()
     if (reset?.failure) throw new Error(reset.failure)
-    await warmUpOrRetry(() => warmUp({ stand, browser, vocabulary, outDir }), () => stand.reset(), { retry: options.retryFailed, log })
+    await warmUpOrRetry(() => warmUp({ stand, browser, vocabulary, outDir, log, retryFile: !options.retryFailed }), () => stand.reset(), { retry: options.retryFailed, log })
     refuseHosted("The warm-up")
     log(`warmed up after ${Math.round((Date.now() - startedAt) / 1000)}s`)
     for (let round = 1; round <= options.repeat; round += 1) {
