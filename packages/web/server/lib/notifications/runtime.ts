@@ -26,6 +26,8 @@ import {
   notificationTexts,
   withTemplateDefaults,
 } from './template-locales.js';
+import type { NotificationTriggerEvent, ChannelNotice, ShareAnswerNotice, ShareAnswerBatch } from './notification-events.js';
+export type { NotificationTriggerEvent, ShareAnswerNotice } from './notification-events.js';
 
 type TemplateRuntime = ReturnType<typeof createNotificationTemplateRuntime>;
 type TriggerSource = Pick<SessionActivityOptions, 'buildOpenCodeUrl' | 'getOpenCodeAuthHeaders'> & {
@@ -33,14 +35,14 @@ type TriggerSource = Pick<SessionActivityOptions, 'buildOpenCodeUrl' | 'getOpenC
   isSpace?: boolean;
 };
 type WindowFocusResolver = () => boolean;
-type JsonField = JsonValue | undefined;
-type Timer = ReturnType<typeof setTimeout>;
+export type JsonField = JsonValue | undefined;
+export type Timer = ReturnType<typeof setTimeout>;
 
 interface PermissionPrefixes {
   [action: string]: string | { toString(): string } | undefined;
 }
 
-interface TriggerInfo extends NotificationTemplateInfo {
+export interface TriggerInfo extends NotificationTemplateInfo {
   id?: JsonField;
   sessionID?: JsonField;
   sessionId?: JsonField;
@@ -49,50 +51,6 @@ interface TriggerInfo extends NotificationTemplateInfo {
   role?: JsonField;
   finish?: JsonField;
   error?: JsonField;
-}
-
-export interface NotificationTriggerEvent extends NotificationTemplateEvent {
-  properties?: NonNullable<NotificationTemplateEvent['properties']> & {
-    info?: TriggerInfo;
-    sessionID?: JsonField;
-    sessionId?: JsonField;
-    status?: { type?: JsonField } | null;
-    turnStartedAt?: JsonField;
-    turnEnded?: JsonField;
-    turnEndedAt?: number;
-    form?: { id?: JsonField; title?: JsonField; fields?: JsonField } | null;
-    page?: { id?: JsonField; title?: JsonField } | null;
-    formID?: JsonField;
-    pageID?: JsonField;
-    aborted?: JsonField;
-    error?: JsonField;
-    requestID?: JsonField;
-    requestId?: JsonField;
-    id?: JsonField;
-    action?: JsonField;
-    resources?: JsonField;
-    message?: JsonField;
-  };
-}
-
-type ChannelNotice = Pick<TriggerPushPayload, 'title' | 'body' | 'tag'> & {
-  kind: NotificationKind;
-  sessionId?: string | undefined;
-  directory?: string | undefined;
-  sessionName?: string;
-};
-
-export interface ShareAnswerNotice {
-  sessionId: string;
-  label: string;
-  title: string;
-  summary: string;
-}
-
-interface ShareAnswerBatch {
-  answers: (ShareAnswerNotice & { woken: boolean })[];
-  firstAt: number;
-  timer: Timer | null;
 }
 
 interface SettleNotice {

@@ -121,7 +121,7 @@ describe('session todos', () => {
     let stopped = false;
     const stopping = runtime.stop().then(() => { stopped = true; });
     try {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise(setImmediate);
       expect(requestSignal.aborted).toBe(true);
       expect(stopped).toBe(false);
     } finally {

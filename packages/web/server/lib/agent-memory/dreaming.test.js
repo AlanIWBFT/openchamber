@@ -195,7 +195,7 @@ describe('a pass', () => {
       let stopped = false;
       const stopping = Promise.resolve(runtime.stop({ deadline: Date.now() + 5000 })).then(() => { stopped = true; });
       try {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise(setImmediate);
         expect(stopped).toBe(false);
       } finally {
         release.resolve();

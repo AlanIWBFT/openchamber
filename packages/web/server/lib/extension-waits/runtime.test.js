@@ -223,7 +223,7 @@ describe('createExtensionWaitsRuntime', () => {
     let flushed = false;
     const flushing = runtime.flush().then(() => { flushed = true; });
     try {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise(setImmediate);
       expect(flushed).toBe(false);
     } finally {
       gate.resolve();
