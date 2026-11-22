@@ -12,7 +12,7 @@ import type { JsonValue, NotificationPayload, StoredSessionMetadata } from './co
 import { createPushTags, isPluginTag, keepNewest, OPEN_PUSH_TAGS_LIMIT, type PushClaim, type PushTagsStore } from './push-tags.js';
 import { createPluginPush } from './plugin-push.js';
 import { createPushFanout, type NotificationKind, type PushOptions, type TriggerPushPayload } from './push-fanout.js';
-import type { createNotificationTemplateRuntime, NotificationTemplateEvent, NotificationTemplateInfo } from './template-runtime.js';
+import type { createNotificationTemplateRuntime, NotificationTemplateInfo } from './template-runtime.js';
 import type { createNotificationEmitterRuntime } from './emitter-runtime.js';
 import type { createApnsRuntime } from './apns-runtime.js';
 import type { NotificationMessageSettings } from './message.js';

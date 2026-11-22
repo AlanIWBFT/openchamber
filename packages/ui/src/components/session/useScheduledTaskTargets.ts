@@ -22,7 +22,7 @@ export function useScheduledTaskTargets({ open, projectId }: { open: boolean; pr
   const candidatesRef = React.useRef(candidates);
   candidatesRef.current = candidates;
   const [stored, setEligibility] = React.useState<Eligibility>({ status: 'idle' });
-  const eligibility: Eligibility = stored.status === 'ready' && stored.projectId !== projectId ? { status: 'loading' } : stored;
+  const eligibility = React.useMemo<Eligibility>(() => stored.status === 'ready' && stored.projectId !== projectId ? { status: 'loading' } : stored, [stored, projectId]);
   const [attempt, setAttempt] = React.useState(0);
 
   React.useEffect(() => {
