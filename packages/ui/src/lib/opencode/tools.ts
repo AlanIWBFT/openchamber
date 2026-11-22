@@ -4,30 +4,15 @@ import { z } from "zod"
 import type { JsonValue, Metadata, ToolInput, ToolState } from "./model"
 import { opencodeNamespaceTool } from "./opencode-namespace-tools"
 import { normalizeToolName, type ToolName } from "./tool-name"
+import { OPENCODE_TOOLS } from "./builtin-tool-names"
+import { soleRawCall } from "./script-calls"
+export { lastExecuteToolCall } from "./script-calls"
 import { commandPreview, labelPreview } from "./toolRowPreview"
 import { booleanish, optionalCount, optionalText } from "./toolInputSchemas"
 
 export { normalizeToolName, opencodeNamespaceTool, type ToolName }
 
-export const OPENCODE_TOOLS = {
-  edit: "edit",
-  execute: "execute",
-  glob: "glob",
-  grep: "grep",
-  patch: "patch",
-  question: "question",
-  read: "read",
-  shell: "shell",
-  skill: "skill",
-  subagent: "subagent",
-  todowrite: "todowrite",
-  webfetch: "webfetch",
-  websearch: "websearch",
-  write: "write",
-  sessionRename: "session_rename",
-  sessionMove: "session_move",
-  models: "models",
-} as const
+export { OPENCODE_TOOLS }
 
 type OpencodeToolName = (typeof OPENCODE_TOOLS)[keyof typeof OPENCODE_TOOLS]
 
@@ -271,32 +256,7 @@ export function executeToolCalls(metadata: Metadata | undefined): ExecuteToolCal
   return parsed
 }
 
-const executeRawCallSchema = z
-  .object({
-    toolCalls: z
-      .array(z.object({ tool: optionalText, status: optionalText, input: z.json().optional().catch(undefined) }).nullable().catch(null))
-      .optional()
-      .catch(undefined),
-    error: z.boolean().optional().catch(undefined),
-  })
-  .catch({})
-
-export function lastExecuteToolCall(metadata: Metadata | undefined): { tool: string; input?: JsonValue } | undefined {
-  const calls = executeRawCallSchema.parse(metadata ?? {}).toolCalls ?? []
-  for (let index = calls.length - 1; index >= 0; index -= 1) {
-    const call = calls[index]
-    if (call?.tool) return { tool: call.tool, input: call.input }
-  }
-  return undefined
-}
-
 type SoleCall = { tool: string; input: { [key: string]: JsonValue }; status: string | undefined }
-
-function soleRawCall(metadata: Metadata | undefined): { tool: string; input?: JsonValue; status?: string } | undefined {
-  const calls = executeRawCallSchema.parse(metadata ?? {}).toolCalls ?? []
-  if (calls.length !== 1 || !calls[0]?.tool) return undefined
-  return { ...calls[0], tool: calls[0].tool }
-}
 
 function soleCallAs(tool: string, { input, status }: { input?: JsonValue; status?: string }): SoleCall {
   return { tool, input: input && typeof input === "object" && !Array.isArray(input) ? input : {}, status }
@@ -321,7 +281,7 @@ const BUILT_IN_TOOLS = new Set<string>(Object.values(OPENCODE_TOOLS))
 export function soleDirectCall(metadata: Metadata | undefined): SoleCall | undefined {
   const call = soleRawCall(metadata)
   if (!call || call.status !== "completed" || CODE_MODE_HELPERS.has(call.tool)) return undefined
-  if (executeRawCallSchema.parse(metadata ?? {}).error) return undefined
+  if (metadata?.error === true) return undefined
   const tool = directToolName(call.tool)
   return BUILT_IN_TOOLS.has(normalizeToolName(tool)) ? undefined : soleCallAs(tool, call)
 }
