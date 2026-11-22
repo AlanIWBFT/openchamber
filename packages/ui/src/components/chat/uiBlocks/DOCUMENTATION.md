@@ -194,4 +194,4 @@ A new source clears a drawing failure while preserving a working tree. Streaming
 
 ### Why answer summaries omit send controls and keep full data separately
 
-A form's Send and a lone button beneath fields only dispatch the values, so naming them adds no answer information. The server limits the summary's length, while the answer data retains the full values.
+A form's Send and a lone button beneath fields only dispatch the values, so naming them adds no answer information. When the note is the whole answer, the summary puts the form's questions before it and leaves room for the note within the server's length limit. The answer data retains the full values and note.

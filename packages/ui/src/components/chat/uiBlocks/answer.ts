@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { BlockField } from './catalog';
+import type { BlockField, blockPageForm } from './catalog';
 
 const fieldValue = z.union([z.string(), z.array(z.string())]);
 export type UiBlockFieldValue = z.infer<typeof fieldValue>;
@@ -97,15 +97,27 @@ export function describeUiBlockReplyAnswer(fields: BlockField[], data: UiBlockRe
   return lines.join('\n');
 }
 
-export function describeUiBlockAnswer(fields: BlockField[], data: UiBlockAnswerData, noteLabel: string, withButton = true): string {
-  const lines = withButton && data.button ? [data.value ? `${data.button} · ${data.value}` : data.button] : [];
+export function describeUiBlockAnswer(fields: BlockField[], data: UiBlockAnswerData, noteLabel: string, withButton = true, pageForm?: () => ReturnType<typeof blockPageForm>): string {
+  const button = data.button && data.value ? `${data.button} · ${data.value}` : data.button;
+  const lines = withButton && button ? [button] : [];
   for (const field of fields) {
     const text = fieldText(data.values[field.name]);
     const note = data.notes?.[field.name];
     if (text) lines.push(fieldLine(field.label, text));
     if (note) lines.push(`${field.label} · ${noteLabel}: ${note}`);
   }
-  if (data.note) lines.push(`${noteLabel}: ${data.note}`);
+  if (data.note) {
+    const note = `${noteLabel}: ${data.note}`;
+    if (lines.length === 0 && pageForm) {
+      const { questions, buttonCount } = pageForm();
+      if (buttonCount > 1 && button) lines.push(button);
+      else if (questions.length) {
+        const questionLimit = Math.max(MAX_PAGE_SUMMARY_LENGTH / 2, MAX_PAGE_SUMMARY_LENGTH - note.length - 1);
+        lines.push(limitSummary(questions.join('\n'), questionLimit));
+      }
+    }
+    lines.push(note);
+  }
   return lines.join('\n');
 }
 
@@ -126,6 +138,11 @@ export const pageAnswerNamesButton = (decisionCount: number, fieldCount: number)
 
 export const MAX_PAGE_SUMMARY_LENGTH = 500;
 
-export const pageAnswerSummary = (summary: string): string => (
-  summary.length > MAX_PAGE_SUMMARY_LENGTH ? `${summary.slice(0, MAX_PAGE_SUMMARY_LENGTH - 1)}…` : summary
-);
+const limitSummary = (summary: string, limit: number): string => {
+  if (summary.length <= limit) return summary;
+  const end = limit - 1;
+  const splitsPair = (summary.codePointAt(end - 1) ?? 0) > 0xffff;
+  return `${summary.slice(0, splitsPair ? end - 1 : end)}…`;
+};
+
+export const pageAnswerSummary = (summary: string): string => limitSummary(summary, MAX_PAGE_SUMMARY_LENGTH);

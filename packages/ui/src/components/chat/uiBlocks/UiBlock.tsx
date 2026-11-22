@@ -24,7 +24,7 @@ import { FormContext, useBlockProps, type Chosen, type FormState, type NodeProps
 import { Choice } from './ChoiceField';
 import { dispatchTabStep } from '../lib/scroll/timelineScrollIntent';
 import {
-  answeringFrame, NO_EXTENSION_BLOCKS, type ExtensionBlocks, blockDecisions, blockFields, cardDecision, DEFAULT_TIME, decisionOf, decisionTitles, blockName, blockNode, blockPath, blockProps, noteSlot, parseUiBlock, sliderStart, type BlockName, type BlockPath, type BlockValue, tones,
+  answeringFrame, NO_EXTENSION_BLOCKS, type ExtensionBlocks, blockDecisions, blockFields, blockPageForm, cardDecision, DEFAULT_TIME, decisionOf, decisionTitles, blockName, blockNode, blockPath, blockProps, noteSlot, parseUiBlock, sliderStart, type BlockName, type BlockPath, type BlockValue, tones,
 } from './catalog';
 import {
   answerFieldNotes,
@@ -1347,8 +1347,8 @@ export function UiBlock({ source, complete, host = noHost, onNotDrawn, actions, 
     const data = pageData(button, value);
     if (button !== undefined) setChosen(new Map([[value ?? '', button]]));
     const namesButton = button !== undefined && pageAnswerNamesButton(decisions.length, fields.length);
-    void deliver(() => submit({ summary: describeUiBlockAnswer(fields, data, t('chat.uiBlock.note.label'), namesButton), data }));
-  }, [decisions.length, deliver, disabled, fields, host, pageData, t]);
+    void deliver(() => submit({ summary: describeUiBlockAnswer(fields, data, t('chat.uiBlock.note.label'), namesButton, root ? () => blockPageForm(root) : undefined), data }));
+  }, [decisions.length, deliver, disabled, fields, host, pageData, root, t]);
   const extensionContext = React.useMemo(() => ({
     blocks: extensionBlocks,
     complete,
