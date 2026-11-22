@@ -60,6 +60,25 @@ const accessErrorMessage = (label, targetPath, error) => {
   return `${label} could not be checked: ${error?.message || String(error)}`;
 };
 
+export const createDesktopPathActions = (shell, windowsShellAddon) => {
+  const openValidatedPath = async (validated, line, column) => {
+    if (process.platform === 'win32' && validated.stats.isDirectory()) {
+      await windowsShellAddon().openDirectory(validated.path);
+      return;
+    }
+    if (process.platform === 'win32' && line !== undefined && validated.stats.isFile()
+      && await tryOpenAssociatedCodeAtLine(validated.path, line, column, (file) => windowsShellAddon().associatedCommand(file))) return;
+    const errorMessage = await shell.openPath(validated.path);
+    if (errorMessage) throw new Error(`Failed to open path: ${errorMessage}`);
+  };
+
+  const revealValidatedPath = async (validated) => {
+    if (validated.stats.isDirectory()) return openValidatedPath(validated);
+    shell.showItemInFolder(validated.path);
+  };
+  return { openValidatedPath, revealValidatedPath };
+};
+
 const normalizeRequiredPath = (rawPath, label = 'Path') => {
   const targetPath = typeof rawPath === 'string' ? (path.isAbsolute(rawPath) ? rawPath : rawPath.trim()) : '';
   if (!targetPath) {

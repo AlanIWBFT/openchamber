@@ -7,6 +7,8 @@ import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isVSCodeBootstrapPresent } from '@/lib/vscodeBootstrap';
 import { isUpdateChannel, type UpdateChannel } from '@/lib/updateChannel';
 import { isAbsoluteFilePath } from '@/lib/path-utils';
+import { getDesktopBridge } from './desktop-bridge';
+export { getDesktopBridge, createDesktopClipboardAPI, createDesktopLocalFontsAPI } from './desktop-bridge';
 
 export type UpdateInfo = {
   available: boolean;
@@ -37,26 +39,6 @@ export type DesktopWindowControlsStyle = 'classic' | 'traffic-lights';
 
 export type { DesktopSettings } from '@/lib/settings/registry';
 
-type DesktopClipboardBridge = {
-  readSelection?: () => Promise<string>;
-  writeSelection?: (text: string) => Promise<boolean>;
-};
-
-type DesktopBridgeGlobal = {
-  listMonospaceFonts?: NonNullable<RuntimeAPIs['localFonts']>['listMonospace'];
-  pickThemeFile?: () => Promise<unknown>;
-  clipboard?: DesktopClipboardBridge;
-  invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
-  openDialog?: (options: Record<string, unknown>) => Promise<unknown>;
-  grantFileAccess?: (path: string) => Promise<unknown>;
-  openExternal?: (url: string) => Promise<unknown>;
-  pathForFile?: (file: File) => string;
-  listen?: (
-    event: string,
-    handler: (evt: { payload?: unknown }) => void,
-  ) => Promise<() => void>;
-};
-
 type ElectronRuntimeGlobal = {
   runtime?: string;
   arch?: string;
@@ -67,11 +49,6 @@ type ElectronRuntimeGlobal = {
 const getElectronRuntime = (): ElectronRuntimeGlobal | null => {
   if (typeof window === 'undefined') return null;
   return (window as unknown as { __OPENCHAMBER_ELECTRON__?: ElectronRuntimeGlobal }).__OPENCHAMBER_ELECTRON__ ?? null;
-};
-
-export const getDesktopBridge = (): DesktopBridgeGlobal | null => {
-  if (typeof window === 'undefined') return null;
-  return (window as unknown as { __OPENCHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__OPENCHAMBER_DESKTOP__ ?? null;
 };
 
 export const isElectronShell = (): boolean => getElectronRuntime()?.runtime === 'electron';
@@ -125,44 +102,6 @@ export const canUseElectronDesktopIPC = (): boolean => isElectronShell() && hasD
 
 export const canUseLocalDesktopFiles = (): boolean =>
   canUseElectronDesktopIPC() && getRuntimeKey() === 'local' && !isSshForwardedRuntime();
-
-export const createDesktopClipboardAPI = (): RuntimeAPIs['clipboard'] => {
-  const bridge = getDesktopBridge()?.clipboard;
-  if (!bridge?.readSelection || !bridge.writeSelection) return undefined;
-  const { readSelection, writeSelection } = bridge;
-  return {
-    selection: {
-      readText: async () => z.string().parse(await readSelection()),
-      writeText: async (text) => {
-        z.literal(true).parse(await writeSelection(text));
-      },
-    },
-  };
-};
-
-export const createDesktopLocalFontsAPI = (): RuntimeAPIs['localFonts'] => {
-  if (!getDesktopBridge()?.listMonospaceFonts) return undefined;
-  const schema = z.array(z.object({
-    family: z.string().trim().min(1).regex(/^[^\r\n]+$/),
-    label: z.string().min(1),
-  }));
-  let pending: ReturnType<NonNullable<RuntimeAPIs['localFonts']>['listMonospace']> | undefined;
-  return {
-    listMonospace() {
-      if (!pending) {
-        pending = (async () => {
-          const list = getDesktopBridge()?.listMonospaceFonts;
-          if (!list) throw new Error('Local font discovery is unavailable');
-          return schema.parse(await list());
-        })().catch((error) => {
-          pending = undefined;
-          throw error;
-        });
-      }
-      return pending;
-    },
-  };
-};
 
 export const createDesktopThemeFileAPI = (): RuntimeAPIs['themeFiles'] => {
   if (!getDesktopBridge()?.pickThemeFile) return undefined;

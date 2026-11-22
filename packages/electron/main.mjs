@@ -21,7 +21,7 @@ import { captureQuakeRestoreState, clearQuakeState, persistMainWindowState, quak
 import { createContextWindowController } from './context-window-controller.mjs';
 import { createClientTokenSharing } from './client-token-sharing.mjs';
 import { createWindowGeometryState } from './window-geometry-state.mjs';
-import { attachWindowEvents, isNativeWindowVisible } from './window-events.mjs';
+import { attachWindowEvents, isNativeWindowVisible, showPendingWindowsSplash } from './window-events.mjs';
 import { createUpdateInstaller, getUpdateFailureDialogCopy } from './updater-install.mjs';
 import { createTrayController, createTrayLocaleRouter } from './tray.mjs';
 import { buildDockMenuTemplate, buildUnreadJumpList, isJumpListSessionId } from './dock-menu.mjs';
@@ -153,7 +153,7 @@ import {
   setLinuxAutostartEnabled,
 } from './linux-autostart.mjs';
 import { reconcileAppImageDesktopEntry } from './linux-desktop-entry.mjs';
-import { editorFileLineUrl, tryOpenAssociatedCodeAtLine, unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
+import { createDesktopPathActions, editorFileLineUrl, unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.mjs';
 import { prepareDesktopQuit, flushDesktopStorage, RENDERER_STORAGE_FLUSH_TIMEOUT_MS } from './desktop-quit.mjs';
 import {
   applyBrowserPanelUserAgent, keepCameraFromAppWindows,
@@ -2345,19 +2345,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {}, 
     if (initScript) {
       void browserWindow.webContents.executeJavaScript(initScript).catch(() => {});
     }
-    if (browserWindow.__ocLabel === 'main') {
-      // Electron can skip ready-to-show for fast local documents on Windows.
-      if (
-        process.platform === 'win32' &&
-        !state.startupResolved &&
-        !state.quitInProgress &&
-        classifyStartupDocument(browserWindow.webContents.getURL()) === 'splash' &&
-        !browserWindow.isVisible()
-      ) {
-        browserWindow.show();
-        browserWindow.focus();
-      }
-    }
+    showPendingWindowsSplash(browserWindow, state, classifyStartupDocument);
   });
 
   browserWindow.webContents.on('did-finish-load', () => {
@@ -3125,6 +3113,7 @@ const assertDownloadedUpdateReady = () => {
 };
 
 const installWithOwner = createUpdateInstaller({
+  isSystemShutdown: systemShutdown.isActive,
   state,
   autoUpdater,
   shutdown: shutdownBackgroundServices,
@@ -3272,24 +3261,7 @@ const buildPlatformInstalledApps = async (apps) => {
 };
 
 const windowsShellAddon = () => loadWindowsShell({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
-const openValidatedPath = async (validated, line, column) => {
-  if (process.platform === 'win32' && validated.stats.isDirectory()) {
-    await windowsShellAddon().openDirectory(validated.path);
-    return;
-  }
-  if (process.platform === 'win32' && line !== undefined && validated.stats.isFile()
-    && await tryOpenAssociatedCodeAtLine(validated.path, line, column, (file) => windowsShellAddon().associatedCommand(file))) return;
-  const errorMessage = await shell.openPath(validated.path);
-  if (errorMessage) throw new Error(`Failed to open path: ${errorMessage}`);
-};
-
-const revealValidatedPath = async (validated) => {
-  if (validated.stats.isDirectory()) {
-    await openValidatedPath(validated);
-    return;
-  }
-  shell.showItemInFolder(validated.path);
-};
+const { openValidatedPath, revealValidatedPath } = createDesktopPathActions(shell, windowsShellAddon);
 
 const parseSshConfigImports = () => {
   const sshConfigPath = path.join(os.homedir(), '.ssh', 'config');

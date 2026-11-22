@@ -70,6 +70,20 @@ test('asynchronous installer failure restarts only after acknowledgement', async
   assert.equal(f.state.allowWindowClose, true);
 });
 
+test('system shutdown during cleanup exits without handing a silent update to the installer', async () => {
+  let shuttingDown = false;
+  const f = fixture({ isSystemShutdown: () => shuttingDown, exit: () => f.calls.push('exit') });
+  const result = f.install({ onQuit: true });
+  await tick();
+  shuttingDown = true;
+  f.cleanup.resolve();
+  await result;
+  assert.deepEqual(f.calls, ['shutdown', 'exit']);
+  assert.equal(f.state.allowWindowClose, true);
+  assert.equal(f.state.updateInstallPending, false);
+  assert.equal(f.autoUpdater.listenerCount('error'), 0);
+});
+
 for (const failure of ['error', 'timeout']) {
   test(`normal quit installs silently and exits without relaunch on ${failure}`, async () => {
     const exited = deferred();
@@ -153,7 +167,8 @@ test('failure before installer handoff leaves proxy cleanup to the recovery rest
   assert.deepEqual(env, {});
 });
 
-test('async package installation retains exit ownership through the prompt and restarts after success', async () => {
+test('async package installation retains exit ownership through the prompt and restarts after success', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const packageInstalled = deferred();
   const storageFlushed = deferred();
   const f = fixture({
@@ -170,7 +185,8 @@ test('async package installation retains exit ownership through the prompt and r
   f.cleanup.resolve();
   await tick();
   f.autoUpdater.emit('error', new Error('background update check failed'));
-  await new Promise((done) => setTimeout(done, 30));
+  t.mock.timers.tick(30);
+  await tick();
   assert.equal(completed, false);
   assert.equal(f.state.updateInstallPending, true);
   assert.equal(f.state.allowWindowClose, false);

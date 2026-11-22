@@ -32,9 +32,7 @@ export const getUpdateFailureDialogCopy = (locale) => {
   return UPDATE_FAILURE_COPY[language === 'de' || language === 'tr' ? language : normalizeUpdateLocale(locale)];
 };
 
-// Cleanup and the platform installer share one exit owner. A stopped backend
-// cannot be rolled back by clearing flags; failure recovers in a fresh process.
-export const createUpdateInstaller = ({ state, autoUpdater, shutdown, flushStorage, showFailure, restart, log, installPackage, beforeInstall = () => {}, shutdownTimeoutMs = 40_000, installGraceMs = 15_000 }) => {
+export const createUpdateInstaller = ({ state, autoUpdater, shutdown, flushStorage, showFailure, restart, exit, log, installPackage, beforeInstall = () => {}, isSystemShutdown = () => false, shutdownTimeoutMs = 40_000, installGraceMs = 15_000, quitGraceMs = 5_000 }) => {
   let installation;
   const flushBeforeExit = async () => {
     try {
@@ -43,7 +41,7 @@ export const createUpdateInstaller = ({ state, autoUpdater, shutdown, flushStora
       log.warn('[electron] storage flush before update exit failed:', error);
     }
   };
-  return () => {
+  return ({ onQuit = false } = {}) => {
     if (installation) return installation;
     state.updateInstallPending = true;
     state.quitInProgress = true;
@@ -76,6 +74,14 @@ export const createUpdateInstaller = ({ state, autoUpdater, shutdown, flushStora
         state.quitRequested = false;
         state.allowWindowClose = false;
         log.error('[electron] update install failed', error);
+        if (onQuit) {
+          void stopped.catch(() => {}).then(flushBeforeExit).then(() => {
+            state.allowWindowClose = true;
+            resolve(null);
+            exit();
+          });
+          return;
+        }
         reject(error instanceof Error ? error : new Error(String(error)));
         void stopped.catch(() => {}).then(showFailure)
           .catch((failure) => log.warn('[electron] failed to show update error', failure))
@@ -88,8 +94,7 @@ export const createUpdateInstaller = ({ state, autoUpdater, shutdown, flushStora
       autoUpdater.on('error', fail);
       void stopped.then(async () => {
         if (settled) return;
-        if (installPackage) {
-          // The package installer owns its errors while an administrator prompt is open.
+        if (installPackage && !onQuit) {
           autoUpdater.off('error', fail);
           await installPackage();
           await flushBeforeExit();
@@ -102,19 +107,35 @@ export const createUpdateInstaller = ({ state, autoUpdater, shutdown, flushStora
         }
         await flushBeforeExit();
         if (settled) return;
+        if (onQuit && isSystemShutdown()) {
+          settled = true;
+          autoUpdater.off('error', fail);
+          state.updateInstallPending = false;
+          state.allowWindowClose = true;
+          resolve(null);
+          exit();
+          return;
+        }
         graceTimer = setTimeout(() => {
           if (settled) return;
           settled = true;
           autoUpdater.off('error', fail);
           resolve(null);
-        }, installGraceMs);
+          if (onQuit) {
+            log.warn('[electron] quit-and-install did not exit; exiting normally');
+            state.installingUpdate = false;
+            exit();
+          }
+        }, onQuit ? quitGraceMs : installGraceMs);
         state.quitRequested = true;
         state.installingUpdate = true;
         state.quitConfirmationPending = false;
         state.allowWindowClose = true;
         log.info('[electron] handing control to the platform installer');
         beforeInstall();
-        autoUpdater.quitAndInstall();
+        autoUpdater.autoRunAppAfterInstall = !onQuit;
+        if (onQuit) autoUpdater.quitAndInstall(true, false);
+        else autoUpdater.quitAndInstall();
         state.updateInstallPending = false;
       }).catch(fail);
     });

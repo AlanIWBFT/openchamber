@@ -806,7 +806,7 @@ printf '4321\\n'`);
     expect(started).not.toContain('OPENCODE_BINARY=');
   });
 
-  test.skipIf(process.platform === 'win32')('counts on the remote bundled OpenCode server only when the remote Node is 22.16+ or 24+', async () => {
+  test('uses the installed remote package to check the platform, Node version and bundled fork identity', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'openchamber-ssh-bundled-node-'));
     tempDirs.push(home);
     const binPath = path.join(home, 'web', 'build', 'bin', 'cli.js');
@@ -816,24 +816,36 @@ printf '4321\\n'`);
     fs.writeFileSync(binPath, '');
     fs.writeFileSync(path.join(serverDir, 'serve.mjs'), 'console.log(JSON.stringify({distribution:"openchamber",version:"2.4.2"}));');
     fs.writeFileSync(path.join(serverDir, 'assets', 'manifest.json'), '{}');
+    const runtime = new URL('../web/server/lib/opencode/bundled-opencode-server.ts', import.meta.url).href;
+    const register = new URL('../web/scripts/register-server-sources.mjs', import.meta.url).href;
+    const modulePath = path.join(home, 'web', 'build', 'server', 'lib', 'opencode', 'bundled-opencode-server.js');
+    fs.mkdirSync(path.dirname(modulePath), { recursive: true });
+    fs.writeFileSync(modulePath, `export { canRunBundledOpenCodeServer } from ${JSON.stringify(runtime)};
+import { resolvePackageBundledOpenCodeServerDir as resolve } from ${JSON.stringify(runtime)};
+export const resolvePackageBundledOpenCodeServerDir = () => resolve(import.meta.url);`);
     const reportVersion = path.join(home, 'report-version.cjs');
-    fs.writeFileSync(reportVersion, `Object.defineProperty(process.versions, "node", { value: process.env.REMOTE_NODE_VERSION });
-process.report.getReport = () => ({ header: { glibcVersionRuntime: '2.39' } });`);
+    fs.writeFileSync(reportVersion, `Object.defineProperty(process.versions, "node", { value: process.env.REMOTE_NODE_VERSION });`);
     const node = execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim();
     const manager = new ElectronSshManager({
       settingsFilePath: path.join(home, 'settings.json'),
       appVersion: '1.2.3',
       emit: () => undefined,
     });
-    const verdicts = {};
-    for (const version of ['22.15.0', '22.16.0', '23.11.1', '24.0.0']) {
-      const env = { HOME: home, PATH: `${path.dirname(node)}:/usr/bin:/bin`, NODE_OPTIONS: `--require ${JSON.stringify(reportVersion)}`, REMOTE_NODE_VERSION: version };
-      manager.runRemoteCommand = async (_parsed, _controlPath, script) =>
-        execFileSync('/bin/sh', ['-c', script], { env, encoding: 'utf8', timeout: 5000 });
-      verdicts[version] = await manager.remoteHasBundledOpenCode({ destination: 'user@example.test', args: [] }, '/unused.sock', binPath);
+    let version = '24.0.0';
+    manager.runRemoteCommand = async (_parsed, _controlPath, script) => {
+      const env = { ...process.env, HOME: home, NODE_OPTIONS: `--import ${register} --require ${JSON.stringify(reportVersion)}`, REMOTE_NODE_VERSION: version };
+      if (process.platform !== 'win32') return execFileSync('/bin/sh', ['-c', script], { env, encoding: 'utf8', timeout: 5000 });
+      const source = script.match(/node --input-type=module -e '([^']+)' /)?.[1];
+      return execFileSync(node, ['--input-type=module', '-e', source, binPath], { env, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
+    };
+    const probe = () => manager.remoteHasBundledOpenCode({ destination: 'user@example.test', args: [] }, '/unused.sock', binPath);
+    const { canRunBundledOpenCodeServer } = await import('@openchamber/web/server/lib/opencode/bundled-opencode-server.js');
+    const supported = canRunBundledOpenCodeServer(() => node);
+    for (version of ['22.15.0', '22.16.0', '23.11.1', '24.0.0']) {
+      expect(await probe()).toBe(supported && (version === '22.16.0' || version === '24.0.0'));
     }
-
-    expect(verdicts).toEqual({ '22.15.0': false, '22.16.0': true, '23.11.1': false, '24.0.0': true });
+    fs.writeFileSync(path.join(serverDir, 'serve.mjs'), 'console.log(JSON.stringify({version:"2.4.4"}));');
+    expect(await probe()).toBe(false);
   });
 
   test.skipIf(process.platform === 'win32')('starts a Node 23 remote with the OPENCODE_BINARY of its login shell and refuses without one', async () => {
