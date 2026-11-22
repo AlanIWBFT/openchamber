@@ -4,23 +4,14 @@ import path from 'path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
-import {
-  WAITS_CHECK_BATCH_MAX,
-  WAITS_CHECK_PATH,
-  WAITS_START_PATH,
-  WAITS_WIRE_VERSION,
-  WAIT_REQUEST_TIMEOUT_MS,
-  isGuestApproved,
-  requestedGuestCapabilities,
-  resolveWaitInterval,
-} from '@openchamber/sdk';
+import { WAITS_CHECK_BATCH_MAX, WAITS_CHECK_PATH, WAITS_START_PATH, WAITS_WIRE_VERSION, WAIT_REQUEST_TIMEOUT_MS, resolveWaitInterval } from '@openchamber/sdk';
 import { waitArgsSchema, waitCheckOutcomeSchema, waitCheckResultSchema, waitStartResultSchema } from '@openchamber/sdk/schemas';
 
 import { assertOpenCodeApiResponse } from '../opencode/prompt-response.js';
 import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
 import { createMessageId } from '../dispatch-results/runtime.js';
 import { EXTENSION_WAIT_SOURCE, buildWakeMessage, subjectOf } from './wake-message.js';
-import { BUILT_IN_EXTENSION, createBuiltInWaits, isBuiltIn } from './builtin-waits.js';
+import { createBuiltInWaits, isBuiltIn } from './builtin-waits.js';
 import type { ScriptAutomationRequest } from './script-wait.js';
 import type { PreparedWait } from './builtin-waits.js';
 import type { GuestWaitParam, WaitContribution } from '@openchamber/sdk';
@@ -30,6 +21,10 @@ import type { Application, Response } from '../shared/http-contracts.js';
 import type { SessionActivityOptions } from '../opencode/session-activity.js';
 import type { PrWatchEventHub } from '../pr-watch/runtime.js';
 import type { WaitArgs, WakingWait } from './wake-message.js';
+import { isWaitProvider, sourceOf, toPublicWait, toPublicSource } from './wait-source.js';
+import type { WaitProvider, PublicWait, PublicWaitSource } from './wait-source.js';
+export { isWaitProvider } from './wait-source.js';
+export type { PublicWait, PublicWaitSource } from './wait-source.js';
 
 export { EXTENSION_WAIT_SOURCE };
 
@@ -88,7 +83,6 @@ const deletedEventSchema = z.object({
 });
 
 export type Wait = Omit<z.output<typeof waitSchema>, 'args'> & { args: WaitArgs };
-type WaitProvider = GuestRecord & { waits: WaitContribution[] };
 type WaitTimer = ReturnType<typeof setTimeout>;
 type Release = () => void;
 type ProxyRequest = Omit<Parameters<typeof proxyGuestServiceRequest>[0], 'service'> & { service: GuestRecord['service'] };
@@ -97,27 +91,6 @@ type WaitServiceBody = { v: number; requestId: string } & (
   | { waits: Pick<Wait, 'id' | 'type' | 'args' | 'state'>[] }
 );
 type OpenCodeRequestHeaders = { Accept: string; 'Content-Type'?: string };
-
-export interface PublicWait {
-  waitId: string;
-  sessionID: string;
-  directory: string | null;
-  source: string;
-  extension: string;
-  title: string;
-  label: string | null;
-  args: WaitArgs;
-  startedAt: number;
-  status: 'waking' | 'waiting';
-}
-
-export interface PublicWaitSource {
-  source: string;
-  extension: string;
-  title: string;
-  description: string;
-  params: Record<string, GuestWaitParam>;
-}
 
 export interface ExtensionWaitsSnapshot {
   revision: number;
@@ -199,39 +172,6 @@ const httpError = (message: string, status: number) => Object.assign(new Error(m
 
 const retryDelay = (failures: number) => Math.min(RETRY_BASE_DELAY_MS * 2 ** Math.max(failures - 1, 0), RETRY_MAX_DELAY_MS);
 
-export const isWaitProvider = (guest: GuestRecord | null | undefined): guest is WaitProvider => {
-  const granted = Array.isArray(guest?.capabilityGrants) ? guest.capabilityGrants : [];
-  return !!guest
-    && guest.enabled !== false
-    && Array.isArray(guest.waits)
-    && guest.waits.length > 0
-    && granted.includes('service')
-    && granted.includes('wake')
-    && isGuestApproved({ requested: requestedGuestCapabilities(guest), granted });
-};
-
-const sourceOf = (wait: Wait) => (isBuiltIn(wait) ? wait.type : `${wait.guestId}/${wait.type}`);
-
-const toPublicWait = (wait: Wait): PublicWait => ({
-  waitId: wait.id,
-  sessionID: wait.sessionID,
-  directory: wait.directory,
-  source: sourceOf(wait),
-  extension: wait.extensionName ?? wait.guestId ?? BUILT_IN_EXTENSION,
-  title: wait.title,
-  label: wait.label,
-  args: { ...wait.args },
-  startedAt: wait.startedAt,
-  status: wait.wake ? 'waking' : 'waiting',
-});
-
-const toPublicSource = (guest: WaitProvider, wait: WaitContribution): PublicWaitSource => ({
-  source: `${guest.id}/${wait.id}`,
-  extension: guest.name || guest.id,
-  title: wait.title,
-  description: wait.description,
-  params: { ...(wait.params ?? {}) },
-});
 
 const UNAVAILABLE_CODES = new Set(['NO_SERVICE', 'DISABLED', 'CANCELLED']);
 

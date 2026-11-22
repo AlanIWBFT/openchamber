@@ -6,9 +6,11 @@ import { assertOpenCodeApiResponse } from '../opencode/prompt-response.js';
 import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
 import { createSessionActivityProbe } from '../opencode/session-activity.js';
 import { createMessageId, readDispatchOutcome } from '../dispatch-results/runtime.js';
+import { FILE_VERSION, sessionIdSchema, holdsQueue, startInputSchema, storedFileSchema } from './review-run-schema.js';
+import type { Run, Send, SettledStatus, PublicRun } from './review-run-schema.js';
+export type { PublicRun } from './review-run-schema.js';
 
 const FILE_NAME = 'auto-review.json';
-const FILE_VERSION = 2;
 const MAX_RUNS = 100;
 export const MAX_ROUNDS = 5;
 const QUIET_MS = 500;
@@ -20,7 +22,6 @@ const RETRY_MAX_DELAY_MS = 60_000;
 const MAX_SEND_FAILURES = 5;
 const FETCH_TIMEOUT_MS = 15_000;
 const MESSAGE_PAGE_LIMIT = 50;
-const PROMPT_CHAR_LIMIT = 100_000;
 const ERROR_CHAR_LIMIT = 500;
 const DISPUTE_CHAR_LIMIT = 2_000;
 
@@ -35,57 +36,6 @@ ${FINAL_MARKER_DISPUTED}
 when every finding still open is one the implementer declined, you already answered that decline once, and you still disagree. The user decides those, and reads only this part: just above that line, write a line "${DISPUTE_HEADING}" and then, for each such finding, the implementer's position and yours in two or three plain lines each.
 While a blocker or non-blocker remains open for any other reason, leave the final line out.`;
 
-const sessionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{4,128}$/);
-const messageIdSchema = z.string().regex(/^msg_[A-Za-z0-9]{8,64}$/);
-const timeSchema = z.number().finite().nonnegative();
-const promptSchema = z.string().max(PROMPT_CHAR_LIMIT);
-
-const STATUSES = ['running', 'stopping', 'stop_failed', 'clean', 'disputed', 'limit', 'failed', 'stopped'] as const;
-const holdsQueue = (run: Run | undefined) => run?.status === 'running' || run?.status === 'stopping' || run?.status === 'stop_failed';
-const STEPS = ['handoff', 'review', 'implement'] as const;
-
-const templatesSchema = z.object({
-  reviewStart: promptSchema,
-  reviewRules: promptSchema,
-  feedbackToImplementer: promptSchema,
-  responseToReviewer: promptSchema,
-});
-
-const startInputSchema = z.object({
-  originalSessionID: sessionIdSchema,
-  reviewSessionID: sessionIdSchema,
-  directory: z.string().trim().min(1),
-  handoff: z.object({ text: promptSchema.min(1), instructions: promptSchema }).optional(),
-  prompts: templatesSchema,
-});
-
-const sendSchema = z.object({
-  sessionID: sessionIdSchema,
-  text: z.string(),
-  context: z.array(z.string()),
-  messageID: messageIdSchema.optional(),
-  afterIdleID: z.string().min(1).nullable().optional(),
-  settle: z.literal('clean').optional(),
-});
-
-const runSchema = z.object({
-  originalSessionID: sessionIdSchema,
-  reviewSessionID: sessionIdSchema,
-  directory: z.string().min(1),
-  status: z.enum(STATUSES),
-  step: z.enum(STEPS),
-  round: z.number().int().nonnegative(),
-  prompts: templatesSchema,
-  send: sendSchema.nullable(),
-  awaiting: z.object({ sessionID: sessionIdSchema, afterIdleID: z.string().min(1).nullable() }).nullable(),
-  ownedMessages: z.array(z.object({ sessionID: sessionIdSchema, messageID: messageIdSchema })),
-  error: z.string().optional(),
-  dispute: z.string().optional(),
-  startedAt: timeSchema,
-  updatedAt: timeSchema,
-});
-
-const storedFileSchema = z.object({ version: z.literal(FILE_VERSION), revision: z.number().int().nonnegative().optional(), runs: z.array(runSchema) });
 const closeResultSchema = z.object({ state: z.enum(['closed', 'cancelled', 'delivered']) });
 const recordTypeSchema = z.object({ type: z.string(), id: z.string().optional() });
 const messagePageSchema = z.object({ data: z.array(z.unknown()) });
@@ -99,11 +49,6 @@ const deletedEventSchema = z.object({
 });
 const errorCodeSchema = z.object({ code: z.string() });
 
-type Run = z.infer<typeof runSchema>;
-type Send = z.infer<typeof sendSchema>;
-type RunStatus = Run['status'];
-type SettledStatus = Exclude<RunStatus, 'running' | 'stopping' | 'stop_failed'>;
-export type PublicRun = Pick<Run, 'originalSessionID' | 'reviewSessionID' | 'directory' | 'status' | 'step' | 'round' | 'startedAt' | 'updatedAt' | 'error' | 'dispute'> & { maxRounds: number };
 export interface ReviewSnapshot {
   revision: number;
   runs: PublicRun[];

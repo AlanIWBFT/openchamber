@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
 import { asNonEmptyString, isString } from '../shared/guards.js';
-import { createMessageId, escapeAttribute } from '../dispatch-results/runtime.js';
+import { createMessageId } from '../dispatch-results/runtime.js';
 import { WORKFLOW_ANSWER_TOOL } from '../openchamber-control/actions.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { callKey, publishCallName, readAgentOptions, resolveForkSource } from './agent-call.js';
 import { WorkflowAgentStopped } from './agent-session.js';
 import { createReportDelivery } from './report-delivery.js';
-import { hasErrorCode, hasErrorMessage, isAnswerWrapper, isWorkflowText } from './contracts.js';
+import { hasErrorCode, hasErrorMessage, isAnswerWrapper } from './contracts.js';
 import { findSchemaContradiction, parseJsonAnswer, validateJsonSchema } from './json-schema.js';
 import { createLimiter } from './limiter.js';
 import { readWorkflowProcessStart } from './process-owner.js';
@@ -15,21 +15,18 @@ import { WorkflowScriptError, parseWorkflowScript, plannedPhases } from './scrip
 import { isWorkflowRunId } from './store.js';
 import type { WorkflowRun, WorkflowAgent } from './store.js';
 import type { WorkflowAgentCall } from './sandbox.js';
-import type { AnswerSlot, Ending, Execution, RunInput, WorkflowInput, WorkflowRuntimeOptions, WorkflowSchema, WorkflowScope, WorkflowText } from './contracts.js';
+import type { AnswerSlot, Ending, Execution, RunInput, WorkflowInput, WorkflowRuntimeOptions, WorkflowSchema, WorkflowScope } from './contracts.js';
+import { truncate, summarizeRun, reportText } from './workflow-report.js';
+export { lightenWorkflowRun, summarizeRun } from './workflow-report.js';
 export const MAX_CONCURRENT_AGENTS = 8;
 export const MAX_AGENTS_PER_RUN = 200;
 const SCHEMA_ATTEMPTS = 3;
 const MAX_LOGS = 200;
 const SHUTDOWN_REASON = 'OpenChamber shut down while the workflow ran.';
 const MAX_ARGS_LENGTH = 50_000;
-const RESULT_CHAR_LIMIT = 50_000;
-const PREVIEW_CHAR_LIMIT = 400;
 const STORED_PROMPT_LIMIT = 20_000;
 const BROADCAST_THROTTLE_MS = 250;
 const SAVED_DIRECTORY = ['.openchamber', 'workflows'];
-
-const truncate = <T extends WorkflowText>(text: T, limit: number) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
-const asText = (value: WorkflowAgent['result']) => (isWorkflowText(value) ? value : JSON.stringify(value ?? null, null, 2));
 
 const createRunId = () => `wf_${crypto.randomBytes(12).toString('base64url').replace(/[-_]/g, '').slice(0, 16).padEnd(16, '0')}`;
 
@@ -50,75 +47,6 @@ const submittedAnswerCandidates = (raw: WorkflowInput['answer'], schema: Workflo
   }
   candidates.push(raw);
   return candidates;
-};
-
-const preview = (value: WorkflowRun['result']): WorkflowRun['result'] => JSON.parse(JSON.stringify(asText(value).slice(0, PREVIEW_CHAR_LIMIT + 1)));
-
-export const lightenWorkflowRun = (run: WorkflowRun): WorkflowRun => ({
-  ...run,
-  script: '',
-  args: undefined,
-  agents: run.agents.map((agent) => ({
-    ...agent,
-    prompt: '',
-    schema: undefined,
-    result: agent.state === 'completed' ? preview(agent.result) : undefined,
-  })),
-  logs: run.logs.slice(-20),
-  result: run.result === undefined ? undefined : preview(run.result),
-});
-
-export const summarizeRun = (run: WorkflowRun) => ({
-  id: run.id,
-  parentSessionId: run.parentSessionId,
-  directory: run.directory,
-  name: run.name,
-  description: run.description,
-  state: run.state,
-  attempt: run.attempt,
-  createdAt: run.createdAt,
-  startedAt: run.startedAt,
-  endedAt: run.endedAt,
-  currentPhase: run.currentPhase,
-  phases: run.phases,
-  agents: run.agents.map((agent) => ({
-    key: agent.key,
-    label: agent.label,
-    phase: agent.phase,
-    state: agent.state,
-    sessionId: agent.sessionId,
-    replayed: agent.replayed,
-    startedAt: agent.startedAt,
-    endedAt: agent.endedAt,
-    model: agent.modelUsed ?? agent.model,
-    usage: agent.usage,
-    error: agent.error,
-    preview: agent.state === 'completed' ? truncate(asText(agent.result), PREVIEW_CHAR_LIMIT) : undefined,
-  })),
-  logs: run.logs.slice(-20),
-  error: run.error,
-  resultPreview: run.result === undefined ? undefined : truncate(asText(run.result), PREVIEW_CHAR_LIMIT),
-});
-
-const reportText = (run: WorkflowRun) => {
-  const attributes = `runId="${run.id}" name="${escapeAttribute(run.name)}" state="${run.state}"`;
-  const counts = run.agents.reduce<Partial<Record<WorkflowAgent['state'], number>>>((total, agent) => ({ ...total, [agent.state]: (total[agent.state] ?? 0) + 1 }), {});
-  const tally = Object.entries(counts).map(([state, count]) => `${count} ${state}`).join(', ') || 'no agents';
-  const lines: (string | WorkflowText)[] = [`Agents: ${tally}.`];
-  if (run.state === 'completed') {
-    const result = asText(run.result);
-    lines.push('', result.length > RESULT_CHAR_LIMIT
-      ? `${result.slice(0, RESULT_CHAR_LIMIT)}\n\n[Cut at ${RESULT_CHAR_LIMIT} characters; read the rest with workflow.result for ${run.id}.]`
-      : result);
-  } else if (run.state === 'failed') {
-    lines.push('', `The workflow failed: ${run.error ?? 'unknown error'}. Completed agents keep their results; workflow.resume runs the script again and reuses them.`);
-  } else if (run.state === 'stopped') {
-    lines.push('', `${run.error ?? 'The user stopped the workflow.'} workflow.resume continues it and reuses completed agents.`);
-  } else if (run.state === 'declined') {
-    lines.push('', 'The user declined to run this workflow. Continue from what they say next.');
-  }
-  lines.push('', `Each agent's full answer: workflow.result with runId ${run.id} and agent set to its key or session id.`);
-  return `<openchamber-workflow ${attributes}>\n${lines.join('\n')}\n</openchamber-workflow>`;
 };
 
 const isPidAlive = (pid: number) => {
