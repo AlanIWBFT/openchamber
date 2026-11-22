@@ -11,6 +11,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
 import { ChildStoreManager } from '@/sync/child-store';
 import { createEventRoutingIndex, handleEvent } from '@/sync/sync-context';
+import { toast } from '@/components/ui';
 import { OpenCodeCliSettings } from './OpenCodeCliSettings';
 
 const RESTART_LABEL = 'Restart OpenCode';
@@ -294,19 +295,28 @@ describe('OpenCodeCliSettings', () => {
     expect(document.activeElement === pathInput()).toBe(false);
   });
 
-  test('applies the shared service switch at once and restores it when OpenCode cannot switch', async () => {
-    const { saves, reloads } = await renderEditable({ reload: () => ({ body: { requiresManualRestart: true, message: 'external' } }) });
-    const shared = () => container.querySelector<HTMLElement>('[data-settings-item="sessions.opencode-shared-service"] [role="switch"]')!;
-
-    await press(shared());
-    expect(shared().getAttribute('aria-checked')).toBe('true');
-    expect(shared().getAttribute('aria-busy')).toBe('true');
-    await waitUntil(() => shared().getAttribute('aria-busy') === null);
-
-    expect(reloads).toHaveLength(1);
-    expect(saves.map((body) => body.useGlobalOpenCodeService)).toEqual([true, false]);
-    expect(shared().getAttribute('aria-checked')).toBe('false');
-  });
+  for (const manual of [true, false]) {
+    test(`keeps the saved shared service preference without a second write after ${manual ? 'a manual restart request' : 'a failed switch'}`, async () => {
+      let finishReload = (_reply: Reply) => {};
+      const { saves, reloads } = await renderEditable({ reload: () => new Promise<Reply>((resolve) => { finishReload = resolve; }) });
+      const shared = () => container.querySelector<HTMLElement>('[data-settings-item="sessions.opencode-shared-service"] [role="switch"]')!;
+      const errorToast = spyOn(toast, 'error').mockImplementation(() => 'error');
+      try {
+        await press(shared());
+        await waitUntil(() => reloads.length === 1);
+        expect(shared().getAttribute('aria-checked')).toBe('true');
+        expect(shared().getAttribute('aria-busy')).toBe('true');
+        finishReload(manual ? { body: { requiresManualRestart: true, message: 'external' } } : { status: 503, body: { error: 'Shared service timed out' } });
+        await waitUntil(() => shared().getAttribute('aria-busy') === null);
+        expect(reloads).toHaveLength(1);
+        expect(saves.map((body) => body.useGlobalOpenCodeService)).toEqual([true]);
+        expect(shared().getAttribute('aria-checked')).toBe('true');
+        if (!manual) expect(errorToast.mock.calls[0]?.[0]).toContain('Shared service timed out');
+      } finally {
+        errorToast.mockRestore();
+      }
+    });
+  }
 
   test('keeps an administrator path read-only with no way to save or browse', async () => {
     useEnterprisePolicyStore.setState({ opencodeBinary: '/managed/opencode' });

@@ -85,7 +85,6 @@ test('waits on a live unready registration without resolving another CLI', async
   await assert.rejects(connectSharedOpenCodeService(
     controller.signal,
     () => assert.fail('Must keep the existing service'),
-    { unverifiedGraceMs: 0 },
   ), {
     name: 'AbortError',
   });
@@ -110,34 +109,27 @@ test('connects to a service that proves its registered PID without launching', a
   const connection = await connectSharedOpenCodeService(
     new AbortController().signal,
     () => assert.fail('Must reuse the existing service'),
-    { unverifiedGraceMs: 0 },
   );
   assert.equal(connection?.version, '2.4.6');
 });
 
-test('launches at once when another process answers a live registered PID', async (testContext) => {
-  await writeFile(registration, JSON.stringify({ url: 'http://127.0.0.1:4096', pid: process.pid }));
-  testContext.mock.method(globalThis, 'fetch', async () => Response.json({ version: '2.4.6', pid: process.pid + 1 }));
-  const started = Date.now();
-  await assert.rejects(connectSharedOpenCodeService(
-    new AbortController().signal,
-    () => { throw new Error('CLI resolution reached'); },
-    { unverifiedGraceMs: 60_000 },
-  ), /CLI resolution reached/);
-  assert.ok(Date.now() - started < 5000);
-});
-
-test('launches after the grace period when a live registered PID never answers', async (testContext) => {
-  await writeFile(registration, JSON.stringify({ url: 'http://127.0.0.1:4096', pid: process.pid }));
-  testContext.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed'); });
-  const started = Date.now();
-  await assert.rejects(connectSharedOpenCodeService(
-    new AbortController().signal,
-    () => { throw new Error('CLI resolution reached'); },
-    { unverifiedGraceMs: 300 },
-  ), /CLI resolution reached/);
-  assert.ok(Date.now() - started >= 300);
-});
+for (const failure of ['another PID answers', 'the service does not answer']) {
+  test(`keeps the live registration when ${failure} and reconnects without launching`, async (testContext) => {
+    await writeFile(registration, JSON.stringify({ url: 'http://127.0.0.1:4096', pid: process.pid }));
+    let now = Date.now();
+    testContext.mock.method(Date, 'now', () => now);
+    let calls = 0;
+    testContext.mock.method(globalThis, 'fetch', async () => {
+      calls++;
+      now += 6000;
+      if (calls < 3 && failure === 'the service does not answer') throw new TypeError('fetch failed');
+      return Response.json({ distribution: 'openchamber', version: '2.5.1', pid: calls < 3 ? process.pid + 1 : process.pid });
+    });
+    const connection = await connectSharedOpenCodeService(new AbortController().signal, () => assert.fail('Must keep the live registration'));
+    assert.equal(connection?.version, '2.5.1');
+    assert.equal(calls, 3);
+  });
+}
 
 test('refuses to start a daemon configured to listen on the network', async () => {
   const cli = path.join(state, 'fake-opencode.cjs');
@@ -157,6 +149,7 @@ test('tries a new contender after a clean exit leaves no registered process', as
   const started = path.join(state, 'started');
   await writeFile(cli, `
     const fs = require('node:fs');
+    if (process.env.OPENCODE_SERVER_PASSWORD || process.env.OPENCHAMBER_PLUGIN_KEY_FILE || process.env.OPENCHAMBER_PLUGIN_SECRETS_DIR) process.exit(9);
     if (process.argv.includes('--openchamber-info')) console.log(JSON.stringify({ distribution: 'openchamber', version: '2.4.6' }));
     else if (process.argv.includes('hostname')) console.log('127.0.0.1');
     else {
@@ -167,7 +160,7 @@ test('tries a new contender after a clean exit leaves no registered process', as
   `);
   await assert.rejects(connectSharedOpenCodeService(
     AbortSignal.timeout(5000),
-    () => ({ binary: process.execPath, args: [cli] }),
+    () => ({ binary: process.execPath, args: [cli], env: { OPENCODE_SERVER_PASSWORD: 'fixture', OPENCHAMBER_PLUGIN_KEY_FILE: 'fixture', OPENCHAMBER_PLUGIN_SECRETS_DIR: 'fixture' } }),
   ), /exited with code 5/);
 });
 

@@ -527,12 +527,12 @@ The URL parser writes IPv4-mapped IPv6 addresses in hexadecimal, so the
 loopback check accepts that spelling too.
 Concurrent detached `serve --service` processes contend for OpenCode's service
 port. The client package's `ensure()` can terminate an unresponsive registered
-service, so VS Code never kills a registrant. It waits on one that answers with
-its registered PID but is not ready yet. A registration whose URL answers with
-another PID is stale: the registered PID was reused by an unrelated process, so
-VS Code launches at once. A live PID with nothing on its URL proving it is that
-process gets 5 seconds, the same delay `ensure()` gives Desktop before it starts
-a contender, and then counts as stale.
+service. Even launching a contender can displace a service on a different port
+by overwriting its registration. As long as the registered PID lives, a missing
+response or another PID at the address blocks launch. A retry can reconnect
+when the owner recovers, or launch after it exits or releases the registration.
+CLI probes and shared launches receive neither managed credentials nor plugin
+vault paths. Only the verified private child receives its managed password.
 If a contender exits cleanly and the winning process disappears before
 readiness, the extension can launch one more contender.
 Before starting a daemon, it reads the CLI's configured hostname and passes it

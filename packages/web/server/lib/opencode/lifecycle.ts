@@ -15,7 +15,8 @@ import { prepareManagedOpenCodeEnv } from './managed-opencode-env.js';
 import { overlayEnvironment } from '../environment/variables.js';
 import { recordStartupPerformance } from '../diagnostics/startup-performance.js';
 import { topUpV1Migration } from './v1-migration-topup.js';
-import { attachSupportedSharedService, restoreSharedServiceState, selectExternalOpenCode, type SharedOpenCodeServiceConnector } from './shared-service.js';
+import { attachSharedService, disconnectSharedService, selectExternalOpenCode, UnsupportedSharedServiceError, type OpenCodeUpstreamChanged, type SharedOpenCodeServiceConnector } from './shared-service.js';
+import { createConfigReload } from './config-reload.js';
 import { serverDiagnosticJournal } from '../diagnostics/server-journal.js';
 import type { OpenCodeHealthFailure, OpenCodeHealthResult, OpenCodeHealthProbeResult } from './health-contract.js';
 import type { ChildProcess } from 'node:child_process';
@@ -112,7 +113,7 @@ export interface OpenCodeLifecycleDependencies {
   managedAdoption?: ManagedOpenCodeAdoptionOptions;
   getWarmupDirectories?: () => Promise<Array<string | null>>;
   noProjectDirectory?: string | null;
-  onOpenCodeRestarted?: (() => void) | null;
+  onUpstreamChanged?: OpenCodeUpstreamChanged | null;
   managedStartupTimeoutMs?: number;
   now?: () => number;
   topUpV1SessionMigration?: typeof topUpV1Migration;
@@ -249,7 +250,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     managedAdoption,
     getWarmupDirectories = async () => [],
     noProjectDirectory = null,
-    onOpenCodeRestarted = null,
+    onUpstreamChanged = null,
     managedStartupTimeoutMs = 30_000,
     now = Date.now,
     topUpV1SessionMigration = topUpV1Migration,
@@ -261,6 +262,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   let managedPreflight: Promise<boolean> | null = null;
   let managedProcessEnv: ProcessEnvironment | null = null;
   let connectedViaSharedService = false;
+  let lastSharedOrigin: string | null = null;
 
   const snapshotManagedOpenCodeProcess = (child = state.openCodeProcess) => {
     if (!child) return null;
@@ -788,16 +790,38 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   const assertNotShuttingDown = () => {
     if (state.isShuttingDown) throw new Error('OpenCode startup cancelled during shutdown');
   };
-  const sharedServiceTarget = () => ({ assertNotShuttingDown, state, setOpenCodePort, recordDiagnostic: (event: string) => diagnosticJournal.record(event), syncToHmrState, waitForPortRelease, setupProxy: () => state.expressApp && setupProxy(state.expressApp), onOpenCodeRestarted });
+  const sharedServiceTarget = () => ({ lastVerifiedOrigin: lastSharedOrigin, rememberVerifiedOrigin: (origin: string) => { lastSharedOrigin = origin; }, assertNotShuttingDown, state, setOpenCodePort, recordDiagnostic: (event: string) => diagnosticJournal.record(event), syncToHmrState, waitForPortRelease, setupProxy: () => state.expressApp && setupProxy(state.expressApp), onUpstreamChanged });
+  const markUnavailable = () => {
+    if (connectedViaSharedService) {
+      stopExternalReadinessRecheck();
+      disconnectSharedService(sharedServiceTarget());
+      return;
+    }
+    state.isOpenCodeReady = false;
+    state.openCodeNotReadySince = Date.now();
+  };
+
+  const connectShared = async (connector: SharedOpenCodeServiceConnector, options?: Parameters<typeof attachSharedService>[2]) => {
+    try {
+      const changed = await attachSharedService(connector, sharedServiceTarget(), options);
+      connectedViaSharedService = true;
+      return changed;
+    } catch (error) {
+      if (connectedViaSharedService && !state.isShuttingDown) markUnavailable();
+      if (!(error instanceof UnsupportedSharedServiceError)) throw error;
+      console.warn(`${error.message} Leaving it running and starting OpenChamber's own OpenCode.`);
+      return null;
+    }
+  };
 
   const skipStartWithoutTarget = env.ENV_SKIP_OPENCODE_START && !env.ENV_EFFECTIVE_PORT;
   const missingSkipStartTarget = 'Skip-start mode requires OPENCODE_HOST or OPENCODE_PORT to identify the external OpenCode server.';
 
-  const restartOpenCode = async (reason = 'managed-restart', { whileStopped }: { whileStopped?: () => Promise<void> } = {}): Promise<boolean> => {
+  const restartOpenCode = async (reason = 'managed-restart', { whileStopped, reconcile }: { whileStopped?: () => Promise<void>; reconcile?: boolean } = {}): Promise<boolean> => {
     if (state.isShuttingDown) return false;
     if (skipStartWithoutTarget) throw new Error(missingSkipStartTarget);
     while (state.currentRestartPromise || bootstrapRetryRun || bootstrapRun) {
-      if (state.currentRestartPromise && !whileStopped) return state.currentRestartPromise;
+      if (state.currentRestartPromise && !whileStopped && !reconcile) return state.currentRestartPromise;
       await (state.currentRestartPromise ?? bootstrapRetryRun ?? bootstrapRun)?.catch(() => {});
     }
     if (state.isShuttingDown) return false;
@@ -813,11 +837,8 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         await recoverOpenCodeAtStartup(false);
       }
       if (sharedService && await sharedServiceEnabled()) {
-        const shared = await attachSupportedSharedService(sharedService, sharedServiceTarget(), { stopManaged: !state.isExternalOpenCode, whileStopped: runWhileStopped });
-        if (shared) {
-          connectedViaSharedService = true;
-          return shared.replaced;
-        }
+        const changed = await connectShared(sharedService, { stopManaged: !state.isExternalOpenCode, whileStopped: runWhileStopped });
+        if (changed !== null) return changed;
       }
       managedPreflight = null;
       state.isRestartingOpenCode = true;
@@ -827,6 +848,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       console.log('Restarting OpenCode process...');
 
       const leavingShared = connectedViaSharedService;
+      const hadSharedEndpoint = leavingShared && state.openCodePort !== null;
       if (state.isExternalOpenCode && !leavingShared) {
         console.log('Re-probing external OpenCode server...');
         const probePort = state.openCodePort ?? env.ENV_EFFECTIVE_PORT ?? 4096;
@@ -843,10 +865,9 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
         if (state.expressApp) setupProxy(state.expressApp);
         return false;
       }
-      const prevShared = leavingShared ? { origin: state.openCodeBaseUrl, port: state.openCodePort } : null;
       if (leavingShared) {
-        connectedViaSharedService = false; state.isExternalOpenCode = false; state.openCodeBaseUrl = null;
-        await ensureLocalOpenCodeServerPassword({ rotateManaged: true });
+        connectedViaSharedService = false; state.isExternalOpenCode = false;
+        state.openCodeBaseUrl = null; state.openCodePort = null; syncToHmrState();
       }
 
       captureRestartDiagnostics(reason);
@@ -872,7 +893,11 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
 
       state.lastOpenCodeError = null;
       try { state.openCodeProcess = await startOpenCode(); } catch (error) {
-        if (prevShared) { await restoreSharedServiceState(sharedService, prevShared, { state, setOpenCodePort, syncToHmrState }); connectedViaSharedService = true; }
+        if (leavingShared && sharedService && !state.isShuttingDown) {
+          connectedViaSharedService = true;
+          if (hadSharedEndpoint) await attachSharedService(sharedService, sharedServiceTarget(), { allowStart: false }).catch(markUnavailable);
+          else markUnavailable();
+        }
         throw error;
       }
       diagnosticJournal.record('managed restart ready');
@@ -881,7 +906,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       if (state.expressApp) setupProxy(state.expressApp);
 
       try {
-        onOpenCodeRestarted?.();
+        onUpstreamChanged?.('restart');
       } catch (error) {
         console.warn('Failed to rebind event stream after OpenCode restart:', optionalErrorFields(error)?.message ?? error);
       }
@@ -997,38 +1022,11 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     throw new Error(`Agent "${agentName}" not available after OpenCode restart`);
   };
 
-  const refreshOpenCodeAfterConfigChange = async (reason: string, options: { agentName?: string } = {}) => {
-    const { agentName } = options;
-    const wasExternal = state.isExternalOpenCode === true;
-
-    console.log(`Refreshing OpenCode after ${reason}`);
-    clearResolvedOpenCodeBinary();
-    await applyOpencodeBinaryFromSettings();
-
-    const replaced = await restartOpenCode(reason || 'config-change');
-    const external = state.isExternalOpenCode === true;
-
-    try {
-      await waitForOpenCodeReady();
-      state.isOpenCodeReady = true;
-      state.openCodeNotReadySince = 0;
-
-      if (agentName && !external) {
-        await waitForAgentPresence(agentName);
-      }
-
-      state.isOpenCodeReady = true;
-      state.openCodeNotReadySince = 0;
-    } catch (error) {
-      state.isOpenCodeReady = false;
-      state.openCodeNotReadySince = Date.now();
-      console.error(`Failed to refresh OpenCode after ${reason}:`, errorFields(error).message);
-      throw error;
-    }
-
-    const manualRestart = external && wasExternal && !replaced;
-    return { reloaded: !manualRestart, external: manualRestart };
-  };
+  const refreshOpenCodeAfterConfigChange = createConfigReload({
+    state, waitForOpenCodeReady, waitForAgentPresence, markUnavailable,
+    prepare: async () => { assertNotShuttingDown(); clearResolvedOpenCodeBinary(); await applyOpencodeBinaryFromSettings(); },
+    restart: (reason) => restartOpenCode(reason, { reconcile: true }),
+  });
 
   const stopExternalReadinessRecheck = () => {
     externalReadinessProbe?.abort();
@@ -1118,9 +1116,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
       })) {
         assertNotShuttingDown();
         selectExternalOpenCode(sharedServiceTarget(), port, origin, true);
-      } else if (preferSharedService && await attachSupportedSharedService(sharedService, sharedServiceTarget())) {
-        connectedViaSharedService = true;
-      } else {
+      } else if (!sharedService || !preferSharedService || await connectShared(sharedService) === null) {
         if (env.ENV_EFFECTIVE_PORT) {
           console.log(`Using OpenCode port from environment: ${env.ENV_EFFECTIVE_PORT}`);
           setOpenCodePort(env.ENV_EFFECTIVE_PORT);
@@ -1138,10 +1134,15 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
           await waitForOpenCodeReady();
         } catch (error) {
           bootstrapError.cause = error;
-          if (state.isExternalOpenCode) diagnosticJournal.record('external unavailable');
-          state.isOpenCodeReady = false;
           console.error(`OpenCode readiness check failed: ${errorFields(error).message}`);
-          if (state.isExternalOpenCode) scheduleExternalReadinessRecheck();
+          if (connectedViaSharedService) markUnavailable();
+          else {
+            state.isOpenCodeReady = false;
+            if (state.isExternalOpenCode) {
+              diagnosticJournal.record('external unavailable');
+              scheduleExternalReadinessRecheck();
+            }
+          }
         }
       }
     } catch (error) {
@@ -1375,7 +1376,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
   };
 
   return {
-    isConnectedViaSharedService: () => connectedViaSharedService,
+    isConnectedViaSharedService: () => connectedViaSharedService && state.openCodePort !== null && state.isOpenCodeReady,
     sharesLocalFilesystem: () => sharesLocalFilesystem(state, connectedViaSharedService, env.ENV_SKIP_OPENCODE_START),
     getManagedOpenCodeProcessEnv: () => (state.isExternalOpenCode ? null : managedProcessEnv),
     getManagedOpenCodeLaunch: () => readManagedLaunch(state),
