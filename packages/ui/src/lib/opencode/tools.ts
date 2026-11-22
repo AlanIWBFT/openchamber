@@ -258,7 +258,6 @@ const executeRawCallSchema = z
       .array(z.object({ tool: optionalText, status: optionalText, input: z.json().optional().catch(undefined) }).nullable().catch(null))
       .optional()
       .catch(undefined),
-    error: z.boolean().optional().catch(undefined),
   })
   .catch({})
 
@@ -302,7 +301,7 @@ const BUILT_IN_TOOLS = new Set<string>(Object.values(OPENCODE_TOOLS))
 export function soleDirectCall(metadata: Metadata | undefined): SoleCall | undefined {
   const call = soleRawCall(metadata)
   if (!call || call.status !== "completed" || CODE_MODE_HELPERS.has(call.tool)) return undefined
-  if (executeRawCallSchema.parse(metadata ?? {}).error) return undefined
+  if (metadata?.error === true) return undefined
   const tool = directToolName(call.tool)
   return BUILT_IN_TOOLS.has(normalizeToolName(tool)) ? undefined : soleCallAs(tool, call)
 }
