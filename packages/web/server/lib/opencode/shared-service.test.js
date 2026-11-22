@@ -1,3 +1,6 @@
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,10 +13,35 @@ import {
 } from './shared-service.js';
 
 describe('shared-service', () => {
-  // The endpoints below are made up; nothing listens there.
-  beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('connection refused'); })); });
-  afterEach(() => { vi.unstubAllGlobals(); });
+  let registrationFile;
+  beforeEach(async () => {
+    registrationFile = path.join(await mkdtemp(path.join(os.tmpdir(), 'oc-shared-service-')), 'service.json');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ distribution: 'openchamber', version: '2.3.2', pid: 123 })));
+  });
+  afterEach(() => vi.unstubAllGlobals());
 
+  it('leaves an unresponsive live registration alone', async () => {
+    await writeFile(registrationFile, JSON.stringify({ pid: process.pid }));
+    const startService = vi.fn();
+    await expect(connectSharedOpenCodeService({ registrationFile, discoverService: async () => undefined, startService })).rejects.toThrow('not responding');
+    expect(startService).not.toHaveBeenCalled();
+  });
+
+  it('rejects a healthy upstream service without probing or starting a CLI', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ version: '2.3.2', pid: 123 })));
+    const readCliVersion = vi.fn(), startService = vi.fn();
+    await expect(connectSharedOpenCodeService({ registrationFile, readCliVersion, startService, discoverService: async () => ({ url: 'http://localhost:4096' }) })).rejects.toBeInstanceOf(UnsupportedSharedServiceError);
+    expect(readCliVersion).not.toHaveBeenCalled();
+    expect(startService).not.toHaveBeenCalled();
+  });
+  it.each([() => new Response(null, { status: 401 }), () => Response.json({ version: 'incomplete' }), () => new Response('invalid')])('does not classify a failed identity probe as a foreign service', async (respond) => {
+    vi.stubGlobal('fetch', vi.fn(async () => respond()));
+    const startService = vi.fn();
+    const result = connectSharedOpenCodeService({ registrationFile, startService, discoverService: async () => ({ url: 'http://localhost:4096' }) });
+    await expect(result).rejects.toThrow();
+    await expect(result).rejects.not.toBeInstanceOf(UnsupportedSharedServiceError);
+    expect(startService).not.toHaveBeenCalled();
+  });
   it('parses endpoint origin, port, and exact basic password including spaces', () => {
     expect(parseSharedServiceEndpoint({
       url: 'http://127.0.0.1:49374',
@@ -30,13 +58,13 @@ describe('shared-service', () => {
       url: 'http://127.0.0.1:49374',
       auth: { type: 'basic', username: 'opencode', password: 'discovered-password' },
     }));
-    const ensureService = vi.fn();
+    const startService = vi.fn();
 
     const result = await connectSharedOpenCodeService({
       binary: null,
       enterpriseMode: true,
       discoverService,
-      ensureService,
+      registrationFile, startService,
     });
 
     expect(result).toEqual({
@@ -44,116 +72,26 @@ describe('shared-service', () => {
       port: 49374,
       password: 'discovered-password',
     });
-    expect(ensureService).not.toHaveBeenCalled();
+    expect(startService).not.toHaveBeenCalled();
   });
 
   it('refuses to launch a user-configured shared service in enterprise mode when none is running', async () => {
-    const ensureService = vi.fn();
+    const startService = vi.fn();
     await expect(connectSharedOpenCodeService({
       binary: '/usr/local/bin/opencode',
       enterpriseMode: true,
       discoverService: async () => undefined,
-      ensureService,
+      registrationFile, startService,
     })).rejects.toThrow(/Enterprise mode does not start/);
-    expect(ensureService).not.toHaveBeenCalled();
-  });
-
-  it('replaces a running service older than the installed CLI and keeps one that is not older', async () => {
-    const ensureService = vi.fn(async ({ onStart }) => {
-      onStart('version-mismatch', '2.3.0');
-      return { url: 'http://127.0.0.1:49376', auth: undefined };
-    });
-    const discoverService = vi.fn();
-
-    const result = await connectSharedOpenCodeService({
-      binary: '/usr/local/bin/opencode',
-      platform: 'darwin',
-      enterpriseMode: false,
-      env: { PATH: '/usr/local/bin' },
-      discoverService,
-      ensureService,
-      readCliVersion: async () => '2.3.2',
-    });
-
-    expect(result).toEqual({ origin: 'http://127.0.0.1:49376', port: 49376, password: null, replaced: true });
-    expect(discoverService).not.toHaveBeenCalled();
-    const { version } = ensureService.mock.calls[0][0];
-    expect(version('2.3.0')).toBe(false);
-    expect(version('2.3.2')).toBe(true);
-    expect(version('2.4.0')).toBe(true);
-    expect(version('0.0.0-next-9')).toBe(true);
-  });
-
-  it('reuses whatever service runs when the CLI is a preview build or the caller only restores state', async () => {
-    const running = { url: 'http://127.0.0.1:49374', auth: undefined };
-    const ensureService = vi.fn();
-    const readCliVersion = vi.fn(async () => '0.0.0-next-10');
-    const options = { binary: '/usr/local/bin/opencode', enterpriseMode: false, discoverService: async () => running, ensureService, readCliVersion };
-
-    expect((await connectSharedOpenCodeService(options)).port).toBe(49374);
-    expect((await connectSharedOpenCodeService({ ...options, readCliVersion: async () => '2.3.2', replaceOutdated: false })).port).toBe(49374);
-    expect(ensureService).not.toHaveBeenCalled();
-  });
-
-  it('declines a running service whose OpenCode version OpenChamber does not support, without replacing it', async () => {
-    const running = { url: 'http://127.0.0.1:49374', auth: { type: 'basic', username: 'opencode', password: 'other-app' } };
-    const fetchInfo = vi.fn(async () => Response.json({ version: '0.0.0-dev-1383' }));
-    vi.stubGlobal('fetch', fetchInfo);
-    const onStart = vi.fn();
-    const ensureService = vi.fn(async (options) => {
-      if (!options.version('0.0.0-dev-1383')) onStart();
-      return running;
-    });
-    const options = { binary: '/usr/local/bin/opencode', enterpriseMode: false, discoverService: async () => running, ensureService };
-
-    await expect(connectSharedOpenCodeService({ ...options, readCliVersion: async () => '2.4.4' })).rejects.toBeInstanceOf(UnsupportedSharedServiceError);
-    expect(onStart).not.toHaveBeenCalled();
-    await expect(connectSharedOpenCodeService({ ...options, readCliVersion: async () => { throw new Error('unreadable'); } })).rejects.toThrow('0.0.0-dev-1383');
-    expect(String(fetchInfo.mock.calls[0][0])).toBe('http://127.0.0.1:49374/api/info');
-    expect(fetchInfo.mock.calls[0][1].headers.authorization).toBe(`Basic ${Buffer.from('opencode:other-app').toString('base64')}`);
-
-    fetchInfo.mockImplementation(async () => Response.json({ version: '2.4.4' }));
-    expect((await connectSharedOpenCodeService({ ...options, readCliVersion: async () => '2.4.4' })).port).toBe(49374);
-  });
-
-  it('reads the version from and launches the service with the resolved executable, not a Windows shim', async () => {
-    const ensureService = vi.fn(async () => ({ url: 'http://127.0.0.1:49376', auth: undefined }));
-    const readCliVersion = vi.fn(async () => '2.3.2');
-    await connectSharedOpenCodeService({
-      binary: 'C:\\npm\\opencode.cmd',
-      platform: 'win32',
-      enterpriseMode: false,
-      env: { PATH: '' },
-      discoverService: vi.fn(),
-      ensureService,
-      resolveLaunch: () => ({ binary: 'C:\\npm\\opencode.exe', args: [] }),
-      readCliVersion,
-    });
-
-    expect(readCliVersion.mock.calls[0][0]).toEqual({ binary: 'C:\\npm\\opencode.exe', args: [] });
-    expect(ensureService.mock.calls[0][0].command).toEqual(['C:\\npm\\opencode.exe', 'serve', '--service']);
-  });
-
-  it('reuses whatever service runs when the installed CLI version cannot be read', async () => {
-    const ensureService = vi.fn();
-    const result = await connectSharedOpenCodeService({
-      binary: '/usr/local/bin/opencode',
-      enterpriseMode: false,
-      discoverService: async () => ({ url: 'http://127.0.0.1:49374', auth: undefined }),
-      ensureService,
-      readCliVersion: async () => { throw new Error('spawn failed'); },
-    });
-
-    expect(result.port).toBe(49374);
-    expect(ensureService).not.toHaveBeenCalled();
+    expect(startService).not.toHaveBeenCalled();
   });
 
   it('unsets protected env vars via /usr/bin/env -u on POSIX when starting opencode serve --service', async () => {
-    const discoverService = vi.fn(async () => undefined);
-    const ensureService = vi.fn(async () => ({
+    const discoverService = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue({
       url: 'http://127.0.0.1:49375',
       auth: { type: 'basic', username: 'opencode', password: 'started-password' },
-    }));
+    });
+    const startService = vi.fn(async () => {});
 
     const result = await connectSharedOpenCodeService({
       binary: '/usr/local/bin/opencode',
@@ -167,7 +105,7 @@ describe('shared-service', () => {
         OPENCHAMBER_AGENT_TOOL_URL: 'http://127.0.0.1:1/tool',
       },
       discoverService,
-      ensureService,
+      registrationFile, startService,
       readCliVersion: async () => '2.3.2',
     });
 
@@ -175,11 +113,8 @@ describe('shared-service', () => {
       origin: 'http://127.0.0.1:49375',
       port: 49375,
       password: 'started-password',
-      replaced: false,
     });
-    expect(ensureService).toHaveBeenCalledWith({
-      version: expect.any(Function),
-      onStart: expect.any(Function),
+    expect(startService).toHaveBeenCalledWith({
       command: [
         '/usr/bin/env',
         '-u', 'OPENCODE_PASSWORD',
@@ -202,7 +137,7 @@ describe('shared-service', () => {
       env: { PATH: '' },
       enterpriseMode: false,
       discoverService: async () => undefined,
-      ensureService: vi.fn(),
+      registrationFile, startService: vi.fn(),
     })).rejects.toThrow(/No running shared OpenCode service was found/);
   });
 
@@ -215,7 +150,7 @@ describe('shared-service', () => {
       buildEnv: () => ({ PATH: '' }),
       setAuthPassword: vi.fn(() => null),
       discoverService: async () => undefined,
-      ensureService: vi.fn(),
+      registrationFile, startService: vi.fn(),
     });
     const state = {
       openCodeBaseUrl: null,
@@ -229,6 +164,7 @@ describe('shared-service', () => {
     };
 
     await expect(attachSharedService(connector, {
+      assertNotShuttingDown: vi.fn(),
       state,
       setOpenCodePort: vi.fn(),
       recordDiagnostic: vi.fn(),
@@ -248,7 +184,7 @@ describe('shared-service', () => {
   });
 
   it('keeps the managed credentials until the previous process stops', async () => {
-    const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error('managed stop incomplete'));
+    const close = vi.fn().mockRejectedValueOnce(new Error('managed stop incomplete')).mockResolvedValue(false);
     const setOpenCodePort = vi.fn();
     const setAuthPassword = vi.fn(() => 'pw');
     const killProcessOnPort = vi.fn();
@@ -286,6 +222,7 @@ describe('shared-service', () => {
     };
 
     const target = {
+      assertNotShuttingDown: vi.fn(),
       state,
       setOpenCodePort,
       recordDiagnostic,
@@ -303,7 +240,7 @@ describe('shared-service', () => {
 
     await attachSharedService(connector, target, { stopManaged: true });
     expect(close).toHaveBeenCalledTimes(2);
-    expect(killProcessOnPort).toHaveBeenCalledWith(4096);
+    expect(killProcessOnPort).not.toHaveBeenCalled();
     expect(setAuthPassword).toHaveBeenCalledWith('pw', 'shared-service');
     expect(setOpenCodePort).toHaveBeenCalledWith(49374);
     expect(state.openCodeBaseUrl).toBe('http://127.0.0.1:49374');
