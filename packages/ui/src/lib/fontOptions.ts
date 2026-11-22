@@ -186,8 +186,6 @@ const CODE_FONT_OPTIONS: FontOptionDefinition<BuiltinMonoFontOption>[] = [
         id: 'system-mono',
         label: 'System Mono',
         description: 'Native operating system monospace font.',
-        // Android registers its system mono face under this named alias, not its font-file family name.
-        // A named family leaves missing CJK glyphs to the UI stack instead of generic monospace fallback.
         stack: '"SFMono-Regular", "Menlo", "Cascadia Mono", "Consolas", "Segoe UI Mono", "Liberation Mono", "DejaVu Sans Mono", "sans-serif-monospace", monospace'
     }
 ];
@@ -219,7 +217,6 @@ export const customFontStack = (list: string, fallback: string): string => {
         : fallback;
 };
 
-/** A discovered family is one name; escape its commas before storing it as a custom list. */
 export const literalFontFamily = (name: string): string => name.replace(/["'\\;{}<>]/g, '').trim().replaceAll(',', '\\2c ');
 
 export const getMonoFontDefinition = (font: MonoFontOption): FontOptionDefinition<BuiltinMonoFontOption> =>
@@ -233,7 +230,6 @@ export const resolveMonoFontStack = (font: MonoFontOption, uiFont: UiFontOption,
         : definition.id === DEFAULT_MONO_FONT ? systemStack : `${primary}, ${systemStack}`;
     const uiStack = uiFont === CUSTOM_FONT_ID ? customFontStack(customUiFont, UI_FONT_OPTION_MAP[DEFAULT_UI_FONT].stack)
         : UI_FONT_OPTION_MAP[uiFont]?.stack ?? UI_FONT_OPTION_MAP[DEFAULT_UI_FONT].stack;
-    // A generic monospace before the UI stack would consume missing CJK glyphs first.
     return `${monoStack}, ${uiStack}`;
 };
 

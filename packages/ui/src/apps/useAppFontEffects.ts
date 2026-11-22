@@ -17,7 +17,6 @@ export function useAppFontEffects() {
     const updatePixelSize = () => {
       resolution?.removeEventListener('change', updatePixelSize);
       const ratio = window.devicePixelRatio || 1;
-      // Chromium zoom can report values such as 1.24999997 for a 1.25 scale.
       const pixelRatio = Math.round(ratio * 1_000_000) / 1_000_000;
       root.style.setProperty('--font-pixel-ratio', String(pixelRatio));
       root.style.setProperty('--code-grid-pixel', `${1 / pixelRatio}px`);
