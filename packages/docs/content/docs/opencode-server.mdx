@@ -29,9 +29,11 @@ OpenChamber reads the running service address and password from OpenCode's `serv
 
 Turning the option off switches OpenChamber back to its own private OpenCode server without stopping the shared service.
 
-If a service manager such as systemd runs OpenCode, leave this option off and [connect to the server you already run](#connect-to-a-server-you-already-run).
+If systemd manages your service, leave this option off and [connect to the server you already run](#connect-to-a-server-you-already-run).
 
-OpenChamber connects only to a service from the OpenChamber fork. It never replaces a running shared service. If the registered service stops responding, check it in your CLI. Update and restart standalone fork CLIs yourself.
+OpenChamber connects only to a service from the OpenChamber fork. It never replaces a running shared service. If the connected service fails verification, OpenChamber stops forwarding requests. Check the service in your CLI, then choose **Restart OpenCode** to reconnect.
+
+The switch shows your saved preference. If switching fails, OpenChamber keeps the preference for your next retry. A private server that was healthy before the failed switch stays available.
 
 ## Enable OpenChamber tools on an external local server
 

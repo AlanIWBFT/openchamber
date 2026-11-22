@@ -27,6 +27,41 @@ describe('shared-service', () => {
     expect(startService).not.toHaveBeenCalled();
   });
 
+  it('uses the saved fork CLI on cold start and needs no local CLI to reconnect', async () => {
+    let running = false;
+    const applyBinarySettings = vi.fn(async () => '/outside-path/opencode');
+    const resolveBinary = vi.fn(() => null);
+    const startService = vi.fn(async () => { running = true; });
+    const connector = createSharedOpenCodeServiceConnector({
+      readSettings: async () => ({ useGlobalOpenCodeService: true }), applyBinarySettings, resolveBinary,
+      buildEnv: () => ({ PATH: '' }), setAuthPassword: vi.fn(), registrationFile, startService,
+      discoverService: async () => running ? { url: 'http://localhost:4312' } : undefined, readCliVersion: async () => '2.3.2',
+    });
+    await connector.connect();
+    expect(startService.mock.calls[0][0].command.slice(-3)).toEqual(['/outside-path/opencode', 'serve', '--service']);
+    await connector.connect();
+    expect(applyBinarySettings).toHaveBeenCalledTimes(1);
+    expect(resolveBinary).not.toHaveBeenCalled();
+  });
+
+  it('cannot start a detached daemon when shutdown began during fork CLI verification', async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let stopping = false;
+    const startService = vi.fn(async () => {});
+    const discoverService = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue({ url: 'http://localhost:4312' });
+    const connector = createSharedOpenCodeServiceConnector({
+      readSettings: async () => ({}), applyBinarySettings: async () => '/outside-path/opencode', resolveBinary: () => '/outside-path/opencode',
+      buildEnv: () => ({}), setAuthPassword: vi.fn(), discoverService, registrationFile, startService,
+      readCliVersion: () => { entered.resolve(); return release.promise; },
+    });
+    const connecting = attachSharedService(connector, { assertNotShuttingDown: () => { if (stopping) throw new Error('shutdown'); } });
+    await entered.promise;
+    stopping = true;
+    release.resolve('2.3.2');
+    await expect(connecting).rejects.toThrow('shutdown');
+    expect(startService).not.toHaveBeenCalled();
+  });
+
   it('rejects a healthy upstream service without probing or starting a CLI', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ version: '2.3.2', pid: 123 })));
     const readCliVersion = vi.fn(), startService = vi.fn();
@@ -61,7 +96,6 @@ describe('shared-service', () => {
     const startService = vi.fn();
 
     const result = await connectSharedOpenCodeService({
-      binary: null,
       enterpriseMode: true,
       discoverService,
       registrationFile, startService,
@@ -78,7 +112,7 @@ describe('shared-service', () => {
   it('refuses to launch a user-configured shared service in enterprise mode when none is running', async () => {
     const startService = vi.fn();
     await expect(connectSharedOpenCodeService({
-      binary: '/usr/local/bin/opencode',
+      resolveBinary: () => '/usr/local/bin/opencode',
       enterpriseMode: true,
       discoverService: async () => undefined,
       registrationFile, startService,
@@ -94,16 +128,16 @@ describe('shared-service', () => {
     const startService = vi.fn(async () => {});
 
     const result = await connectSharedOpenCodeService({
-      binary: '/usr/local/bin/opencode',
+      resolveBinary: () => '/usr/local/bin/opencode',
       platform: 'darwin',
       enterpriseMode: false,
-      env: {
+      buildEnv: () => ({
         PATH: '/usr/local/bin',
         OPENCODE_PASSWORD: 'leak',
         OPENCODE_SERVER_PASSWORD: 'leak',
         OPENCODE_CONFIG: '/tmp/managed.json',
         OPENCHAMBER_AGENT_TOOL_URL: 'http://127.0.0.1:1/tool',
-      },
+      }),
       discoverService,
       registrationFile, startService,
       readCliVersion: async () => '2.3.2',
@@ -133,8 +167,8 @@ describe('shared-service', () => {
 
   it('refuses to spawn serve --service using a bundled .mjs server launcher when no CLI is on PATH', async () => {
     await expect(connectSharedOpenCodeService({
-      binary: '/Applications/OpenChamber.app/Contents/Resources/opencode-server/server.mjs',
-      env: { PATH: '' },
+      resolveBinary: () => '/Applications/OpenChamber.app/Contents/Resources/opencode-server/server.mjs',
+      buildEnv: () => ({ PATH: '' }),
       enterpriseMode: false,
       discoverService: async () => undefined,
       registrationFile, startService: vi.fn(),
@@ -146,7 +180,7 @@ describe('shared-service', () => {
     const killProcessOnPort = vi.fn();
     const connector = createSharedOpenCodeServiceConnector({
       readSettings: () => ({ useGlobalOpenCodeService: true }),
-      resolveBinary: () => null,
+      resolveBinary: () => null, applyBinarySettings: async () => null,
       buildEnv: () => ({ PATH: '' }),
       setAuthPassword: vi.fn(() => null),
       discoverService: async () => undefined,
@@ -173,7 +207,7 @@ describe('shared-service', () => {
       waitForPortRelease: vi.fn(async () => true),
       setupProxy: vi.fn(),
       ensureOpenCodeApiPrefix: vi.fn(),
-      onOpenCodeRestarted: vi.fn(),
+      onUpstreamChanged: vi.fn(),
     }, { stopManaged: true })).rejects.toThrow();
 
     expect(close).not.toHaveBeenCalled();
@@ -197,7 +231,7 @@ describe('shared-service', () => {
 
     const connector = createSharedOpenCodeServiceConnector({
       readSettings: () => ({ useGlobalOpenCodeService: true }),
-      resolveBinary: () => '/usr/local/bin/opencode',
+      resolveBinary: () => '/usr/local/bin/opencode', applyBinarySettings: async () => null,
       buildEnv: () => ({}),
       setAuthPassword,
       readCliVersion: async () => { throw new Error('not installed'); },
@@ -231,7 +265,7 @@ describe('shared-service', () => {
       waitForPortRelease,
       setupProxy,
       ensureOpenCodeApiPrefix,
-      onOpenCodeRestarted,
+      onUpstreamChanged: onOpenCodeRestarted,
     };
     await expect(attachSharedService(connector, target, { stopManaged: true })).rejects.toThrow('managed stop incomplete');
     expect(setAuthPassword).not.toHaveBeenCalled();
