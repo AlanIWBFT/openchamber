@@ -26,10 +26,10 @@ import type { MarkdownContentProps } from '../../../MarkdownRendererImpl';
 import { bindMarkdownCopy } from '../../../markdown/bindMarkdownCopy';
 import { defaultMermaidControls, markdownComponents, markdownLanguageRenderers, markdownStreamingRepair } from '../../../markdown/markdownComponents';
 import {
-  activateMarkdownAuxHref, activateMarkdownGuestIdentifier, activateMarkdownHref, activateTappedInlineCode,
+  activateMarkdownAuxHref, activateMarkdownGuestIdentifier, activateMarkdownHref,
   classifyMarkdownHref, markdownGuestIdentifier, markdownLinkText, SHORT_INLINE_CODE_CHARS,
 } from '../../../markdown/markdownLinkActions';
-import { activateMarkdownFile, canOpenNativeMarkdownFile, confirmCodePaths, createMarkdownFileConfirmer, fileReferenceTitle, releaseFileReferenceTabStop, resolveMarkdownFile } from '../../../markdown/markdownFileReferences';
+import { canOpenNativeMarkdownFile, confirmCodePaths, createMarkdownFileConfirmer, fileReferenceTitle, releaseFileReferenceTabStop, resolveMarkdownFile } from '../../../markdown/markdownFileReferences';
 import { MarkdownFileOpenButton } from '../../../markdown/MarkdownFileOpenButton';
 import { parseMarkdownBlocksWithMath } from '../../../markdown/mathBlocks';
 import { getMarkdownCjk, getMarkdownProcessingOptions, markdownMath, remarkLiteralText } from '../../../markdown/streamdownPlugins';
@@ -50,6 +50,7 @@ import {
   RunnableCodeIsland, NativeMarkdownIslands, type IslandEntry, type IslandRenderState,
 } from './markdownIslands';
 import { renderHast, writeHastProperties } from './markdownDom';
+import { bindHighlightedFileNavigation, bindInlineFileReference, fileMetadata, syncHighlightedFileButtons } from './nativeFileReferences';
 
 export interface NativeMarkdownOptions extends Pick<MarkdownContentProps,
   'variant' | 'className' | 'mode' | 'mediaMode' | 'directory' | 'sessionId' | 'enableFileReferences'
@@ -80,11 +81,6 @@ interface Block {
 
 const text = (node: HastElement): string => node.children.map((child) => child.type === 'text' ? child.value : '').join('');
 const classes = (node: HastElement): string => Array.isArray(node.properties.className) ? node.properties.className.join(' ') : String(node.properties.className ?? '');
-const fileMetadata = (element: HTMLElement, raw: string, path: string | null) => setAttributes(element, {
-  'data-openchamber-file-link': path ? 'true' : undefined,
-  'data-openchamber-file-ref': path ? raw : undefined,
-  'data-openchamber-file-path': path ?? undefined,
-});
 const translate: MarkdownActions['t'] = (key, params) => formatMessage(useI18nStore.getState().dictionary, key, params);
 
 type AppearanceObserver = { wrap(): void; locale(): void };
@@ -525,35 +521,13 @@ export class NativeMarkdownView {
     const reference = !this.options.user && resolveMarkdownFile(raw, this.directory);
     if (reference) {
       block.navigation = true;
-      let path: string | null = null;
-      let button: HTMLElement | undefined;
-      const apply = () => {
-        const presentation = this.state?.presentation;
-        if (!presentation) return;
-        path = null;
-        this.removeFileButton(block, button);
-        button = undefined;
-        fileMetadata(code, raw, null);
-        setAttributes(code, { role: undefined, tabindex: undefined, title: hastString(node.properties.title) });
-        if (!presentation.fileReferences || !resolveMarkdownFile(raw, this.directory)) return;
-        void presentation.confirmFile(raw).then((confirmed) => {
-          if (!block.active || presentation.confirmFile !== this.state?.presentation.confirmFile || !confirmed || code.closest('a')) return;
-          path = confirmed;
-          fileMetadata(code, raw, confirmed);
-          setAttributes(code, { role: 'button', tabindex: '0', title: fileReferenceTitle(confirmed, this.directory, reference) });
-          button = this.addFileButton(block, code, raw, confirmed, 'path');
-          if (button && this.commitIslands()) this.islands.requestCommit?.();
-        });
-      };
-      const activate = (event: MouseEvent | KeyboardEvent) => {
-        if (path) {
-          activateMarkdownFile(event, (external) => { void this.actions?.openFile(raw, path ?? undefined, external); });
-        } else if (!('key' in event) && this.state?.presentation.fileNavigation && !this.state.presentation.fileReferences) {
-          activateTappedInlineCode(event, () => { void this.actions?.openTapped(raw, () => block.active && code.isConnected); });
-        }
-      };
-      code.addEventListener('click', activate);
-      code.addEventListener('keydown', activate);
+      const apply = bindInlineFileReference(code, raw, reference, hastString(node.properties.title), {
+        directory: this.directory, active: () => block.active,
+        presentation: () => this.state?.presentation, actions: () => this.actions,
+        addButton: (path) => this.addFileButton(block, code, raw, path, 'path'),
+        removeButton: (host) => this.removeFileButton(block, host),
+        publish: () => { if (this.commitIslands()) this.islands.requestCommit?.(); },
+      });
       block.refresh.push(apply);
       apply();
     }
@@ -783,21 +757,8 @@ export class NativeMarkdownView {
       if (result.tokens === displayed) return false;
       syncCodeLines(code, displayed, result.tokens);
       displayed = result.tokens;
-      let buttonsChanged = false;
-      for (const [token, host] of buttons) {
-        if (code.contains(token)) continue;
-        this.removeFileButton(block, host);
-        buttons.delete(token);
-        buttonsChanged = true;
-      }
-      if (this.state?.presentation.code.hasFileReferences(result) && canOpenNativeMarkdownFile(this.directory)) {
-        for (const token of code.querySelectorAll<HTMLElement>('[data-openchamber-file-end="true"]')) {
-          const { openchamberFileRef: raw, openchamberFilePath: path } = token.dataset;
-          if (!raw || !path || buttons.has(token)) continue;
-          const host = this.addFileButton(block, token, raw, path, 'path');
-          if (host) { buttons.set(token, host); buttonsChanged = true; }
-        }
-      }
+      const buttonsChanged = syncHighlightedFileButtons(code, buttons, Boolean(this.state?.presentation.code.hasFileReferences(result) && canOpenNativeMarkdownFile(this.directory)),
+        (token, raw, path) => this.addFileButton(block, token, raw, path, 'path'), (host) => this.removeFileButton(block, host));
       const next = Boolean(this.state?.presentation.fileReferences && code.querySelector('[data-openchamber-file-link="true"]'));
       if (next === navigable) return buttonsChanged;
       navigable = next;
@@ -823,18 +784,8 @@ export class NativeMarkdownView {
       });
       if (highlighted) paint(highlighted);
     };
-    const activate = (event: MouseEvent | KeyboardEvent) => {
-      if (!this.state?.presentation.fileNavigation || !(event.target instanceof Element)) return;
-      const target = event.target.closest('[data-openchamber-file-link="true"]');
-      const raw = target?.getAttribute('data-openchamber-file-ref');
-      if (raw) activateMarkdownFile(event, (external) => {
-        void this.actions?.openFile(raw, target?.getAttribute('data-openchamber-file-path') ?? undefined, external);
-      });
-    };
     if (!this.options.user) {
-      outer.addEventListener('click', activate);
-      outer.addEventListener('keydown', activate);
-      block.cleanup.push(() => outer.removeEventListener('click', activate), () => outer.removeEventListener('keydown', activate));
+      block.cleanup.push(bindHighlightedFileNavigation(outer, () => this.state?.presentation.fileNavigation ? this.actions : null));
     }
     block.refresh.push(apply);
     live.sync = () => {

@@ -254,10 +254,9 @@ test('local desktop file references reveal their files and open a cited line in 
     expect(host.querySelector('[data-openchamber-file-open]')).toBeNull();
     await draw(true, false);
     expect(host.querySelector('[data-openchamber-file-open]')).toBeNull();
+    const { loadHighlights } = await import('./markdown/highlightsEngine');
+    await act(async () => { await loadHighlights(); });
     await draw(true, true);
-    for (let i = 0; i < 50 && !host.querySelector('pre [data-openchamber-file-open]'); i++) {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
-    }
     const buttons = host.querySelectorAll<HTMLButtonElement>('[data-openchamber-file-open]');
     expect(host.querySelector<HTMLAnchorElement>('a[href^="acme.docs:"]')?.title).toBe('');
     expect(buttons).toHaveLength(5);

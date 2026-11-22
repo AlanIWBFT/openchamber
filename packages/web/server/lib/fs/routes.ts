@@ -25,12 +25,13 @@ import { isString } from '../shared/guards.js';
 import nodeFsPromises from 'node:fs/promises';
 import nodePath from 'node:path';
 import type nodeOs from 'node:os';
-import type { spawn as nodeSpawn, ChildProcess } from 'node:child_process';
+import type { spawn as nodeSpawn } from 'node:child_process';
 import { spawnGit, type StartGit } from '../git-process/index.js';
 import type { FileHandle } from 'node:fs/promises';
 import type { Application, Request, Response } from '../shared/http-contracts.js';
 import type { EnvironmentRuntime } from '../environment/runtime.js';
 import type { createNetworkOperations } from '../git/network-operations.js';
+import { launchFileBrowser } from './launch-file-browser.js';
 
 interface FsBody {
   path?: unknown;
@@ -522,32 +523,6 @@ export const registerFsRoutes = (app: Application, dependencies: FsRouteDependen
   const realpathCache = createRealpathCache({ realpath: fsPromises.realpath.bind(fsPromises) });
   const resolveWorkspaceTarget = (req: Request, targetPath: string) => resolveWorkspacePathFromContext({ fsPromises, req, targetPath, resolveProjectDirectory, path, os, normalizeDirectoryPath, managedRoots, chatsRoots });
 
-  const launchFileBrowser = (command: string, args: string[]) => new Promise<void>((resolve, reject) => {
-    let child: ChildProcess;
-    try {
-      child = spawn(command, args, { windowsHide: true, stdio: 'ignore', detached: true });
-    } catch (error) {
-      reject(new Error('Failed to launch file browser', { cause: error }));
-      return;
-    }
-    const onError = (error: Error) => {
-      child.removeListener('spawn', onSpawn);
-      reject(new Error('Failed to launch file browser', { cause: error }));
-    };
-    const onSpawn = () => {
-      child.unref();
-      // xdg-open can stay attached to the file manager for its whole lifetime.
-      if (platform !== 'darwin') resolve();
-    };
-    child.once('error', onError);
-    child.once('spawn', onSpawn);
-    if (platform === 'darwin') {
-      child.once('close', (code, signal) => {
-        if (code === 0) resolve();
-        else reject(new Error(`File browser launcher failed with ${signal ? `signal ${signal}` : `exit code ${code}`}`));
-      });
-    }
-  });
 
   const execJobs = createExecJobStore();
   const commandTimeoutMs = createCommandTimeoutMs();
@@ -1507,9 +1482,9 @@ export const registerFsRoutes = (app: Application, dependencies: FsRouteDependen
       if (platform === 'darwin') {
         const stat = await fsPromises.stat(resolved);
         if (stat.isDirectory()) {
-          await launchFileBrowser('open', [resolved]);
+          await launchFileBrowser(spawn, platform, 'open', [resolved]);
         } else {
-          await launchFileBrowser('open', ['-R', resolved]);
+          await launchFileBrowser(spawn, platform, 'open', ['-R', resolved]);
         }
       } else if (platform === 'win32') {
         const stat = await fsPromises.stat(resolved);
@@ -1521,7 +1496,7 @@ export const registerFsRoutes = (app: Application, dependencies: FsRouteDependen
       } else {
         const stat = await fsPromises.stat(resolved);
         const dir = stat.isDirectory() ? resolved : path.dirname(resolved);
-        await launchFileBrowser('xdg-open', [dir]);
+        await launchFileBrowser(spawn, platform, 'xdg-open', [dir]);
       }
 
       return res.json({ success: true, path: resolved });

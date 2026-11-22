@@ -16,6 +16,5 @@ export const resolveAssistantDisplayText = (input: {
     throttledTextContent: string;
     isStreaming: boolean;
 }): string => {
-    // Streamdown owns incomplete Markdown; settlement flushes the throttle.
     return input.isStreaming ? input.throttledTextContent : input.textContent;
 };

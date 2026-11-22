@@ -75,7 +75,6 @@ export const canOpenNativeMarkdownFile = (directory: string, path?: string) => c
 export function useNativeMarkdownFiles(path?: string): boolean {
   const { directory, fileNavigation } = useMarkdownPresentation();
   const apis = React.useContext(RuntimeAPIContext);
-  // The native bridge can stay present when the active instance becomes remote.
   const local = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, canUseLocalDesktopFiles, () => false);
   return fileNavigation && !apis?.runtime.isVSCode && local && isHostFile(directory, path);
 }
@@ -166,7 +165,6 @@ export function resolveMarkdownFile(raw: string, directory: string, purpose: Fil
       reference.path = decodeURIComponent(reference.path);
     } catch {
       if (fileUrl) return null;
-      // Malformed escapes retain their literal spelling, as native paths do.
     }
   }
   if (!reference || !directory || !isLikelyFilePath(reference.path, purpose, explicitHref)) return null;
@@ -181,7 +179,7 @@ export function fileReferenceTitle(path: string, directory: string, reference: R
   return reference.column ? `${name}:${reference.line}:${reference.column}` : `${name}:${reference.line}`;
 }
 
-export async function confirmMarkdownFile(raw: string, directory: string, inputKind: FileReferenceSource = 'path'): Promise<string | null> {
+async function confirmMarkdownFile(raw: string, directory: string, inputKind: FileReferenceSource = 'path'): Promise<string | null> {
   const reference = resolveMarkdownFile(raw, directory, 'probe', inputKind);
   if (!reference) return null;
   if (!isFilePathWithinDirectory(reference.resolvedPath, resolveLexicalFilePath('', directory), { preserveWhitespace: true })) return reference.resolvedPath;
