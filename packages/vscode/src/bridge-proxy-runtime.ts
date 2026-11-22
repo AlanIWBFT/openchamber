@@ -73,7 +73,6 @@ const isSseProxyPath = (requestPath: string): boolean => {
 type ProxyRuntimeDeps = {
   tryHandleLocalFsProxy: (method: string, requestPath: string) => Promise<ApiProxyResponsePayload | null>;
   waitForWorktreeRemoval: (directory: string) => Promise<void>;
-  /** Legacy metadata and unread baseline; archive facts come from OpenCode. */
   sessionState?: Pick<SessionStateStore, 'readMetadata' | 'readUnreadBaseline'>;
   openCodeTrust?: OpenCodeTrust;
   buildUnavailableApiResponse: () => ApiProxyResponsePayload;
@@ -137,11 +136,6 @@ const performApiProxyFetch = async (
   }
 };
 
-/**
- * `GET /api/session` and `GET /api/session/:id` come back with OpenChamber's
- * legacy metadata and unread baseline folded in. Archive state comes directly from OpenCode.
- * A file that cannot be read leaves the upstream record untouched.
- */
 const overlayOwnedSessionState = async (
   method: string,
   requestPath: string,

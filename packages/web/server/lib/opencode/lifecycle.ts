@@ -19,6 +19,16 @@ import type { ChildProcess } from 'node:child_process';
 import type { Application } from '../shared/http-contracts.js';
 import type { DiagnosticJournal } from '../diagnostics/contracts.js';
 import type { EnvironmentVariables, ProcessEnvironment } from '../environment/variables.js';
+import { hasErrorFields, optionalErrorFields, HEALTH_FAILURE_DETAIL_MAX_LENGTH, getBoundedTextTail, sanitizeDiagnosticText, classifyHealthProbeError } from './health-diagnostics.js';
+import type { OpenCodeHealthResult, OpenCodeHealthProbeResult, OpenCodeLaunchDiagnostics, OpenCodeHealthFailureSnapshot, OpenCodeRestartDiagnostics } from './health-diagnostics.js';
+export type {
+  OpenCodeHealthFailure,
+  OpenCodeHealthResult,
+  OpenCodeHealthProbeResult,
+  OpenCodeLaunchDiagnostics,
+  OpenCodeHealthFailureSnapshot,
+  OpenCodeRestartDiagnostics,
+} from './health-diagnostics.js';
 
 export interface ManagedOpenCodeProcess {
   url: string | null | undefined;
@@ -34,47 +44,6 @@ export interface ManagedOpenCodeProcessSnapshot {
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
   stderrTail: string;
-}
-
-export interface OpenCodeHealthFailure {
-  class: string;
-  detail: string;
-}
-
-export interface OpenCodeHealthResult {
-  healthy: boolean;
-  failure: OpenCodeHealthFailure | null;
-}
-
-export interface OpenCodeHealthProbeResult extends OpenCodeHealthResult {
-  at: number;
-}
-
-export interface OpenCodeLaunchDiagnostics {
-  launchedAt: string;
-  sourceBinary: string;
-  binary: string;
-  args: string[];
-  cwd: string;
-  hostname: string;
-  port: number;
-  wrapperType: string | null;
-  pathEntryCount: number;
-  hasShellEnv: boolean;
-  shellEnvKeysCount: number;
-}
-
-export interface OpenCodeHealthFailureSnapshot extends OpenCodeHealthFailure {
-  at: string;
-  source: string;
-}
-
-export interface OpenCodeRestartDiagnostics {
-  reason: string;
-  healthFailure: OpenCodeHealthFailureSnapshot | null;
-  process: (ManagedOpenCodeProcessSnapshot & { alive: boolean }) | null;
-  busySessionCount: number;
-  at: string;
 }
 
 export interface OpenCodeLifecycleState {
@@ -172,12 +141,10 @@ interface AgentPresenceHeaders extends Record<string, string> {
 }
 
 const isObject = (value: unknown): value is object => value !== null && typeof value === 'object';
-const hasErrorFields = (cause: unknown): cause is { name?: unknown; code?: unknown; message?: unknown } => cause != null;
 const errorFields = <Cause>(cause: Cause) => {
   if (hasErrorFields(cause)) return cause;
   throw new TypeError(`Cannot read properties of ${cause} (reading 'message')`);
 };
-const optionalErrorFields = <Cause>(cause: Cause) => hasErrorFields(cause) ? cause : undefined;
 const hasAgentData = (value: unknown): value is { data: unknown } => value != null && 'data' in Object(value);
 const hasAgentId = (value: unknown): value is { id: unknown } => value != null && 'id' in Object(value);
 
@@ -200,62 +167,9 @@ const OPENCODE_HEALTH_PATH = '/api/info';
 const WARMUP_DIRECTORY_LIMIT = 1;
 const WARMUP_REQUEST_TIMEOUT_MS = 30000;
 const MANAGED_STDERR_TAIL_MAX_BYTES = 32 * 1024;
-const HEALTH_FAILURE_DETAIL_MAX_LENGTH = 256;
 const MANAGED_SHUTDOWN_TIMEOUT_MS = 15000;
 const MANAGED_FORCE_TERMINATION_RESERVE_MS = 2000;
 const managedStartupInfo = z.object({ url: z.url({ protocol: /^https?$/ }) });
-
-const getBoundedTextTail = (value: string | null | undefined, maxBytes: number) => {
-  const buffer = Buffer.from(String(value ?? ''));
-  if (buffer.byteLength <= maxBytes) return buffer.toString();
-  return buffer.subarray(buffer.byteLength - maxBytes).toString();
-};
-
-const sanitizeDiagnosticText = (value: string | null | undefined) => String(value ?? '')
-  .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[redacted]@')
-  .replace(/\b(Bearer)\s+[^\s,;]+/gi, '$1 [redacted]')
-  .replace(
-    /(^|[\s,{[])((?:"|')?[a-z0-9_.-]{0,80}authorization[a-z0-9_.-]{0,80}(?:"|')?\s*[:=]\s*(?:"|')?(?:basic|bearer|token)\s+)[^\s,;"']+/gim,
-    '$1$2[redacted]',
-  )
-  .replace(/([?&][^=&#\s]*(?:token|api[_-]?key|password|secret|authorization|credential|private[_-]?key)[^=&#\s]*=)[^&#\s]+/gi, '$1[redacted]')
-  .replace(
-    /(^|[\s,{[])((?:"|')?[a-z0-9_.-]{0,80}(?:token|api[_-]?key|password|secret|authorization|credential|private[_-]?key)[a-z0-9_.-]{0,80}(?:"|')?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gim,
-    '$1$2[redacted]',
-  );
-
-const getHealthFailureDetail = (cause: unknown) => {
-  const name = String(optionalErrorFields(cause)?.name || 'Error');
-  const message = String(optionalErrorFields(cause)?.message || cause || 'Unknown error');
-  return sanitizeDiagnosticText(`${name}: ${message}`).slice(0, HEALTH_FAILURE_DETAIL_MAX_LENGTH);
-};
-
-const classifyHealthProbeError = (cause: unknown) => {
-  const name = String(optionalErrorFields(cause)?.name || '');
-  const code = String(optionalErrorFields(cause)?.code || '').toUpperCase();
-  const message = String(optionalErrorFields(cause)?.message || cause || '');
-  const normalizedMessage = message.toLowerCase();
-
-  if (
-    name === 'AbortError'
-    || name === 'TimeoutError'
-    || normalizedMessage.includes('the operation was aborted')
-    || normalizedMessage.includes('abortsignal.timeout')
-  ) {
-    return { class: 'timeout', detail: getHealthFailureDetail(cause) };
-  }
-  if (code === 'ECONNREFUSED' || normalizedMessage.includes('econnrefused')) {
-    return { class: 'connection_refused', detail: getHealthFailureDetail(cause) };
-  }
-  if (
-    code === 'ECONNRESET'
-    || normalizedMessage.includes('econnreset')
-    || normalizedMessage.includes('socket hang up')
-  ) {
-    return { class: 'connection_reset', detail: getHealthFailureDetail(cause) };
-  }
-  return { class: 'error', detail: getHealthFailureDetail(cause) };
-};
 
 export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependencies) => {
   const {
