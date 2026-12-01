@@ -370,8 +370,13 @@ export const createSessionRuntime = ({
 
     const now = Date.now();
     const existing = sessionStates.get(sessionId);
+    const retryChanged = status === 'retry' && existing?.status === 'retry' && (
+      existing.metadata.attempt !== metadata.attempt ||
+      existing.metadata.message !== metadata.message ||
+      existing.metadata.next !== metadata.next
+    );
     const isRestartInterruption = metadata.reason === 'opencode-restart';
-    if (existing && existing.lastUpdateAt > now - 5000 && status === existing.status && !isRestartInterruption) {
+    if (existing && existing.lastUpdateAt > now - 5000 && status === existing.status && !retryChanged && !isRestartInterruption) {
       existing.lastEventAt = now;
       return;
     }
@@ -384,7 +389,7 @@ export const createSessionRuntime = ({
     });
 
     if (status === 'busy' || status === 'retry') cancelRestartResume(sessionId);
-    if (!existing || existing.status !== status || isRestartInterruption) {
+    if (!existing || existing.status !== status || retryChanged || isRestartInterruption) {
       const state = sessionStates.get(sessionId);
       if (!state) throw new Error('Missing session state after update');
       broadcastSessionStatus({
