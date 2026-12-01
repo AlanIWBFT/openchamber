@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionRuntime } from './session-runtime.js';
 import { createNodeStatusReader } from '../node-self/status.js';
+import { translateWireEvent } from '../event-stream/translate-v2.js';
 
 describe('session runtime', () => {
   const runtimes = [];
@@ -265,6 +266,35 @@ describe('session runtime', () => {
         status: 'busy',
       }),
     });
+  });
+
+  it('updates the snapshot and broadcasts changes to a scheduled retry without repeating identical retries', () => {
+    const retries = [];
+    const runtime = createSessionRuntime({
+      writeSseEvent() {},
+      getNotificationClients: () => new Set(),
+      broadcastEvent: ({ type, properties }) => {
+        if (type === 'openchamber:session-status') retries.push(properties.metadata);
+      },
+    });
+    runtimes.push(runtime);
+
+    const changes = [
+      { attempt: 2, message: 'Rate limited', next: 2000 },
+      { attempt: 3, message: 'Rate limited', next: 2000 },
+      { attempt: 3, message: 'Server busy', next: 2000 },
+      { attempt: 3, message: 'Server busy', next: 3000 },
+    ];
+    for (const metadata of changes) {
+      const [event] = translateWireEvent({
+        type: 'session.retry.scheduled',
+        data: { sessionID: 'ses_1', assistantMessageID: 'msg_1', attempt: metadata.attempt, at: metadata.next, error: { message: metadata.message } },
+      });
+      runtime.processOpenCodeSsePayload(event);
+      runtime.processOpenCodeSsePayload(event);
+      expect(runtime.getSessionStateSnapshot().ses_1).toMatchObject({ status: 'retry', metadata });
+    }
+    expect(retries).toEqual(changes);
   });
 
   it('broadcasts idle activity when cooldown expires', () => {
