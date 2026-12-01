@@ -5,7 +5,7 @@ import { openchamberNotificationSchema } from "@/lib/notifications/notificationS
 import { opencodeClient } from "@/lib/opencode/client"
 import { GLOBAL_EVENT_DIRECTORY, hostTurnStart, routeWireEvent, syncEventSessionID, type SyncEvent } from "@/lib/opencode/events"
 import { createTurnBoundaryOrder, wireEventSchema, type StaleWireEventCheck } from "@/lib/opencode/wire-admission"
-import type { Metadata } from "@/lib/opencode/model"
+import { compact, type Metadata, type SessionStatus } from "@/lib/opencode/model"
 import { getRuntimeUrlResolver } from "@/lib/runtime-url"
 import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from "@/lib/runtime-auth"
 import { useAuthSessionStore, waitForAuthSession } from "@/lib/runtime-auth-expiry"
@@ -80,9 +80,14 @@ const openchamberStatusSchema = z.object({
     sessionID: z.string().min(1).optional(),
     sessionId: z.string().min(1).optional(),
     status: z.enum(["idle", "busy", "retry"]),
-    metadata: z.object({ attempt: z.number(), message: z.string(), next: z.number() }).partial().optional(),
     timestamp: z.number().optional(),
     turnStartedAt: z.number().optional(),
+    metadata: z.object({
+      attempt: z.number(), message: z.string(), next: z.number(),
+      action: z.object({
+        reason: z.string(), provider: z.string(), title: z.string(), message: z.string(), label: z.string(), link: z.string().optional(),
+      }).optional().catch(undefined),
+    }).partial().optional(),
   }),
 })
 
@@ -201,7 +206,10 @@ function translateOpenchamberStatus(payload: unknown): SyncEvent | null {
     if (metadata?.attempt === undefined || metadata.message === undefined || metadata.next === undefined) return null
     return {
       type: "session.status",
-      properties: { sessionID: id, status: { type: "retry", attempt: metadata.attempt, message: metadata.message, next: metadata.next }, ...turnStart },
+      properties: { sessionID: id, status: compact<SessionStatus>({
+        type: "retry", attempt: metadata.attempt, message: metadata.message, next: metadata.next,
+        action: metadata.action,
+      }), ...turnStart },
     }
   }
   return { type: "session.status", properties: { sessionID: id, status: { type: status }, ...turnStart } }

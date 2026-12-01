@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { create, type StoreApi } from "zustand"
-import type { SessionStatus } from "@/lib/opencode/model"
+import type { Session, SessionStatus } from "@/lib/opencode/model"
 import { opencodeClient } from "@/lib/opencode/client"
 
 import { INITIAL_STATE, type State } from "../types"
@@ -12,6 +12,7 @@ import {
   needsSnapshotAfterStatusPoll,
   shouldTriggerStaleResync,
 } from "../sync-context"
+import { readDirectoryStatusSnapshot } from "../directory-recovery-snapshots"
 
 type StatusSnapshot = Record<string, SessionStatus>
 
@@ -52,18 +53,19 @@ describe("applySessionStatusSnapshot", () => {
     expect(store.getState().sessionStatusReady).toBe(true)
   })
 
-  test("preserves a newer status transition that lands during the request", () => {
+  test("preserves a newer status transition that lands during the request", async () => {
     const original = { type: "busy" } satisfies SessionStatus
     const store = createDirectoryStore({ session_status: { ses_a: original } })
-    const baseline = store.getState().session_status
-    store.setState({ session_status: { ses_a: { type: "idle" } } })
+    const snapshot = await readDirectoryStatusSnapshot(store, async () => {
+      store.setState({ session_status: { ses_a: { type: "idle" } } })
+      return { ses_a: BUSY }
+    })
 
     applySessionStatusSnapshot(
       store,
-      { ses_a: { type: "retry", attempt: 2, message: "old", next: 30 } },
+      snapshot,
       ["ses_a"],
       "authoritative",
-      baseline,
     )
 
     expect(store.getState().session_status.ses_a).toEqual({ type: "idle" })
@@ -115,6 +117,20 @@ describe("applySessionStatusSnapshot", () => {
       const store = createDirectoryStore({ session_status: { ses_a: { type: "retry", attempt: 2, message: "x", next: Date.now() - 1_000 } } })
       applySessionStatusSnapshot(store, { ses_a: BUSY }, ["ses_a"], "monotonic")
       expect(store.getState().session_status.ses_a).toEqual(BUSY)
+    })
+    test("preserves retry recovery metadata from the snapshot", () => {
+      const store = createDirectoryStore({ session_status: { ses_a: BUSY } })
+      const retry: SessionStatus = {
+        type: "retry",
+        attempt: 2,
+        message: "rate limited",
+        next: 30,
+        action: { reason: "rate_limited", provider: "openai", title: "Rate limited", message: "Wait and retry", label: "Wait" },
+      }
+
+      applySessionStatusSnapshot(store, { ses_a: retry }, ["ses_a"], "monotonic")
+
+      expect(store.getState().session_status.ses_a).toEqual(retry)
     })
   })
 
@@ -224,7 +240,10 @@ function startBootstrap(
       projects: [],
       path: { directory: "C:/repo", worktree: "C:/repo", home: "C:/home" },
     },
-    loadSessions: () => undefined,
+    loadSessions: () => {
+      // SAFETY: Bootstrap scopes statuses by ID; this fixture reads no other session fields.
+      store.setState({ session: [{ id: "ses_a" } as Session] })
+    },
   })
   return {
     requestStarted,

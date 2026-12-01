@@ -131,7 +131,7 @@ async function initializeDirectory(input: DirectoryBootstrapInput, sessions: Pro
       if (listed !== "complete") return
       await read(async () => {
         let childCoverage = true
-        const session_status = await readDirectoryStatusSnapshot(store, async () => {
+        await readDirectoryStatusSnapshot(store, async () => {
           const gap = streamGapRevision()
           const statuses = await opencodeClient.getActiveSessionStatuses(directory)
           if (statuses === null) throw new Error("session.active failed")
@@ -156,8 +156,7 @@ async function initializeDirectory(input: DirectoryBootstrapInput, sessions: Pro
             }
           }
           return selectHeldSessionStatuses(statuses, store.getState().session)
-        })
-        if (childCoverage) commit({ session_status, sessionStatusReady: true })
+        }, (session_status) => childCoverage && commit({ session_status, sessionStatusReady: true }))
       }, "active-session")
     }),
     read(async () => {

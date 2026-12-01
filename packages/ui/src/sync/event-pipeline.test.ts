@@ -98,6 +98,40 @@ async function collect(events: StreamPayload[], expected: number): Promise<{ dir
 }
 
 describe("createEventPipeline", () => {
+  test("preserves native retry error resolution on the assistant message", async () => {
+    const error = { type: "rate_limit", message: "Rate limited", resolution: { kind: "rate_limited", retry: "automatic", action: "wait" } } as const
+    const { events } = await collect([{
+      ...base, durable, type: "session.retry.scheduled",
+      data: { sessionID: "ses_1", assistantMessageID: "msg_1", attempt: 2, at: 2000, error },
+    }], 1)
+    expect(events).toEqual([{
+      type: "message.patched", properties: { sessionID: "ses_1", messageID: "msg_1", patch: { retry: { attempt: 2, at: 2000, error } } },
+    }])
+  })
+
+  test("preserves validated retry actions from the host bridge", async () => {
+    const action = { reason: "rate_limited", provider: "openai", title: "Rate limited", message: "Wait and retry", label: "Wait" }
+    const { events } = await collect([{
+      type: "openchamber:session-status", properties: {
+        sessionId: "ses_1", status: "retry", metadata: { attempt: 1, message: "retrying", next: 10, action },
+      },
+    }], 1)
+    expect(events).toEqual([{
+      type: "session.status", properties: { sessionID: "ses_1", status: { type: "retry", attempt: 1, message: "retrying", next: 10, action } },
+    }])
+  })
+
+  test("an invalid optional host action does not discard valid retry status", async () => {
+    const { events } = await collect([{
+      type: "openchamber:session-status", properties: {
+        sessionId: "ses_1", status: "retry", metadata: { attempt: 1, message: "retrying", next: 10, action: { title: 4 } },
+      },
+    }], 1)
+    expect(events).toEqual([{
+      type: "session.status", properties: { sessionID: "ses_1", status: { type: "retry", attempt: 1, message: "retrying", next: 10 } },
+    }])
+  })
+
   test("translates wire events, routes them by location, and delivers one ordered batch", async () => {
     const { directory, events } = await collect([textEnded("a"), textDelta("b"), textEnded("ab")], 3)
     expect(directory).toBe("/repo")
