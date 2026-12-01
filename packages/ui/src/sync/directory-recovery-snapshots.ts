@@ -80,10 +80,12 @@ export function readDirectoryStatusSnapshot(
 export function readDirectoryStatusSnapshot(
   source: DirectoryRecoverySource,
   read: () => Promise<State["session_status"] | null>,
+  commit?: (snapshot: State["session_status"]) => boolean,
 ): Promise<State["session_status"] | null>
 export function readDirectoryStatusSnapshot(
   source: DirectoryRecoverySource,
   read: () => Promise<State["session_status"] | null>,
+  commit?: (snapshot: State["session_status"]) => boolean,
 ): Promise<State["session_status"] | null> {
   const before = source.getState().session_status
   const changes = new Map<string, SessionStatus | null>()
@@ -97,18 +99,24 @@ export function readDirectoryStatusSnapshot(
   }, async () => {
     const fetched = await read()
     if (fetched === null) return null
+    const snapshot = { ...fetched }
+    for (const [id, status] of changes) {
+      if (status) snapshot[id] = status
+      else delete snapshot[id]
+    }
+    // The store includes accepted events and subsequent optimistic mutations.
+    // No-op events protect unchanged entries, but cannot undo a newer turn.
     const current = source.getState().session_status
-    const snapshot = { ...withPromptsInFlight(fetched, current) }
     for (const id of new Set([...Object.keys(before), ...Object.keys(current)])) {
       if (before[id] === current[id]) continue
       if (current[id]) snapshot[id] = current[id]
       else delete snapshot[id]
     }
-    for (const [id, status] of changes) {
-      if (status) snapshot[id] = status
-      else delete snapshot[id]
-    }
-    return snapshot
+    // OpenCode lists a session as active only once it admits the prompt, so
+    // the snapshot cannot speak for a prompt this page is still sending.
+    const protectedSnapshot = withPromptsInFlight(snapshot, current)
+    // Reconcile and publish without yielding; keep observing until publication.
+    return !commit || commit(protectedSnapshot) ? protectedSnapshot : null
   })
 }
 

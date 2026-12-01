@@ -76,6 +76,7 @@ import { captureRuntimeInstance, getRuntimeKey } from "@/lib/runtime-switch"
 import { isCachedTranscriptRecord, openSessionMessages } from "./transcript-cache-sync"
 import { markDefiniteTransportFailure } from "@/lib/relay/transport-error"
 import { isRelayModeActive } from "@/lib/relay/runtime-tunnel"
+import { isVSCodeRuntime } from "@/lib/desktop"
 import { getErrorStatus, isAmbiguousSendFailure } from "./send-failure-classification"
 import { isFormAlreadySettledError, isFormRequestNotFoundError } from "./form-request-error"
 import { ConnectionLostError } from "./connection-lost-error"
@@ -90,10 +91,10 @@ import { LOCATION_SCOPED_FORM_SESSION_ID } from "./location-scoped-forms"
 import { cancelSessionTitleGeneration } from "./session-title-generation"
 import { mapRowsWhileHidden, whileRowsHidden, writeShownMetadata, writeShownTitle } from "./session-optimistic-edits"
 import { recordSessionActionFailure } from "./session-action-failures"
+import { readDirectoryStatusSnapshot } from "./directory-recovery-snapshots"
 import { applyForkInheritance } from "@/lib/sessionForkInheritance"
 import { getSessionGoal } from "@/lib/sessionGoalMetadata"
 import { fetchGoalObjectiveContent, writeGoalObjectiveFile } from "@/lib/goalObjectiveFiles"
-import { isVSCodeRuntime } from "@/lib/desktop"
 import { messagesBefore, messagesFrom } from "./message-ordering"
 
 const MESSAGE_REFETCH_LIMIT = 100
@@ -1702,19 +1703,23 @@ async function restoreArchivedSession(
     const store = sessionDirectory ? _childStores?.getChild(sessionDirectory) : undefined
     if (store) {
       const before = store.getState()
-      const statuses = await opencodeClient.getActiveSessionStatuses(sessionDirectory).catch(() => null)
-      if (!isStaleRuntime(expectedRuntimeKey) && statuses !== null) {
-        store.setState((current) => {
-          if (current.sessionStatusInvalidated !== before.sessionStatusInvalidated
-            || current.session_status[sessionId] !== before.session_status[sessionId]) return current
-          const invalidated = { ...current.sessionStatusInvalidated }
-          delete invalidated[sessionId]
-          return {
-            session_status: { ...current.session_status, [sessionId]: statuses[sessionId] ?? { type: "idle" } },
-            sessionStatusInvalidated: invalidated,
-          }
+      const sdk = opencodeClient.getSdkClient()
+      // The restore already committed. A rejected status read is unknown, not
+      // an action failure or a reason to mark this session idle.
+      await readDirectoryStatusSnapshot(store, () => opencodeClient.getActiveSessionStatuses(sessionDirectory), (statuses) => {
+        if (isStaleRuntime(expectedRuntimeKey) || opencodeClient.getSdkClient() !== sdk
+          || !sessionDirectory || _childStores?.getChild(sessionDirectory) !== store) return false
+        const current = store.getState()
+        if (current.sessionStatusInvalidated !== before.sessionStatusInvalidated
+          || current.session_status[sessionId] !== before.session_status[sessionId]) return false
+        const invalidated = { ...current.sessionStatusInvalidated }
+        delete invalidated[sessionId]
+        store.setState({
+          session_status: { ...current.session_status, [sessionId]: statuses[sessionId] ?? { type: "idle" } },
+          sessionStatusInvalidated: invalidated,
         })
-      }
+        return true
+      }).catch(() => null)
     }
     if (relocate && !isStaleRuntime(expectedRuntimeKey)) {
       void import("@/lib/worktrees/relocateRestoredSession")

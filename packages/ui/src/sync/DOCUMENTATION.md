@@ -235,6 +235,13 @@ of button visibility.
 The VS Code queue gate and its live inputs are documented in
 `../stores/DOCUMENTATION.md`.
 
+`directory-recovery-snapshots.ts` observes status changes during bootstrap, polling and restore. In-flight event observations
+protect even no-op status events, while the current store preserves subsequent
+optimistic transitions. Reconciliation and publication run synchronously within
+the observation window; stale reads never publish. OpenCode v2's active snapshot supplies loop membership.
+Retry details come from the assistant message. Loading it for the first time can recover a missed retry;
+a tail refresh does not replace an already cached, unfinished assistant message just to update its retry state.
+
 | Layer / Store | Owns | Scope |
 |---|---|---|
 | `ChildStoreManager` and child directory stores | Priority-scheduled directory bootstrap plus `session`, `message`, `part`, `permission`, `form`, etc. | One runtime and one store per directory |
@@ -1581,7 +1588,7 @@ A turn that ends in the selected session counts as seen only while the user can 
 
 `sessionStatusReady` records whether the directory has received a successful live status snapshot. Once ready, an omitted session is authoritatively idle. Before then, incomplete message metadata may provide only a bounded startup fallback ending at the directory's `session_status_fallback_until`; navigation and remounting must not extend it. Fetch failure preserves the unresolved state.
 
-A completed snapshot also preserves newer SSE or optimistic transitions that landed while it was in flight. Real reconnect and transport-switch recovery always refreshes the full directory snapshot; existing candidates only scope follow-up message materialization. Once status is ready, incomplete historical messages no longer protect an idle session from cache eviction.
+Retry actions and classified retry errors survive host and message projection. A completed snapshot also preserves newer SSE or optimistic transitions that landed while it was in flight. Real reconnect and transport-switch recovery always refreshes the full directory snapshot; existing candidates only scope follow-up message materialization. Once status is ready, incomplete historical messages no longer protect an idle session from cache eviction.
 
 ## Session message loading
 
@@ -1946,23 +1953,28 @@ OpenCode holds archive state since 2.1: archive and restore go through
 OpenChamber's batch routes (`session-archive-batch.ts`), which set it on
 OpenCode's record, and OpenCode announces `session.archived` /
 `session.unarchived` to every client, so a session archived in the TUI moves
-here too, and since 2.2 that works for a session whose directory was deleted.
-The server folds the archive file an older OpenChamber wrote onto the records
-it serves until its entries move to OpenCode, and announces the change as
-`openchamber:session-archived` when one leaves. Restore clears
-`time.archived`; every reader classifies archive state by its truthiness.
+here too. Archive and restore use `session.update` with `archived: true/false`.
+These ordinary property updates are directory-independent since OpenCode 2.2,
+so a deleted worktree does not require relocation. Legacy archive files are
+migration input for ordinary reads; listings use the backend's `time.archived`.
+The retention service still checks the legacy file before deleting an expired session.
+Restore clears `time.archived`; every reader classifies archive state by its truthiness.
 The directory stores and the global sessions store apply `session.patched`
-through one function (`applySessionPatch` in `event-reducer.ts`), so a restore
-event clears the stamp on the records each store already holds. It does not
-re-add a row a store dropped: a directory store removes a session when it is
-archived and ignores patches for sessions it does not hold.
+through `applySessionPatch`. A restore clears the stamp on records they already
+hold; a directory store ignores patches for sessions it no longer holds.
 
-OpenCode's `archived` list filter cannot see the sessions only that file
-marks, so the global sessions store loads every session of a scope and splits
+The global sessions store loads every session of a scope and splits
 active from archived client-side (`splitGlobalSessionsByArchived`). A restored
 session re-enters its live directory store through the event; until then it
 remains fully visible through the global store (sidebar, switcher) and
 addressable by ID (message loading).
+
+OpenChamber's batch route returns backend-confirmed stamps and
+per-session failures. The client updates its global cache after confirmation;
+the session event restores live directory membership. Archive invalidates the
+session's earlier status coverage, so restore requests a fresh status snapshot
+through the shared recovery observer. A failed or stale
+read leaves activity unknown and does not undo the confirmed restore.
 
 The full-app collection retains active records whose directory is absent from
 the current topology. Display grouping first resolves exact configured
