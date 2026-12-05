@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
 import { useUIStore } from '@/stores/useUIStore';
+import { getCodeFontOptions, literalFontFamily } from '@/lib/fontOptions';
 import { DEFAULT_SELECTION_QUICK_REPLIES } from '@/lib/selectionQuickReplies';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { installHookTestDom } from '@/components/session/sidebar/test-utils/testDom';
@@ -301,6 +302,25 @@ describe('settings registry', () => {
       expect(useUIStore.getState().lastUsedEfforts).toEqual({});
     } finally {
       useUIStore.setState({ recentEfforts, lastUsedEfforts });
+    }
+  });
+
+  test('local font selections round-trip and restore without requiring a discovery result', () => {
+    const original = useUIStore.getState();
+    try {
+      const family = 'Mono, Local';
+      useUIStore.getState().setCustomMonoFont(literalFontFamily(family));
+      useUIStore.getState().setMonoFont('custom');
+      const { monoFont, customMonoFont } = readAutoSaveSnapshot();
+      const parsed = parseSettingsDocument(JSON.parse(JSON.stringify({ monoFont, customMonoFont })));
+      useUIStore.getState().setMonoFont('system-mono');
+      useUIStore.getState().setCustomMonoFont('');
+      applySettingsToStores(parsed ?? {});
+      const restored = useUIStore.getState();
+      expect(restored.monoFont).toBe('custom');
+      expect(getCodeFontOptions([], restored.customMonoFont).find((option) => option.family === family)?.stack).toBe('"Mono\\2c  Local"');
+    } finally {
+      useUIStore.setState(original, true);
     }
   });
   test('project paths retain absolute Windows roots across parsing and serialization', () => {

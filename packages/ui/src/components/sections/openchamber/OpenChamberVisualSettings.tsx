@@ -2,6 +2,7 @@ import React from 'react';
 import { ThemeAppearancePicker } from './ThemeAppearancePicker';
 import { WindowAppearanceSettings, WindowControls } from './WindowAppearanceSettings';
 import { canSetWindowTransparency } from '@/lib/windowTransparency';
+import { toast } from 'sonner';
 
 import { DEFAULT_EDITOR_FONT_SIZE, useUIStore } from '@/stores/useUIStore';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
@@ -26,8 +27,9 @@ import { useDeviceInfo } from '@/lib/device';
 import { usePwaDetection } from '@/hooks/usePwaDetection';
 import { loadDesktopSettings, updateDesktopSettings } from '@/lib/persistence';
 import { saveAppearanceLocale } from '@/lib/settings/appearanceLocale';
-import { CODE_FONT_OPTIONS, CUSTOM_FONT_ID, DEFAULT_MONO_FONT, DEFAULT_UI_FONT, fontOptionLabel, UI_FONT_OPTIONS, UI_FONT_WEIGHT_OPTIONS, type MonoFontOption, type UiFontOption, type UiFontWeight } from '@/lib/fontOptions';
+import { fontOptionLabel, getCodeFontOptions, literalFontFamily, isMonoFontOption, CUSTOM_FONT_ID, DEFAULT_MONO_FONT, DEFAULT_UI_FONT, UI_FONT_OPTIONS, UI_FONT_WEIGHT_OPTIONS, type LocalMonoFont, type UiFontOption, type UiFontWeight } from '@/lib/fontOptions';
 import { useI18n, type I18nKey } from '@/lib/i18n';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useEnterpriseMode } from '@/stores/useEnterprisePolicyStore';
 import { useFontPreferences } from '@/hooks/useFontPreferences';
 import { SpacingAndLineHeightFields } from './ChatLineHeightSetting';
@@ -137,6 +139,7 @@ interface OpenChamberVisualSettingsProps {
 export const OpenChamberVisualSettings: React.FC<OpenChamberVisualSettingsProps> = ({ visibleSettings }) => {
     const { locale, locales, label, t } = useI18n();
     const { isMobile } = useDeviceInfo();
+    const { localFonts } = useRuntimeAPIs();
     const { browserTab } = usePwaDetection();
     const animatedActivityIndicators = useSessionDisplayStore((s) => s.animatedActivityIndicators);
     const setAnimatedActivityIndicators = useSessionDisplayStore((s) => s.setAnimatedActivityIndicators);
@@ -159,6 +162,20 @@ export const OpenChamberVisualSettings: React.FC<OpenChamberVisualSettingsProps>
     const uiFontWeight = useUIStore(state => state.uiFontWeight);
     const setUiFontWeight = useUIStore(state => state.setUiFontWeight);
     const webFontsBlocked = useEnterpriseMode();
+    const [fontPickerOpen, setFontPickerOpen] = React.useState(false);
+    const [systemFonts, setSystemFonts] = React.useState<LocalMonoFont[]>([]);
+    React.useEffect(() => {
+        if (!fontPickerOpen || !localFonts) return;
+        let active = true;
+        void localFonts.listMonospace().then((fonts) => {
+            if (active) setSystemFonts(fonts);
+        }).catch(() => {
+            if (active) toast.error(t('settings.openchamber.visual.fontDiscoveryFailed'));
+        });
+        return () => { active = false; };
+    }, [fontPickerOpen, localFonts, t]);
+    const codeFontOptions = React.useMemo(() => getCodeFontOptions(systemFonts, customMonoFont), [systemFonts, customMonoFont]);
+    const selectedCodeFont = monoFont === CUSTOM_FONT_ID ? codeFontOptions.find((option) => option.family && literalFontFamily(option.family) === customMonoFont) : codeFontOptions.find((option) => option.id === monoFont);
     const inputBarOffset = useUIStore(state => state.inputBarOffset);
     const setInputBarOffset = useUIStore(state => state.setInputBarOffset);
     const mobileKeyboardMode = useUIStore(state => state.mobileKeyboardMode);
@@ -381,12 +398,18 @@ export const OpenChamberVisualSettings: React.FC<OpenChamberVisualSettingsProps>
                                         descriptionPlacement="after"
                                         controlClassName="w-full flex-wrap"
                                     >
-                                        <Select value={monoFont} onValueChange={(value) => setMonoFont(value as MonoFontOption)}>
+                                        <Select value={selectedCodeFont?.id ?? monoFont} onOpenChange={setFontPickerOpen} onValueChange={(value) => {
+                                            const option = codeFontOptions.find((entry) => entry.id === value);
+                                            if (option?.family) {
+                                                setCustomMonoFont(literalFontFamily(option.family));
+                                                setMonoFont(CUSTOM_FONT_ID);
+                                            } else if (isMonoFontOption(value)) setMonoFont(value);
+                                        }}>
                                             <SelectTrigger aria-label={t('settings.openchamber.visual.field.selectCodeFontAria')} className={SETTINGS_SELECT_TRIGGER_CLASS}>
-                                                <SelectValue>{monoFont === CUSTOM_FONT_ID ? t('settings.openchamber.visual.field.customFont') : fontOptionLabel(CODE_FONT_OPTIONS.find((option) => option.id === monoFont), t)}</SelectValue>
+                                                <SelectValue>{(selectedCodeFont ? fontOptionLabel(selectedCodeFont, t) : undefined) ?? (monoFont === CUSTOM_FONT_ID && customMonoFont ? customMonoFont : t('settings.openchamber.visual.field.customFont'))}</SelectValue>
                                             </SelectTrigger>
                                             <SelectContent>
-                                                {CODE_FONT_OPTIONS.map((option) => (
+                                                {codeFontOptions.map((option) => (
                                                     <SelectItem key={option.id} value={option.id} disabled={webFontsBlocked && Boolean(option.source)}>
                                                         <span style={{ fontFamily: option.stack }}>{fontOptionLabel(option, t)}</span>
                                                     </SelectItem>

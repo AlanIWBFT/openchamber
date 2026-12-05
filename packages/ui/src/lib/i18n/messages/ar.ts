@@ -135,6 +135,7 @@ export const dict: Record<I18nKey, string> = {
   'quota.window.monthlyByok': 'BYOK الشهري',
   'mobile.connect.headers.hint': 'تنطبق على هذا العنوان فقط. ترويسة Authorization محجوزة لرمز العميل.',
   'mobile.connect.headers.error': 'تعذرت قراءة ترويسات الاتصال أو حفظها. حاول مرة أخرى.',
+  'settings.openchamber.visual.fontDiscoveryFailed': 'تعذر تحميل خطوط النظام. أعد فتح قائمة الخطوط للمحاولة مجددًا.',
   'opencodeCompatibility.bundled': 'يأتي OpenCode مضمّنًا مع OpenChamber. حدّث OpenChamber للحصول على OpenCode v2.',
   'opencodeCompatibility.title': 'يلزم OpenCode v2',
   'opencodeCompatibility.outdatedTitle': 'تحديث OpenCode',

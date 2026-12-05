@@ -134,6 +134,7 @@ export const dict = {
   'quota.window.monthlyByok': 'BYOK חודשי',
   'mobile.connect.headers.hint': 'חל רק על כתובת זו. הכותרת Authorization שמורה לאסימון הלקוח.',
   'mobile.connect.headers.error': 'לא ניתן לקרוא או לשמור את כותרות החיבור. יש לנסות שוב.',
+  'settings.openchamber.visual.fontDiscoveryFailed': 'לא ניתן לטעון את גופני המערכת. יש לפתוח שוב את רשימת הגופנים כדי לנסות מחדש.',
   'opencodeCompatibility.bundled': 'OpenCode מגיע יחד עם OpenChamber. יש לעדכן את OpenChamber כדי לקבל את OpenCode v2.',
   'opencodeCompatibility.title': 'נדרש OpenCode v2',
   'opencodeCompatibility.outdatedTitle': 'עדכן את OpenCode',
