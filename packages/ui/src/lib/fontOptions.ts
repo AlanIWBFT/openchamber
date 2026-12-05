@@ -2,6 +2,11 @@ export type UiFontOption = 'inter' | 'fixel' | 'geist-sans' | 'atkinson-hyperleg
 
 export type MonoFontOption = 'jetbrains-mono' | 'fira-code' | 'geist-mono' | 'commit-mono' | 'source-code-pro' | 'cascadia-code' | 'roboto-mono' | 'iosevka' | 'system-mono' | 'custom';
 
+export interface LocalMonoFont {
+    family: string;
+    label: string;
+}
+
 interface FontsourceFaceSource {
     family: string;
     weights: number[];
@@ -119,7 +124,7 @@ export const UI_FONT_OPTIONS: FontOptionDefinition<UiFontOption>[] = [
     }
 ];
 
-export const CODE_FONT_OPTIONS: FontOptionDefinition<MonoFontOption>[] = [
+const CODE_FONT_OPTIONS: FontOptionDefinition<MonoFontOption>[] = [
     {
         id: 'jetbrains-mono',
         label: 'JetBrains Mono',
@@ -199,14 +204,30 @@ export const isUiFontOption = (value: unknown): value is UiFontOption =>
     value === CUSTOM_FONT_ID || (typeof value === 'string' && value in UI_FONT_OPTION_MAP);
 
 export const isMonoFontOption = (value: unknown): value is MonoFontOption =>
-    value === CUSTOM_FONT_ID || (typeof value === 'string' && value in CODE_FONT_OPTION_MAP);
+    value === CUSTOM_FONT_ID || (typeof value === 'string' && Object.hasOwn(CODE_FONT_OPTION_MAP, value));
 
 export const customFontStack = (list: string, fallback: string): string => {
     const families = list
         .split(',')
-        .map((part) => part.replace(/["'\\;{}<>]/g, '').trim())
+        .map((part) => literalFontFamily(part.replace(/\\2c(?:\s|$)/gi, ',')))
         .filter((part) => part.length > 0);
     return families.length > 0
-        ? `${families.map((family) => `"${family}"`).join(', ')}, ${fallback}`
+        ? `${families.map((family) => `"${family}"`).join(', ')}${fallback ? `, ${fallback}` : ''}`
         : fallback;
+};
+
+export const literalFontFamily = (name: string): string => name.replace(/["'\\;{}<>]/g, '').trim().replaceAll(',', '\\2c ');
+
+export const getCodeFontOptions = (fonts: readonly LocalMonoFont[], selectedFamily: string): (FontOptionDefinition<string> & { family?: string })[] => {
+    const options: (FontOptionDefinition<string> & { family?: string })[] = [...CODE_FONT_OPTIONS];
+    const families = new Set(CODE_FONT_OPTIONS.flatMap((option) => option.source ? [option.source.family.toLowerCase()] : []));
+    const available = [...fonts];
+    const selected = selectedFamily.includes(',') ? '' : selectedFamily.replace(/\\2c(?:\s|$)/gi, ',').replace(/["']/g, '').trim();
+    if (selected && !available.some((font) => font.family === selected)) available.push({ family: selected, label: selected });
+    for (const font of available.sort((a, b) => a.label.localeCompare(b.label))) {
+        if (!font.family.trim() || families.has(font.family.toLowerCase())) continue;
+        families.add(font.family.toLowerCase());
+        options.push({ id: `system:${font.family}`, family: font.family, label: font.label, description: '', stack: customFontStack(literalFontFamily(font.family), '') });
+    }
+    return options;
 };
