@@ -183,6 +183,9 @@ const desktopBridge = {
 
 if (isLocalPage) {
   desktopBridge.openExternal = (url) => ipcRenderer.invoke('openchamber:invoke', 'desktop_open_external_url', { url });
+  if (process.platform === 'win32') {
+    desktopBridge.listMonospaceFonts = () => ipcRenderer.invoke('openchamber:invoke', 'desktop_list_monospace_fonts', {});
+  }
   desktopBridge.pickThemeFile = () => ipcRenderer.invoke('openchamber:invoke', 'desktop_pick_theme_file', {});
   desktopBridge.fileDownload = {
     open: (suggestedName) => ipcRenderer.invoke('openchamber:invoke', 'desktop_file_download_open', { suggestedName }),

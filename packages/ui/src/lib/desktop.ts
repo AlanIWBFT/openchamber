@@ -1,3 +1,5 @@
+import { getDesktopBridge } from './desktop-bridge';
+export { getDesktopBridge, createDesktopClipboardAPI, createDesktopLocalFontsAPI } from './desktop-bridge';
 import { z } from 'zod';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { getInjectedBootOutcome } from '@/lib/desktopBoot';
@@ -40,30 +42,6 @@ export type DesktopWindowControlAction = 'close' | 'minimize' | 'maximize';
 export type DesktopWindowControlsStyle = 'classic' | 'traffic-lights';
 
 export type { DesktopSettings } from '@/lib/settings/registry';
-
-type DesktopClipboardBridge = {
-  readSelection?: () => Promise<string>;
-  writeSelection?: (text: string) => Promise<boolean>;
-};
-
-type DesktopBridgeGlobal = {
-  pickThemeFile?: () => Promise<unknown>;
-  clipboard?: DesktopClipboardBridge;
-  invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
-  openDialog?: (options: Record<string, unknown>) => Promise<unknown>;
-  grantFileAccess?: (path: string) => Promise<unknown>;
-  openExternal?: (url: string) => Promise<unknown>;
-  pathForFile?: (file: File) => string;
-  listen?: (
-    event: string,
-    handler: (evt: { payload?: unknown }) => void,
-  ) => Promise<() => void>;
-};
-
-export const getDesktopBridge = (): DesktopBridgeGlobal | null => {
-  if (typeof window === 'undefined') return null;
-  return (window as unknown as { __OPENCHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__OPENCHAMBER_DESKTOP__ ?? null;
-};
 
 const getElectronPlatform = (): string | null => {
   if (typeof window === 'undefined') return null;
@@ -111,20 +89,6 @@ export const hasDesktopInvoke = (): boolean => {
 };
 
 export const canUseElectronDesktopIPC = (): boolean => isElectronShell() && hasDesktopInvoke();
-
-export const createDesktopClipboardAPI = (): RuntimeAPIs['clipboard'] => {
-  const bridge = getDesktopBridge()?.clipboard;
-  if (!bridge?.readSelection || !bridge.writeSelection) return undefined;
-  const { readSelection, writeSelection } = bridge;
-  return {
-    selection: {
-      readText: async () => z.string().parse(await readSelection()),
-      writeText: async (text) => {
-        z.literal(true).parse(await writeSelection(text));
-      },
-    },
-  };
-};
 
 export const createDesktopThemeFileAPI = (): RuntimeAPIs['themeFiles'] => {
   if (!getDesktopBridge()?.pickThemeFile) return undefined;
