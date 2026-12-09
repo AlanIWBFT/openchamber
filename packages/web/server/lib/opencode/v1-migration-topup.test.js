@@ -1,10 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-import { topUpV1Migration } from './v1-migration-topup.js';
+import { resolveOpenCodeDbPath, topUpV1Migration } from './v1-migration-topup.js';
+
+it('resolves the local dev database while preserving explicit channel, XDG and memory overrides', () => {
+  const root = path.resolve(os.tmpdir(), 'migration-path-test');
+  expect(resolveOpenCodeDbPath({ XDG_DATA_HOME: root })).toBe(path.join(root, 'opencode', 'opencode-dev.db'));
+  for (const flag of ['1', 'true']) {
+    expect(resolveOpenCodeDbPath({ XDG_DATA_HOME: root, OPENCODE_DISABLE_CHANNEL_DB: flag })).toBe(path.join(root, 'opencode', 'opencode.db'));
+  }
+  expect(resolveOpenCodeDbPath({ XDG_DATA_HOME: root, OPENCODE_DB: 'custom.db' })).toBe(path.join(root, 'opencode', 'custom.db'));
+  expect(resolveOpenCodeDbPath({ OPENCODE_DB: path.join(root, 'absolute.db') })).toBe(path.join(root, 'absolute.db'));
+  expect(resolveOpenCodeDbPath({ OPENCODE_DB: ':memory:' })).toBe(':memory:');
+});
 
 const sqlite = (() => {
   try {
@@ -116,10 +127,19 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.resetModules();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
 describe.skipIf(!sqlite)('topUpV1Migration', () => {
+  it('skips :memory: without looking for a file', async () => {
+    const existsSync = vi.fn();
+    expect(await topUpV1Migration({ launch, dbPath: ':memory:', fileSystem: { existsSync } }))
+      .toEqual({ status: 'skipped', missing: 0, imported: 0, reason: 'no-database' });
+    expect(existsSync).not.toHaveBeenCalled();
+  });
+
   it('skips when the database file does not exist', async () => {
     expect(await run()).toEqual({ status: 'skipped', missing: 0, imported: 0, reason: 'no-database' });
   });
@@ -127,7 +147,7 @@ describe.skipIf(!sqlite)('topUpV1Migration', () => {
   it('opens the database under the XDG_DATA_HOME of the given environment', async () => {
     const dataDir = path.join(dir, 'opencode');
     fs.mkdirSync(dataDir);
-    dbPath = path.join(dataDir, 'opencode.db');
+    dbPath = path.join(dataDir, 'opencode-dev.db');
     createDatabase();
     seed({ v1: ['ses_a'] });
 

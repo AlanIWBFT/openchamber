@@ -875,7 +875,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     const spawnPort = await resolveManagedOpenCodePort(desiredPort, env.ENV_CONFIGURED_OPENCODE_HOSTNAME);
     assertNotShuttingDown();
     console.log(desiredPort > 0 ? `Starting OpenCode on requested port ${desiredPort}...` : `Starting OpenCode on allocated port ${spawnPort}...`);
-    const { resolvedBinary } = await prepareManagedLaunch();
+    const { resolvedBinary, launch } = await prepareManagedLaunch();
     assertNotShuttingDown();
     recordStartupPerformance('opencode.binary.ready', {
       attempt,
@@ -895,7 +895,7 @@ export const createOpenCodeLifecycleRuntime = (deps: OpenCodeLifecycleDependenci
     phaseStartedAt = performance.now();
 
     try {
-      const topUp = await topUpV1SessionMigration({ env: inheritedEnv, launch: resolveManagedOpenCodeLaunchSpec(resolvedBinary) });
+      const topUp = await topUpV1SessionMigration({ env: inheritedEnv, launch });
       if (topUp && topUp.status !== 'skipped') {
         console.log('[OpenCode] V1 session migration top-up:', topUp);
       }

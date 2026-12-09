@@ -37,6 +37,7 @@ const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   spawnMock.mockReset();
   spawnSyncMock.mockReset();
   execFileMock.mockReset();
@@ -1978,7 +1979,13 @@ describe('OpenCode lifecycle', () => {
     await server.close();
   });
 
-  it('tops up the v1 session migration before spawning managed OpenCode', async () => {
+  it.each([
+    ['web', null],
+    ['web', 'bundled-server'],
+    ['desktop', null],
+    ['desktop', 'bundled-server'],
+  ])('checks V1 migration before spawning the selected managed backend: %s, %s', async (host, wrapperType) => {
+    vi.stubEnv('OPENCHAMBER_RUNTIME', host);
     const calls = [];
     const topUpV1SessionMigration = vi.fn(() => {
       calls.push('top-up');
@@ -1993,11 +2000,14 @@ describe('OpenCode lifecycle', () => {
     globalThis.fetch = vi.fn(async () => ({ ok: false }));
 
     const getUserEnvironment = vi.fn(() => ({ XDG_DATA_HOME: '/custom/data' }));
-    const runtime = createRuntime({ topUpV1SessionMigration, getUserEnvironment });
+    const runtime = createRuntime({
+      topUpV1SessionMigration,
+      getUserEnvironment,
+      resolveManagedOpenCodeLaunchSpec: (binary) => ({ binary, args: [], wrapperType }),
+    });
     await runtime.startOpenCode();
 
-    expect(topUpV1SessionMigration).toHaveBeenCalledTimes(1);
-    expect(topUpV1SessionMigration.mock.calls[0][0].env.XDG_DATA_HOME).toBe('/custom/data');
+    expect(topUpV1SessionMigration.mock.calls[0][0]).toMatchObject({ env: { XDG_DATA_HOME: '/custom/data' }, launch: { wrapperType } });
     expect(spawnMock.mock.calls[0][2].env.XDG_DATA_HOME).toBe('/custom/data');
     expect(calls).toEqual(['top-up', 'spawn']);
   });

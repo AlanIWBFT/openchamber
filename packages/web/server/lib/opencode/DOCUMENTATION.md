@@ -498,8 +498,11 @@ OpenCode never looks at them again: they are missing from the session list.
 
 It runs from `lifecycle.ts` immediately before the MANAGED OpenCode is spawned:
 never for an external, user-started OpenCode, and never while a managed one is
-running. Failure is never fatal to startup. It opens `<data>/opencode.db` (or
-`OPENCODE_DB`), resolved from the environment the managed process starts with,
+running. This includes a desktop-managed fork CLI and the bundled Node backend.
+Failure is never fatal to startup. It opens `<data>/opencode-dev.db` by default;
+`OPENCODE_DISABLE_CHANNEL_DB=1` or `true` selects `opencode.db`. `OPENCODE_DB`
+overrides either path; a relative path resolves under the data directory and
+`:memory:` skips file access. The database opens
 through `node:sqlite` on Node or `bun:sqlite` on Bun, and skips silently on
 neither. It returns
 `{ status: 'skipped' | 'imported' | 'unavailable', missing, imported, reason? }`
