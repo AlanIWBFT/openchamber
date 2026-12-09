@@ -1,12 +1,13 @@
 import React from 'react';
-import { findRepoFile, isFilePathWithinDirectory, isSameRepoFile, toAbsoluteFilePath } from '@/lib/path-utils';
+import { isFilePathWithinDirectory, isSameRepoFile, toAbsoluteFilePath } from '@/lib/path-utils';
 import { findFileRepository } from '@/lib/nestedRepositories';
+import { useChangedFileOpenGate } from '@/hooks/useChangedFileOpenGate';
 import { useUIStore } from '@/stores/useUIStore';
 import { useGitStore, type NestedRepoDiscovery } from '@/stores/useGitStore';
 import type { FilesAPI, GitAPI } from '@/lib/api/types';
-import type { TurnSnapshotDiff } from '../turnSnapshotDiff';
+import { resolveTurnFile, type TurnSnapshotDiff } from '../turnSnapshotDiff';
 import {
-  beginChangedFileOpen, createLatestRequestGate, isChangedFileOutsideRepositories, openChangedFileWithoutRepository,
+  beginChangedFileOpen, isChangedFileOutsideRepositories, openChangedFileWithoutRepository,
 } from '../files/openChangedFileWithoutRepository';
 
 export function useTurnChipNavigation(options: {
@@ -30,8 +31,9 @@ export function useTurnChipNavigation(options: {
     rootIsGitRepo, repositoriesPending, nestedRepos, repositoryOptions, files, git, reveal,
   } = options;
   const pendingTurnDiffFile = useUIStore((state) => state.pendingTurnDiffFile);
-  const [gate] = React.useState(createLatestRequestGate);
+  const gate = useChangedFileOpenGate(currentSessionId, visible && isTurnScope);
   const file = pendingTurnDiffFile ? toAbsoluteFilePath(rootDirectory, pendingTurnDiffFile.file) : '';
+  const listed = pendingTurnDiffFile && resolveTurnFile(rootDirectory, pendingTurnDiffFile, lastTurnDiffs).listed;
   const repositories = repositoryOptions ?? [];
   const outsideRepositories = isChangedFileOutsideRepositories(file, { rootDirectory, rootIsGitRepo, nestedRepos, repositories });
   const repository = file ? findFileRepository(file, [
@@ -44,6 +46,7 @@ export function useTurnChipNavigation(options: {
 
   React.useLayoutEffect(() => {
     if (!pendingTurnDiffFile || !visible || !isTurnScope) return;
+    gate.cancel();
     const ui = useUIStore.getState();
     if (ui.pendingTurnDiffFile !== pendingTurnDiffFile) return;
     if (pendingTurnDiffFile.panelSessionId !== currentSessionId) {
@@ -54,7 +57,6 @@ export function useTurnChipNavigation(options: {
     const isLatest = beginChangedFileOpen(gate, currentSessionId);
     const stillPending = () => useUIStore.getState().pendingTurnDiffFile === pendingTurnDiffFile;
     const isCurrent = () => isLatest() && stillPending();
-    const listed = findRepoFile(file, rootDirectory, lastTurnDiffs.flatMap((diff) => diff.file ?? []));
     if (listed) {
       ui.setPendingTurnDiffFile(null);
       reveal(listed);
@@ -101,5 +103,5 @@ export function useTurnChipNavigation(options: {
       else if (stillPending()) ui.setPendingTurnDiffFile(null);
     }, () => showWorkingChanges());
     return gate.cancel;
-  }, [awaitsRepositories, canOpenInProject, currentSessionId, effectiveDirectory, file, files, gate, git, isTurnScope, lastTurnDiffs, outsideRepositories, pendingTurnDiffFile, repository, reveal, rootDirectory, turnDiffSettled, visible]);
+  }, [awaitsRepositories, canOpenInProject, currentSessionId, effectiveDirectory, file, files, gate, git, isTurnScope, listed, outsideRepositories, pendingTurnDiffFile, repository, reveal, rootDirectory, turnDiffSettled, visible]);
 }

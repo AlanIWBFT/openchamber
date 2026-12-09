@@ -64,11 +64,9 @@ export const projectTurnChangedFiles = (
 ): TurnChangedFile[] | undefined => {
     const summary = summarizeLiveActivity(assistantMessages);
 
-    const files = summary.changedFiles.map((change): TurnChangedFile => (
-        change.additions !== undefined && change.deletions !== undefined
-            ? { file: change.path, additions: change.additions, deletions: change.deletions, inTurnDiff: true }
-            : { file: change.path, inTurnDiff: true }
-    ));
+    const files = summary.changedFiles.map(({ path, inTurnDiff = true, ...details }): TurnChangedFile => ({
+        file: path, inTurnDiff, ...details,
+    }));
 
     return files.length > 0 ? files : undefined;
 };

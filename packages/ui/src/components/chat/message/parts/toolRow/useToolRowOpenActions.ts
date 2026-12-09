@@ -6,7 +6,7 @@ import type { Metadata, ToolInput, ToolPart as ToolPartType } from '@/lib/openco
 import { useUIStore } from '@/stores/useUIStore';
 import { toAbsoluteFilePath } from '@/lib/path-utils';
 import { hasTextSelectionInside } from '@/lib/textSelection';
-import { isEditTool, isPatchTool, isWriteTool, toolInputPath } from '@/lib/opencode/tools';
+import { carriesFileDiffs, isEditTool, isPatchTool, isWriteTool, showsPatchFileList, toolInputPath } from '@/lib/opencode/tools';
 import { getApplyPatchFilePath, getFirstChangedLineFromMetadata, getPrimaryDiffFromMetadata, getPrimaryToolPath, resolveToolQuickOpenTarget } from '../toolDiffUtils';
 import { openApplyPatchFileInEditor } from '../applyPatchEditorAction';
 import { getRelativePath } from './toolPaths';
@@ -44,14 +44,11 @@ export const createToolRowOpenActions = (
 ) => {
     const { part, normalizedPartTool, input, metadata, currentDirectory, isTaskTool, onToggle } = args;
     const openApplyPatchFile = (file: Metadata, element: HTMLElement, event: { stopPropagation(): void }) => {
-        if (!runtime?.editor) {
-            return;
-        }
-
         event.stopPropagation();
         if (hasTextSelectionInside(element)) {
             return;
         }
+        if (!runtime?.editor) return;
         const rawPath = getApplyPatchFilePath(file);
         const displayPath = rawPath ? getRelativePath(rawPath, currentDirectory) : '';
         openApplyPatchFileInEditor({
@@ -64,7 +61,7 @@ export const createToolRowOpenActions = (
     };
 
     const handleMainClick = (e: { stopPropagation: () => void }) => {
-        if (isTaskTool || !runtime?.editor) {
+        if (isTaskTool || !runtime?.editor || showsPatchFileList(normalizedPartTool, metadata)) {
             onToggle(part.id);
             return;
         }
@@ -91,7 +88,7 @@ export const createToolRowOpenActions = (
         if (filePath != null) {
             e.stopPropagation();
             const absolutePath = toAbsoluteFilePath(currentDirectory, filePath);
-            if (runtime.runtime.isVSCode && toolDiff && (isEditTool(normalizedPartTool) || isPatchTool(normalizedPartTool))) {
+            if (runtime.runtime.isVSCode && toolDiff && carriesFileDiffs(normalizedPartTool)) {
                 const label = `${getRelativePath(absolutePath, currentDirectory)} (changes)`;
                 void runtime.editor.openDiff('', absolutePath, label, { line: targetLine, patch: toolDiff });
                 return;
@@ -120,7 +117,7 @@ export const createToolRowOpenActions = (
         if (!quickOpenTarget) return;
         const { absolutePath, line, toolDiff, toolName } = quickOpenTarget;
         if (runtime?.editor) {
-            if (runtime.runtime.isVSCode && toolDiff && (isEditTool(toolName) || isPatchTool(toolName))) {
+            if (runtime.runtime.isVSCode && toolDiff && carriesFileDiffs(toolName)) {
                 const label = `${getRelativePath(absolutePath, currentDirectory)} (changes)`;
                 void runtime.editor.openDiff('', absolutePath, label, { line, patch: toolDiff });
                 return;

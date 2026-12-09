@@ -1,6 +1,6 @@
 import type { I18nKey, useI18n } from '@/lib/i18n';
 import type { Part } from '@/lib/opencode/model';
-import { isFileChangeTool } from '@/lib/opencode/tools';
+import { isFileChangeTool, isHiddenPatchCall, isPatchReport } from '@/lib/opencode/tools';
 import { countActivityGroup } from '../lib/turns/activityGroups';
 import { summarizeLiveActivity, type LiveActivitySummary } from '../lib/turns/liveActivitySummary';
 import type { ChatMessageEntry } from '../lib/turns/types';
@@ -10,7 +10,7 @@ export type ActivityKind = 'edit' | 'run' | 'explore' | 'other';
 const pendingFileCount = (parts: readonly Part[], changed: readonly { path: string }[]): number => {
     const targets = new Set<string>();
     for (const part of parts) {
-        if (part.type !== 'tool' || !isFileChangeTool(part.tool) || part.state.status === 'completed' || part.state.status === 'error') continue;
+        if (part.type !== 'tool' || !isFileChangeTool(part.tool) || isPatchReport(part.tool) || part.state.status === 'completed' || part.state.status === 'error') continue;
         const input = part.state.input;
         const path = [input.filePath, input.path, input.file_path].find((value) => typeof value === 'string');
         if (typeof path !== 'string') targets.add(part.id);
@@ -19,7 +19,7 @@ const pendingFileCount = (parts: readonly Part[], changed: readonly { path: stri
     return targets.size;
 };
 
-export type ActivityPhraseId = 'commands' | 'subagents' | 'explored' | 'researched' | 'steps';
+export type ActivityPhraseId = 'uncompared' | 'commands' | 'subagents' | 'explored' | 'researched' | 'steps';
 
 export type ActivityPhrase = { id: ActivityPhraseId; key: I18nKey; count: number | null; text: string };
 
@@ -40,6 +40,7 @@ const describe = (counts: ReturnType<typeof countActivityGroup>, summary: LiveAc
     const add = (id: ActivityPhraseId, key: I18nKey, count: number | null) => {
         phrases.push({ id, key, count, text: count === null ? t(key) : t(key, { count }) });
     };
+    if (summary.uncompared) add('uncompared', 'chat.patch.uncompared', summary.uncompared);
     if (counts.commands > 0) add('commands', counts.commands === 1 ? 'chat.liveActivity.ranCommand' : 'chat.liveActivity.ranCommands', counts.commands);
     if (counts.subagents > 0) add('subagents', counts.subagents === 1 ? 'chat.liveActivity.usedSubagent' : 'chat.liveActivity.usedSubagents', counts.subagents);
     if (counts.explored) add('explored', 'chat.liveActivity.explored', null);
@@ -53,8 +54,9 @@ const describe = (counts: ReturnType<typeof countActivityGroup>, summary: LiveAc
     return { files, countsComplete: pending === 0 && summary.hasCompleteDiff, phrases, summary, kind };
 };
 
-export const activityDescription = (messages: readonly ChatMessageEntry[], parts: readonly Part[], t: Translate): ActivityDescription => (
-    describe(countActivityGroup(parts), summarizeLiveActivity(messages), parts, t)
-);
+export const activityDescription = (messages: readonly ChatMessageEntry[], parts: readonly Part[], t: Translate): ActivityDescription => {
+    const visible = parts.filter((part) => part.type !== 'tool' || !isHiddenPatchCall(part.tool, part.state));
+    return describe(countActivityGroup(visible), summarizeLiveActivity(messages), visible, t);
+};
 
 export const isActivityDescribed = ({ files, phrases }: ActivityDescription): boolean => files > 0 || phrases.length > 0;

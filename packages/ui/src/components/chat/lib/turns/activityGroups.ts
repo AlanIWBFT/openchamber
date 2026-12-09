@@ -7,6 +7,7 @@ import {
     executeToolCalls,
     isExecuteTool,
     isFileChangeTool,
+    isHiddenPatchStep,
     isExplorationTool,
     isQuestionTool,
     isShellTool,
@@ -106,9 +107,11 @@ const absorbLookups = (runs: readonly Run[], live: boolean): Run[] => {
     return absorbed;
 };
 
-export const visibleMessageParts = (message: ChatMessageEntry, showReasoning: boolean): Part[] => (
-    filterVisibleParts(message.parts, { includeReasoning: showReasoning }).filter((part) => !isEmptyTextPart(part))
-);
+export const visibleMessageParts = (message: ChatMessageEntry, showReasoning: boolean): Part[] => {
+    const done = message.info.role === 'assistant' && Boolean(message.info.time.completed);
+    if (isHiddenPatchStep(message.parts, done)) return [];
+    return filterVisibleParts(message.parts, { includeReasoning: showReasoning }).filter((part) => !isEmptyTextPart(part));
+};
 
 export const segmentActivity = (messages: readonly ChatMessageEntry[], showReasoning: boolean, live: boolean): ActivitySegment[] => {
     const runs: Run[] = [];

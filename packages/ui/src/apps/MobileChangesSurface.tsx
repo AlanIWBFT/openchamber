@@ -103,11 +103,12 @@ import { PublishDialog } from '@/components/views/git/PublishDialog';
 import { useCommitBox, usePerRepository } from '@/components/views/git/useCommitBox';
 import { useMobileWorkingChanges, type MobileChangesRepository } from './useMobileWorkingChanges';
 import { useCommitCelebration } from '@/components/views/git/useCommitCelebration';
-import { LIST_ROUTE, useMobileChangesNavigation, type MobileChangesInitialDiff } from '@/hooks/useMobileChangesNavigation';
+import { closestRepoFile, LIST_ROUTE, useMobileChangesNavigation, type MobileChangesInitialDiff } from '@/hooks/useMobileChangesNavigation';
 import { normalizePath } from '@/lib/pathNormalization';
 import { commitRequestRepository, commitRequestShown, type MobileChangesCommitRequest } from './mobileChangesCommitRequest';
 import { findFileRepository } from '@/lib/nestedRepositories';
-import { isFilePathWithinDirectory, isSameRepoFile, toAbsoluteFilePath } from '@/lib/path-utils';
+import { isFilePathWithinDirectory, toAbsoluteFilePath } from '@/lib/path-utils';
+import { resolveTurnFile } from '@/components/views/turnSnapshotDiff';
 import { MOBILE_HEADER_BUTTON_CLASS, MOBILE_HEADER_CLASS, MOBILE_HEADER_TITLE_CLASS } from '@/components/ui/mobileHeader';
 import { MobileChangesState, MobileCleanState, MobileDiffDetail, type ComparisonDiff, type MobileDiffData } from './MobileDiffDetail';
 import { MOBILE_COMPARISON_ENTRY_RULES, mobileDiffFromPatch } from './mobileComparisonDiff';
@@ -127,10 +128,6 @@ const diffCacheKey = (path: string, staged: boolean): string => staged ? `${path
 
 const switchedCommitRequests = new WeakSet<object>();
 const takenCommitRequests = new WeakSet<object>();
-
-const closestRepoFile = (file: string, directory: string, listed: readonly (string | undefined)[]): string | undefined => listed
-  .filter((path): path is string => isSameRepoFile(file, directory, path))
-  .sort((a, b) => a.length - b.length)[0];
 
 type MobileChangesSurfaceProps = {
   onClose?: () => void;
@@ -489,19 +486,22 @@ export const MobileChangesPane: React.FC<MobileChangesPaneProps> = ({ rootDirect
       return;
     }
     const sessionFolder = turnFileRequest.directory || rootDirectory;
-    const file = toAbsoluteFilePath(sessionFolder, turnFileRequest.file);
+    const { path, openPath, snapshotFile } = turnFileRequest.origin;
     if (turnFileRequest.step === 'turn') {
       if (!turnDiffSettled) return;
-      const inTurn = closestRepoFile(file, turnDirectory, lastTurnDiffs.map((diff) => diff.file));
+      const { listed: inTurn, openRecordedFile } = resolveTurnFile(sessionFolder, { file: path, openPath, snapshotFile }, lastTurnDiffs,
+        (currentPath, _directory, names) => closestRepoFile(currentPath, turnDirectory, names));
       if (inTurn) {
         setTurnFileRequest(null);
         setNavigation({ ownerKey, mode: 'turn', route: { type: 'turn', path: inTurn },
           turnId: turnFileRequest.turnId, turnSessionId: turnFileRequest.sessionId, turnDirectory: turnFileRequest.directory });
         return;
       }
-      return setTurnFileRequest({ ...turnFileRequest, step: 'changes' });
+      setTurnFileRequest({ ...turnFileRequest, step: openRecordedFile ? 'open' : 'changes' });
+      return;
     }
     if (turnFileRequest.step === 'open' || !repository.repositoriesKnown || !currentDirectory) return;
+    const file = toAbsoluteFilePath(sessionFolder, openPath ?? path);
     const holder = findFileRepository(file, repositoryDirectories);
     if (!holder && !isFilePathWithinDirectory(file, rootDirectory)) return setTurnFileRequest({ ...turnFileRequest, step: 'open' });
     if (!holder && rootIsGitRepo === false && nestedRepos === null) return showWorkingList();

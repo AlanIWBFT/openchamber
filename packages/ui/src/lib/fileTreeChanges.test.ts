@@ -37,6 +37,13 @@ const toolPart = (
 };
 
 describe('toolListingChanges', () => {
+  test('script reports refresh only confirmed paths on the local filesystem', () => {
+    expect(toolListingChanges('post_patch', {}, { files: [
+      { file: 'pkg/a.ts', openPath: '/repo/pkg/a.ts', status: 'modified' },
+      { file: 'gpu:/a.ts', openPath: null, status: 'added' },
+      { file: 'a.ts', comparison: 'unavailable' },
+    ] })).toEqual(['/repo/pkg/a.ts']);
+  });
   test('write names its file, edit and read change no listing', () => {
     expect(toolListingChanges('write', { path: 'src/new.ts' }, undefined)).toEqual(['src/new.ts']);
     expect(toolListingChanges('edit', { path: 'src/a.ts' }, undefined)).toEqual([]);

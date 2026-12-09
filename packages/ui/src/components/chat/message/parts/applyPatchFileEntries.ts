@@ -5,6 +5,7 @@ import { getRelativeFilePath } from '@/lib/path-utils';
 import { getApplyPatchFilePath } from './toolDiffUtils';
 
 type ApplyPatchFileEntry = {
+    key: string;
     file: Metadata;
     path: string;
     name: string;
@@ -21,15 +22,15 @@ const combineCounts = (base: number | null, incoming: number | null): number | n
     return base + incoming;
 };
 
-export const getApplyPatchFileEntries = (metadata: Metadata | undefined, currentDirectory: string): ApplyPatchFileEntry[] => {
+export const getApplyPatchFileEntries = (metadata: Metadata | undefined, currentDirectory: string, report: boolean): ApplyPatchFileEntry[] => {
     const files = Array.isArray(metadata?.files) ? metadata.files : [];
-    const entriesByPath = new Map<string, ApplyPatchFileEntry>();
+    const entries = new Map<string, ApplyPatchFileEntry>();
     const readCount = (value: Metadata[string] | undefined): number | null => {
         const parsed = count.safeParse(value).data;
         return parsed === undefined ? null : Math.max(0, Math.trunc(parsed));
     };
 
-    for (const candidate of files) {
+    for (const [index, candidate] of files.entries()) {
         const file = parseMetadata(patchFile, candidate).data;
         if (!file) continue;
         const rawPath = getApplyPatchFilePath(file);
@@ -38,14 +39,16 @@ export const getApplyPatchFileEntries = (metadata: Metadata | undefined, current
 
         const added = readCount(file.additions);
         const removed = readCount(file.deletions);
-        const existing = entriesByPath.get(displayPath);
+        const key = report ? String(index) : displayPath;
+        const existing = entries.get(key);
         if (existing) {
             existing.added = combineCounts(existing.added, added);
             existing.removed = combineCounts(existing.removed, removed);
             continue;
         }
 
-        entriesByPath.set(displayPath, {
+        entries.set(key, {
+            key,
             file,
             path: displayPath,
             name: displayPath.split('/').pop() || displayPath,
@@ -54,5 +57,5 @@ export const getApplyPatchFileEntries = (metadata: Metadata | undefined, current
         });
     }
 
-    return Array.from(entriesByPath.values());
+    return Array.from(entries.values());
 };

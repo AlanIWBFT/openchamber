@@ -695,8 +695,15 @@ Subagents count distinct child session IDs; commands count calls, not shell
 subcommands. Unknown tools and administrative tools stay in the disclosure
 without a guessed summary category.
 
-File statistics come exclusively from successful edit/write/patch tool
-results, not user-message summary diffs or the current workspace Git diff.
+File statistics come from successful edit/write/patch tool results and confirmed
+changes in `post_patch` reports. A report without a baseline lists its paths in
+the tool row without change counts. A filename in a report header toggles the
+report like the rest of the row. When a binary or oversized file was added or
+modified, its expanded entry offers **Open file** beside the path and explains
+below why no diff is shown. The action uses the recorded `openPath`; remote
+files, deleted files and relative names from older reports have no local target.
+Neither user-message summary diffs nor the
+current workspace Git diff contribute to those statistics.
 Unique normalized paths determine file count; renames preserve identities.
 Line totals sum performed edits, including lines later removed by another
 call. Per-file patches/counts take precedence over a whole-call patch; the two
@@ -708,7 +715,7 @@ The completed-turn file pills under the final answer (the "show changed files"
 setting) use the tool-result file identities, in first-touch order, with paths
 as the tools reported them (v2 assistant messages carry no working directory).
 Line counts come from each call's patch; a file with no recoverable counts
-shows its name alone. Every pill opens the turn diff: OpenCode 2 computes it on
+shows its name alone. Pills with a local target open the turn diff: OpenCode 2 computes it on
 request (`GET /api/session/:id/diff`, `DiffView`'s "Last turn" scope) from the
 turn's start and end snapshots, merged per file, so it also covers a `write`
 result and the edits a `subagent` made in its child session, which the pills
