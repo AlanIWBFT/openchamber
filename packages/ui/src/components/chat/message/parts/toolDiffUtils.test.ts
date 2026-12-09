@@ -20,6 +20,22 @@ import {
 const identity = (path: string) => path;
 
 describe('toolDiffUtils', () => {
+    test('uses the recorded target without borrowing another file’s diff or line', () => {
+        const text = { file: 'pkg/a.ts', openPath: '/project/pkg/a.ts', patch: '@@ -7 +7 @@\n-old\n+new' };
+        const binary = { file: 'pkg/img', openPath: '/project/pkg/img', status: 'added', comparison: 'binary' };
+        const remote = { ...text, file: 'gpu:/a.ts', openPath: null };
+        for (const tool of ['patch', 'post_patch']) {
+            const metadata = { files: [remote, binary, text] };
+            expect(resolveToolQuickOpenTarget(tool, undefined, metadata)).toEqual({ filePath: binary.openPath, patch: undefined, line: undefined });
+            expect(getFirstChangedLineFromMetadata(tool, metadata, binary.openPath)).toBeUndefined();
+            expect(resolveToolQuickOpenTarget(tool, undefined, { files: [remote] })).toBeNull();
+            expect(resolveToolQuickOpenTarget(tool, undefined, { files: [text] })).toMatchObject({ filePath: text.openPath, line: 7 });
+            expect(getDiffPatchEntries(metadata, undefined, identity).map(({ title, filePath }) => [title, filePath])).toEqual([
+                [remote.file, null], [text.file, text.openPath],
+            ]);
+        }
+        expect(resolveToolQuickOpenTarget('post_patch', undefined, { files: [{ file: 'a.ts', status: 'modified' }] })).toBeNull();
+    });
     test('prefers the absolute patch path over its worktree-relative label', () => {
         expect(getPrimaryToolPath('patch', undefined, {
             files: [{

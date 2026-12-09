@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Window } from 'happy-dom';
 
 import type { FilesAPI, GitAPI } from '@/lib/api/types';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { useUIStore } from '@/stores/useUIStore';
 import { useDiffViewTurnNavigation } from './useDiffViewTurnNavigation';
+import { useTurnChipNavigation } from '../git/useTurnChipNavigation';
+import { changed as workingFile, status } from '../git/repositoriesServer.fixture';
 import type { DiffScope, FileEntry } from './types';
 
 const browser = new Window({ url: 'http://localhost/' });
@@ -31,10 +34,10 @@ let reactRoot: Root | null = null;
 let shown: string[] = [];
 let statusRead: Deferred;
 
-type Request = { file: string; sessionId: string | null; turnId?: string; panelSessionId: string | null };
-type ProbeProps = { request: Request | null; initialScope?: DiffScope; panelSessionId?: string; turnDiffSettled?: boolean };
+type Request = NonNullable<ReturnType<typeof useUIStore.getState>['pendingTurnDiffFile']>;
+type ProbeProps = { request: Request | null; initialScope?: DiffScope; panelSessionId?: string; turnDiffSettled?: boolean; visible?: boolean; fileRead?: Deferred };
 
-const Probe: React.FC<ProbeProps> = ({ request, initialScope = 'turn', panelSessionId = PANEL_SESSION, turnDiffSettled = true }) => {
+const Probe: React.FC<ProbeProps> = ({ request, initialScope = 'turn', panelSessionId = PANEL_SESSION, turnDiffSettled = true, visible = true, fileRead }) => {
   const [activeDiffScope, setActiveDiffScope] = React.useState<DiffScope>(initialScope);
   // DiffView follows its diffScope prop one render late, in an effect that runs before the hook's.
   React.useEffect(() => { setActiveDiffScope('turn'); }, []);
@@ -45,7 +48,7 @@ const Probe: React.FC<ProbeProps> = ({ request, initialScope = 'turn', panelSess
   const shouldPinAfterAlignRef = React.useRef(false);
   const pendingScrollTargetRef = React.useRef<string | null>(null);
   useDiffViewTurnNavigation({
-    visible: true, activeDiffScope, setActiveDiffScope, setDisplayFile, setDisplayFileStaged,
+    visible, activeDiffScope, setActiveDiffScope, setDisplayFile, setDisplayFileStaged,
     shouldPinAfterAlignRef, pendingScrollTargetRef, expandStackedFile: (path) => { shown.push(path); },
     setScrollRequestNonce, pendingTurnDiffFile: pending, setPendingTurnDiffFile: setPending, diffScope: 'turn',
     panelSessionId, turnDiffSettled, rootDirectory: ROOT,
@@ -57,13 +60,50 @@ const Probe: React.FC<ProbeProps> = ({ request, initialScope = 'turn', panelSess
     // SAFETY: the fallback hands git only to the fetchStatus stub above.
     git: {} as GitAPI,
     changedFiles: [changed],
-    // SAFETY: a file inside a repository never reaches the Files API.
-    files: {} as FilesAPI,
+    // SAFETY: opening a text file only requires its contents when statFile is unavailable.
+    files: { readFile: async (path) => { shown.push(path); await fileRead?.promise; return { path, content: 'original' }; } } as FilesAPI,
   });
   return null;
 };
 
 const pinnedChip: Request = { file: 'src/a.ts', sessionId: PINNED_SESSION, turnId: 'older-turn', panelSessionId: PANEL_SESSION };
+
+test('the Git panel prefers the exact snapshot, then follows a rename in the current worktree', async () => {
+  const request = { ...pinnedChip, openPath: '/original/src/a.ts', snapshotFile: 'nested/src/a.ts' };
+  const reads: string[] = [];
+  const git = {
+    async getGitStatus(directory: string) {
+      reads.push(directory);
+      return status('main', [{ ...workingFile('src/renamed.ts'), previousPath: 'src/a.ts' }]);
+    },
+  };
+  const Panel = ({ hasSnapshot }: { hasSnapshot: boolean }) => {
+    useTurnChipNavigation({
+      visible: true, isTurnScope: true, currentSessionId: PANEL_SESSION, turnDiffSettled: true,
+      lastTurnDiffs: hasSnapshot ? [{ file: 'src/a.ts' }, { file: request.snapshotFile }] : [{ file: 'src/a.ts' }],
+      rootDirectory: ROOT, effectiveDirectory: ROOT, rootIsGitRepo: true, nestedRepos: [], repositoryOptions: [],
+      // SAFETY: this fixture only reads Git status. A file read would fail the test.
+      git: git as GitAPI, files: {} as FilesAPI, reveal: (path) => { shown.push(path); },
+    });
+    return null;
+  };
+  reactRoot = createRoot(document.createElement('div'));
+  try {
+    useUIStore.getState().setPendingTurnDiffFile(request);
+    await act(async () => reactRoot?.render(<Panel hasSnapshot />));
+    expect(shown).toEqual([request.snapshotFile]);
+    expect(reads).toEqual([]);
+    await act(async () => {
+      useUIStore.getState().setPendingTurnDiffFile({ ...request });
+      reactRoot?.render(<Panel hasSnapshot={false} />);
+    });
+    expect(reads).toEqual([ROOT]);
+    expect(useUIStore.getState().pendingDiffFile).toBe('/repo/src/renamed.ts');
+  } finally {
+    useUIStore.getState().setPendingTurnDiffFile(null);
+    useUIStore.getState().setPendingDiffFile(null);
+  }
+});
 
 const render = async (props: ProbeProps) => {
   reactRoot ??= createRoot(document.createElement('div'));
@@ -82,6 +122,33 @@ afterEach(async () => {
 });
 
 describe('useDiffViewTurnNavigation', () => {
+  for (const action of ['hide', 'unmount']) {
+    test(`a historical file read cannot open a tab after ${action}`, async () => {
+      const open = spyOn(useUIStore.getState(), 'openContextFile').mockImplementation(() => {});
+      const fileRead = deferred();
+      const props = { request: { ...pinnedChip, openPath: '/old/src/a.ts' }, fileRead };
+      try {
+        await render(props);
+        expect(shown).toEqual(['/old/src/a.ts']);
+        if (action === 'hide') await render({ ...props, visible: false });
+        else {
+          await act(async () => reactRoot?.unmount());
+          reactRoot = null;
+        }
+        await act(async () => fileRead.resolve());
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+      }
+    });
+  }
+
+  test('a reported path outside the moved session is read instead of the same file name in Changed', async () => {
+    await render({ request: { ...pinnedChip, openPath: '/original/src/a.ts', snapshotFile: 'src/a.ts' } });
+    await act(async () => statusRead.resolve());
+    expect(shown).toEqual(['/original/src/a.ts']);
+  });
+
   test('a pinned chat chip whose file misses the turn list reveals it in Changed', async () => {
     await render({ request: pinnedChip });
     await act(async () => statusRead.resolve());

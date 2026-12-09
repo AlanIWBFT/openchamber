@@ -15,7 +15,7 @@ import { HoverTooltip } from '@/components/ui/row-tooltip';
 import { useI18n } from '@/lib/i18n';
 import { useChatTranscriptDirectory } from '@/components/chat/chatColumnSession';
 import { dispatchRowExpand } from '@/components/chat/lib/scroll/timelineScrollIntent';
-import { isEditTool, isReadTool, isExecuteTool, isPatchTool, isShellTool, isSubagentTool, subagentAgent, isWriteTool, normalizeToolName, executeNamespace } from '@/lib/opencode/tools';
+import { carriesFileDiffs, isEditTool, isReadTool, isExecuteTool, isPatchReport, isPatchTool, isShellTool, isSubagentTool, subagentAgent, isWriteTool, normalizeToolName, executeNamespace, showsPatchFileList } from '@/lib/opencode/tools';
 import { ApplyPatchFileButtons } from '../ApplyPatchFileButtons';
 import { useToolContentCompletion } from '@/hooks/useToolContentCompletion';
 import { DiffCount } from '@/components/ui/diff-count';
@@ -81,14 +81,15 @@ export const ToolPartContent: React.FC<ToolPartProps & { header?: ToolRowHeader;
     const shouldTreatAsFinalized = isFinalized;
 
     const diffStats = React.useMemo(() => {
-        return (isEditTool(normalizedPartTool) || isPatchTool(normalizedPartTool))
+        return carriesFileDiffs(normalizedPartTool)
             ? parseDiffStats(metadata)
             : null;
     }, [metadata, normalizedPartTool]);
     const writeLineCount = React.useMemo(() => {
         return isWriteTool(normalizedPartTool) ? parseWriteLineCount(input) : null;
     }, [input, normalizedPartTool]);
-    const isMultiFileApplyPatch = isPatchTool(normalizedPartTool) && Array.isArray(metadata?.files) && metadata.files.length > 1;
+    const isMultiFileApplyPatch = showsPatchFileList(normalizedPartTool, metadata);
+    const report = isPatchReport(normalizedPartTool);
     const normalizedPart = normalizedPartTool !== part.tool ? { ...part, tool: normalizedPartTool } : part;
     const stateOutput = stateWithData.output;
     const isReadDirectory = isReadTool(normalizedPartTool) && getReadToolDisplayType(metadata, stateOutput) === 'directory';
@@ -167,13 +168,8 @@ export const ToolPartContent: React.FC<ToolPartProps & { header?: ToolRowHeader;
                     'group/tool flex gap-1.5 pe-2 ps-px py-1.5 sm:py-1 rounded-xl',
                     isMultiFileApplyPatch ? 'flex-wrap items-start cursor-pointer' : 'items-center cursor-pointer',
                 )}
-                onClick={isMultiFileApplyPatch ? () => onToggle(part.id) : handleMainRowClick}
-                onKeyDown={isMultiFileApplyPatch ? (event) => {
-                    if (event.target !== event.currentTarget) return;
-                    if (event.key !== 'Enter' && event.key !== ' ') return;
-                    event.preventDefault();
-                    onToggle(part.id);
-                } : handleMainKeyDown}
+                onClick={handleMainRowClick}
+                onKeyDown={handleMainKeyDown}
                 role="button"
                 tabIndex={0}
             >
@@ -211,6 +207,8 @@ export const ToolPartContent: React.FC<ToolPartProps & { header?: ToolRowHeader;
                                 animate={animateTailText}
                                 showFileIcons={showToolFileIcons}
                                 textClassName={TOOL_ROW_DESCRIPTION_CLASS}
+                                report={report}
+                                openFileLabel={t('chat.toolPart.openFile')}
                                 openDiffLabel={t('chat.toolPart.openFileDiff')}
                                 onFileClick={runtime?.editor ? openApplyPatchFile : undefined}
                             />

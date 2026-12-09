@@ -1,7 +1,7 @@
 import { getToolMetadata } from '@/lib/toolHelpers';
 import type { ToolInput, ToolPart as ToolPartType, ToolState as ToolStateUnion } from '@/lib/opencode/model';
 import { useI18n } from '@/lib/i18n';
-import { isShellTool, isTodoWriteTool, isOpenChamberTool, normalizeToolName, openChamberCallSummary, toolDescription, type ToolDescription } from '@/lib/opencode/tools';
+import { isShellTool, isTodoWriteTool, isOpenChamberTool, isPatchReport, normalizeToolName, openChamberCallSummary, toolDescription, type ToolDescription } from '@/lib/opencode/tools';
 import { CANCEL_TOOL, cancelToolIds } from '@/lib/opencode/cancelTool';
 import { toolContentShellEnvelope } from '@/lib/opencode/toolContentShells';
 import { opencodeCallSucceeded, opencodeToolVerb } from '../opencodeToolResult';
@@ -53,6 +53,7 @@ const describeTool = (described: ToolDescription | null, currentDirectory: strin
 };
 
 export const toolDisplayName = (toolName: string, t: DescriptionTranslate): string => (
+    isPatchReport(toolName) ? t('gitView.changes.title') :
     isTodoWriteTool(toolName) ? t('chat.workStatus.section.tasks') : getToolMetadata(toolName).displayName
 );
 

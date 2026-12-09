@@ -10,6 +10,7 @@ import { guestToolHeaderReadsOutput, renderGuestToolHeader, type GuestToolRule }
 import {
     executeNamespace, isEditTool, isExecuteTool, isPatchTool, isReadTool, isShellTool, isSubagentTool,
     isWriteTool, normalizeToolName, soleDirectCall, soleNamedCall, subagentAgent,
+    showsPatchFileList, carriesFileDiffs, isPatchReport,
 } from '@/lib/opencode/tools';
 import { cn } from '@/lib/utils';
 import { dispatchRowExpand } from '../../../lib/scroll/timelineScrollIntent';
@@ -195,7 +196,6 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
     let displayParts: ReturnType<typeof toolRowParts> | undefined;
     let snapshotPart: ToolPart | undefined;
     let presentationResolver: ((name: string) => GuestToolRule | null) | undefined;
-    let multi = false;
     let action: ReturnType<typeof createToolRowOpenActions> | undefined;
     let stop: (() => void) | undefined;
     let disposed = false;
@@ -241,18 +241,8 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
     };
     let unsubscribeExpansion = subscribeExpandedTools(input.part.messageID, syncExpansion);
 
-    headerNode.onclick = (event) => {
-        if (multi) onToggle();
-        else action?.handleMainRowClick(headerNode, event);
-    };
-    headerNode.onkeydown = (event) => {
-        if (!multi) {
-            action?.handleMainKeyDown(event);
-        } else if (event.target === headerNode && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            onToggle();
-        }
-    };
+    headerNode.onclick = (event) => action?.handleMainRowClick(headerNode, event);
+    headerNode.onkeydown = (event) => action?.handleMainKeyDown(event);
     iconOuter.onclick = (event) => { event.stopPropagation(); onToggle(); };
     quick.onclick = (event) => action?.handleQuickOpen(event);
     image.onclick = (event) => {
@@ -282,7 +272,7 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         const isError = status === 'error' || status === 'failed';
         const isActive = !isFinal;
         const { start, end } = timing(part.id, state.time, isFinal);
-        multi = isPatchTool(tool) && Array.isArray(metadata?.files) && metadata.files.length > 1;
+        const multi = showsPatchFileList(tool, metadata);
         const namespace = isExecuteTool(part.tool) ? executeNamespace(metadata) : undefined;
         const rowTool = namespace ?? (tool || part.tool);
         const normalized = tool === part.tool ? part : { ...part, tool };
@@ -332,7 +322,7 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         if (multi) {
             duration.update(undefined, undefined, false);
             if (title.parentElement !== patchHeading) patchHeading.append(title);
-            syncChildren(leading, [patchHeading, ...files.update(metadata, nextContext, animate, action.openApplyPatchFile)]);
+            syncChildren(leading, [patchHeading, ...files.update(metadata, nextContext, animate, action.openApplyPatchFile, isPatchReport(tool))]);
             descriptionOuter.remove();
         } else {
             files.dispose();
@@ -385,7 +375,7 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
                 failure.sync(failureDetail, cn('max-w-[50%] flex-shrink-0 truncate text-[var(--status-error)]', TOOL_ROW_DESCRIPTION_CLASS), undefined, failureDetail);
                 descriptions.push(failure.node);
             }
-            const stats = isEditTool(tool) || isPatchTool(tool) ? parseDiffStats(metadata) : null;
+            const stats = carriesFileDiffs(tool) ? parseDiffStats(metadata) : null;
             const write = isWriteTool(tool) ? parseWriteLineCount(toolInput) : null;
             if (stats) {
                 const counts = diff(stats.added, stats.removed);

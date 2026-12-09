@@ -61,4 +61,50 @@ describe('openTurnFileDiffInEditor', () => {
         });
         expect(calls).toEqual([['openFile', '/workspace/project/src/ignored.log']]);
     });
+
+    test('a moved session keeps the reported disk target with and without a turn snapshot', async () => {
+        const { calls, editor } = recordingEditor();
+        const target = { directory: 'D:/new', file: 'pkg/a.ts', openPath: 'D:\\old\\pkg\\a.ts', snapshotFile: 'pkg/a.ts', editor };
+        await openTurnFileDiffInEditor({ ...target, turnDiff: [{ file: 'pkg/a.ts', patch }] });
+        await openTurnFileDiffInEditor({ ...target, turnDiff: [] });
+        expect(calls).toEqual([
+            ['openDiff', '', 'D:/old/pkg/a.ts', undefined, { line: 1, patch, snapshot: true }],
+            ['openFile', 'D:/old/pkg/a.ts'],
+        ]);
+    });
+
+    test('moving into a subfolder never substitutes its file for a same-named historical file', async () => {
+        const { calls, editor } = recordingEditor();
+        const target = { directory: 'D:/repo/nested', file: 'pkg/a.ts', openPath: 'D:\\repo\\pkg\\a.ts', snapshotFile: 'pkg/a.ts', editor };
+        const other = { file: 'nested/pkg/a.ts', patch: patch.replace('alpha changed', 'different edit') };
+        await openTurnFileDiffInEditor({ ...target, turnDiff: [other, { file: 'pkg/a.ts', patch }] });
+        await openTurnFileDiffInEditor({ ...target, turnDiff: [other] });
+        expect(calls).toEqual([
+            ['openDiff', '', 'D:/repo/pkg/a.ts', undefined, { line: 1, patch, snapshot: true }],
+            ['openFile', 'D:/repo/pkg/a.ts'],
+        ]);
+    });
+
+    test('an ignored file never borrows a patch from a folder named after the worktree', async () => {
+        const { calls, editor } = recordingEditor();
+        const target = { directory: 'D:/nested/nested', file: 'pkg/a.ts', openPath: 'D:/nested/pkg/a.ts', editor };
+        const turnDiff = [{ file: 'nested/pkg/a.ts', patch: 'other file' }];
+        await openTurnFileDiffInEditor({ ...target, turnDiff });
+        await openTurnFileDiffInEditor({ ...target, snapshotFile: 'pkg/a.ts', turnDiff });
+        expect(calls).toEqual([['openFile', target.openPath], ['openFile', target.openPath]]);
+    });
+
+    test('a report from a subfolder selects its worktree key even when both suffixes exist', async () => {
+        const { calls, editor } = recordingEditor();
+        const target = { directory: 'D:/new', file: 'pkg/a.ts', openPath: 'D:\\old\\nested\\pkg\\a.ts', snapshotFile: 'nested/pkg/a.ts', editor };
+        const match = { file: 'nested/pkg/a.ts', patch };
+        await openTurnFileDiffInEditor({ ...target, turnDiff: [match, { file: 'elsewhere/pkg/a.ts', patch: 'wrong' }] });
+        await openTurnFileDiffInEditor({ ...target, turnDiff: [match, { file: 'pkg/a.ts', patch: 'ambiguous' }] });
+        await openTurnFileDiffInEditor({ ...target, snapshotFile: undefined, turnDiff: [match, { file: 'pkg/a.ts', patch: 'ambiguous' }] });
+        expect(calls).toEqual([
+            ['openDiff', '', 'D:/old/nested/pkg/a.ts', undefined, { line: 1, patch, snapshot: true }],
+            ['openDiff', '', 'D:/old/nested/pkg/a.ts', undefined, { line: 1, patch, snapshot: true }],
+            ['openFile', 'D:/old/nested/pkg/a.ts'],
+        ]);
+    });
 });

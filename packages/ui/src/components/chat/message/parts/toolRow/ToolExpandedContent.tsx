@@ -22,13 +22,13 @@ import { fenceUiBlocks } from '../../../uiBlocks/taggedBlocks';
 import { useProgramCheck } from '../../../uiBlocks/useUiBlockComponent';
 import { HoverTooltip } from '@/components/ui/row-tooltip';
 import { useI18n } from '@/lib/i18n';
-import { extractFirstChangedLineFromDiff, getDiffPatchEntries, getPatchText, getToolFallbackDiff, type DiffPatchEntry } from '../toolDiffUtils';
+import { extractFirstChangedLineFromDiff, getDiffPatchEntries, getPatchOpenPath, getPatchText, getToolFallbackDiff, type DiffPatchEntry } from '../toolDiffUtils';
 import { getToolDiffPreviewText, isToolDiffPreviewOversized } from '../toolDiffPreview';
 import { useStreamingTextThrottle } from '../../../hooks/useStreamingTextThrottle';
 import { getToolOutput } from '../toolOutput';
 import { toAbsoluteFilePath } from '@/lib/path-utils';
-import { executeOutputTruncation, executeScript, executeToolCalls, isEditTool, isExecuteTool, isFileChangeTool, isPatchTool, isQuestionTool, isReadTool, isShellTool, isSubagentTool, isTodoWriteTool, isWebSearchTool, todoWriteItems, isWriteTool, isOpenChamberTool, openChamberCallSummary } from '@/lib/opencode/tools';
 import { askedQuestions } from '@/lib/opencode/questionInput';
+import { executeOutputTruncation, executeScript, executeToolCalls, isEditTool, isExecuteTool, isFileChangeTool, isPatchReport, isPatchTool, isQuestionTool, isReadTool, isShellTool, isSubagentTool, isTodoWriteTool, isWebSearchTool, todoWriteItems, isWriteTool, isOpenChamberTool, openChamberCallSummary, toolFileDiffs } from '@/lib/opencode/tools';
 import { parseWebSearchOutput, webSearchProviderOf } from '@/lib/opencode/websearch';
 import { OpenChamberToolOutput } from '../OpenChamberToolOutput';
 import { LeadToolOutput } from '../LeadToolOutput';
@@ -111,13 +111,15 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
     const attachments = stateWithData.attachments;
     const diffContent = getToolFallbackDiff(metadata) ?? null;
     const diffEntries = React.useMemo(
-        () => getDiffPatchEntries(metadata, diffContent ?? undefined, (path) => getRelativePath(path, currentDirectory)),
-        [currentDirectory, diffContent, metadata]
+        () => getDiffPatchEntries(metadata, diffContent ?? undefined, (path) => getRelativePath(path, currentDirectory), isPatchReport(part.tool)),
+        [currentDirectory, diffContent, metadata, part.tool]
     );
     const todoItems = React.useMemo(
         () => (isTodoWriteTool(part.tool) && state.status === 'completed' ? todoWriteItems(input) : null),
         [input, part.tool, state.status],
     );
+    const comparisons = React.useMemo(() => isPatchReport(part.tool)
+        ? toolFileDiffs(metadata).filter((file) => file.comparison) : [], [part.tool, metadata]);
     const showTodoList = todoItems !== null && todoItems.length > 0;
     const pendingPatch = isPatchTool(part.tool) && state.status === 'pending';
     const patchRaw = useStreamingTextThrottle({
@@ -135,6 +137,7 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
         || showTodoList
         || (opencodeResult !== null && !showRawToolAnswer)
         || isPatchTool(part.tool)
+        || isPatchReport(part.tool)
         || isEditTool(part.tool)
         || isExecuteTool(part.tool)
         || (isReadTool(part.tool) && getReadToolDisplayType(metadata, rawOutputString) === 'directory');
@@ -358,7 +361,15 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
             );
         }
 
-        if (isFileChangeTool(part.tool) && (diffEntries.length > 0 || !!diagnosticSection)) {
+        if (isFileChangeTool(part.tool) && (diffEntries.length > 0 || comparisons.length > 0 || !!diagnosticSection)) {
+            const openReportedFile = (path: string) => {
+                if (runtime?.editor) {
+                    void runtime.editor.openFile(path);
+                    return;
+                }
+                useUIStore.getState().openContextFile(currentDirectory, path);
+                mobileActions?.openFiles();
+            };
             const renderEntryActions = (entry: DiffPatchEntry, delegateTooltips = false) => {
                 const renderOpenAction = (label: string, icon: 'file-edit' | 'git-pull-request', onClick: React.MouseEventHandler<HTMLButtonElement>) => {
                     const button = (
@@ -380,12 +391,12 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
                         {entry.renderMode === 'diff' ? (
                             <DiffViewToggle mode={diffViewMode} onModeChange={setDiffViewMode} iconClassName="size-3.5" />
                         ) : null}
-                        {renderOpenAction(t('chat.toolPart.openFileAtFirstChange'), 'file-edit', (event) => openEntryFile(entry, event))}
-                        {renderOpenAction(t('chat.toolPart.openFileDiff'), 'git-pull-request', (event) => openEntryDiff(entry, event))}
+                        {entry.filePath !== null && !entry.deleted && renderOpenAction(t('chat.toolPart.openFileAtFirstChange'), 'file-edit', (event) => openEntryFile(entry, event))}
+                        {entry.filePath !== null && renderOpenAction(t('chat.toolPart.openFileDiff'), 'git-pull-request', (event) => openEntryDiff(entry, event))}
                     </>
                 );
             };
-            const singleEntry = diffEntries.length === 1 && headerActionsSlot ? diffEntries[0] : null;
+            const singleEntry = diffEntries.length === 1 && !comparisons.length && headerActionsSlot ? diffEntries[0] : null;
             return renderScrollableBlock(
                 <div className="space-y-3">
                     {singleEntry && isExpanded && headerActionsSlot ? createPortal(renderEntryActions(singleEntry, delegateHeaderTooltips), headerActionsSlot) : null}
@@ -410,6 +421,22 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
                         </div>
                     ))}
                     {renderDiagnosticsSection()}
+                    {comparisons.map((entry, index) => {
+                        const { file, comparison } = entry;
+                        const target = comparison === 'binary' || comparison === 'large' ? getPatchOpenPath(entry, true) : null;
+                        return (
+                            <div key={index} className="w-full min-w-0 typography-meta text-muted-foreground">
+                                <div className="flex min-w-0 items-center gap-1">
+                                    {renderPathLikeGitChanges(getRelativePath(file, currentDirectory))}
+                                    {target && <QuietAction icon="file-edit" label={t('chat.toolPart.openFile')} onClick={() => openReportedFile(target)} />}
+                                </div>
+                                <div>{comparison === 'binary' ? t('gitView.history.binaryNoDiff')
+                                    : comparison === 'large' ? t('chat.patch.large')
+                                    : comparison === 'limit' ? t('chat.patch.limit')
+                                    : comparison === 'unreadable' ? t('chat.patch.unreadable') : t('chat.patch.unavailable')}</div>
+                            </div>
+                        );
+                    })}
                 </div>,
                 { outerClassName: 'w-[calc(100%+0.375rem)]' },
             );

@@ -49,7 +49,8 @@ export const useMobileChangedFileOpen = ({ request, rootDirectory, setRequest, s
     const sessionFolder = request.directory || rootDirectory;
     const gate = createLatestRequestGate();
     const isCurrent = beginChangedFileOpen(gate, request.panelSessionId);
-    void openChangedFileWithoutRepository(toAbsoluteFilePath(sessionFolder, request.file), sessionFolder, files, isCurrent).then((opened) => {
+    const diskPath = toAbsoluteFilePath(sessionFolder, request.origin.openPath ?? request.origin.path);
+    void openChangedFileWithoutRepository(diskPath, sessionFolder, files, isCurrent).then((opened) => {
       if (!isCurrent()) return;
       if (!opened) {
         showWorkingList();

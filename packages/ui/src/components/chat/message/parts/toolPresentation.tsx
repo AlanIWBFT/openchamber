@@ -2,7 +2,7 @@ import React from 'react';
 import { Icon } from "@/components/icon/Icon";
 import { GuestIcon } from '@/components/layout/GuestRailIcon';
 import { resolveGuestToolIcon } from '@/lib/guests/icon';
-import { opencodeNamespaceTool } from '@/lib/opencode/tools';
+import { isPatchReport, opencodeNamespaceTool } from '@/lib/opencode/tools';
 import type { GuestToolRule } from '@/lib/guests/tool-presentation';
 import { getRuntimeUrlResolver } from '@/lib/runtime-url';
 import type { IconName } from '@/components/icon/icons';
@@ -38,7 +38,7 @@ const getToolIconName = (toolName: string): IconName => {
     if (tool === 'mermaid-preview') {
         return 'file-list-2';
     }
-    if (tool === 'edit' || tool === 'patch' || tool === 'str_replace' || tool === 'str_replace_based_edit_tool') {
+    if (tool === 'edit' || tool === 'patch' || isPatchReport(tool) || tool === 'str_replace' || tool === 'str_replace_based_edit_tool') {
         return 'pencil';
     }
     if (tool === 'write' || tool === 'create' || tool === 'file_write') {

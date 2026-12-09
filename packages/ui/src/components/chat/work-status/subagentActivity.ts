@@ -1,7 +1,7 @@
-import { getLastConversationMessage, type Message, type Part, type SessionStatus, type ToolPart } from '@/lib/opencode/model';
+import { hasParts, type Message, type Part, type SessionStatus, type ToolPart } from '@/lib/opencode/model';
 import { structuredErrorText } from '@/lib/opencode/projection';
 import { commandPreview, PANEL_COMMAND_LENGTH } from '@/lib/opencode/toolRowPreview';
-import { isExecuteTool, isShellTool, toolDescription, type ToolDescription } from '@/lib/opencode/tools';
+import { isExecuteTool, isHiddenPatchPart, isHiddenPatchStep, isHiddenPatchStepPart, isShellTool, toolDescription, type ToolDescription } from '@/lib/opencode/tools';
 import { getToolMetadata } from '@/lib/toolHelpers';
 
 export const SUBAGENT_SILENCE_MS = 90_000;
@@ -64,7 +64,7 @@ const partEnd = (part: Part): number | null => {
 
 export const readSubagentActivity = (
   messages: readonly Message[] | undefined,
-  partsByMessage: Readonly<Record<string, Part[] | undefined>>,
+  partsFor: (messageId: string) => readonly Part[] | undefined,
   status: SessionStatus | undefined,
 ): SubagentActivity | null => {
   if (status?.type === 'retry') {
@@ -72,51 +72,58 @@ export const readSubagentActivity = (
   }
   if (!messages || messages.length === 0) return null;
 
-  const latest = getLastConversationMessage(messages);
-  if (!latest) return null;
-  if (latest.role !== 'assistant') {
-    return { kind: 'waiting', since: latest.time.created, last: null };
-  }
-  if (latest.retry) {
-    return { kind: 'retry', attempt: latest.retry.attempt, at: latest.retry.at, error: structuredErrorText(latest.retry.error) || null };
-  }
+  let hiddenSince: number | undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (!hasParts(message)) continue;
+    if (message.role === 'user') return { kind: 'waiting', since: message.time.created, last: null };
+    if (hiddenSince === undefined && message.retry) {
+      return { kind: 'retry', attempt: message.retry.attempt, at: message.retry.at, error: structuredErrorText(message.retry.error) || null };
+    }
+    const parts = partsFor(message.id) ?? [];
+    const hasHidden = parts.some(isHiddenPatchPart);
+    const visible = hasHidden ? parts.filter((part) => !isHiddenPatchStepPart(part, message.time.completed !== undefined)) : parts;
+    if (hasHidden && visible.length === 0) {
+      hiddenSince = message.time.created;
+      continue;
+    }
 
-  const parts = partsByMessage[latest.id] ?? [];
-  for (let index = parts.length - 1; index >= 0; index -= 1) {
-    const part = parts[index];
-    if (part.type !== 'tool') continue;
-    if (part.state.status === 'running') return { kind: 'tool', ...describeTool(part), since: part.state.time.start };
-    if (part.state.status === 'pending') return { kind: 'tool', ...describeTool(part), since: latest.time.created };
-  }
+    let since = hasHidden ? message.time.created : message.time.completed ?? message.time.created;
+    for (let i = visible.length - 1; i >= 0; i--) {
+      const part = visible[i];
+      if (part.type === 'tool') {
+        if (part.state.status === 'running') return { kind: 'tool', ...describeTool(part), since: part.state.time.start };
+        if (part.state.status === 'pending') return { kind: 'tool', ...describeTool(part), since: message.time.created };
+      }
+      since = Math.max(since, partEnd(part) ?? since);
+    }
+    const tail = visible.at(-1);
+    if (tail?.type === 'reasoning' && tail.time.end === undefined) return { kind: 'thinking' };
+    if (tail?.type === 'text' && tail.time && tail.time.end === undefined) return { kind: 'writing' };
 
-  const tail = parts[parts.length - 1];
-  if (tail?.type === 'reasoning' && tail.time.end === undefined) return { kind: 'thinking' };
-  if (tail?.type === 'text' && tail.time && tail.time.end === undefined) return { kind: 'writing' };
-
-  let since = latest.time.completed ?? latest.time.created;
-  for (const part of parts) {
-    const end = partEnd(part);
-    if (end !== null && end > since) since = end;
+    return { kind: 'waiting', since, last: findLastTool(messages, index, partsFor) };
   }
-  return { kind: 'waiting', since, last: findLastTool(messages, partsByMessage) };
+  return hiddenSince === undefined ? null : { kind: 'waiting', since: hiddenSince, last: null };
 };
 
 const LAST_TOOL_LOOKBACK = 4;
 
 const findLastTool = (
   messages: readonly Message[],
-  partsByMessage: Readonly<Record<string, Part[] | undefined>>,
+  from: number,
+  partsFor: (messageId: string) => readonly Part[] | undefined,
 ): ToolCall | null => {
   let steps = 0;
-  for (let index = messages.length - 1; index >= 0 && steps < LAST_TOOL_LOOKBACK; index -= 1) {
+  for (let index = from; index >= 0 && steps < LAST_TOOL_LOOKBACK; index -= 1) {
     const message = messages[index];
     if (message.role === 'user') break;
     if (message.role !== 'assistant') continue;
+    const parts = partsFor(message.id) ?? [];
+    if (isHiddenPatchStep(parts, Boolean(message.time.completed))) continue;
     steps += 1;
-    const parts = partsByMessage[message.id] ?? [];
     for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
       const part = parts[partIndex];
-      if (part.type === 'tool') return describeTool(part);
+      if (part.type === 'tool' && !isHiddenPatchPart(part)) return describeTool(part);
     }
   }
   return null;

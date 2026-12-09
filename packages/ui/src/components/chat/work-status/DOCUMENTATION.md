@@ -455,14 +455,15 @@ OpenCode streams a child session's steps and parts into its directory's
 store, whether or not anyone opened the child's chat. That is the parent's
 store until the child moves to another worktree, so the row reads the
 child's own directory, never the panel's. It skips plumbing messages (a
-report from a nested subagent, a system notice) to find the step in progress
-(`getLastConversationMessage`), so a report landing during a long command
-does not turn the command into silence. The row reads
+report from a nested subagent, a system notice) and steps containing only
+hidden patch tools, so a report landing during a long command does not turn
+the command into silence. The row reads
 (`readSubagentActivity`): a running or pending tool call with
 its argument and, after 10 seconds, its own time; reasoning or text still
 streaming; a retry with its countdown; or, when nothing streams and no tool
 runs, a wait since the last progress, shown as the last tool call until it
-passes 90 seconds (`SUBAGENT_SILENCE_MS`) and then as silence in yellow. A
+passes 90 seconds (`SUBAGENT_SILENCE_MS`) and then as silence in yellow.
+Hidden tools in a mixed step do not advance that clock either. A
 long command is a running tool, so it never reads as silence. A child that
 started before the window shows only what arrived since: enough for "what
 now", never a step count.
@@ -485,8 +486,9 @@ dropped that unused read and the reports never refreshed.
 #### Why the activity selector remembers its inputs
 
 The row's selector also runs on every flush. It returns the last answer while
-the child's message list, the parts of its newest step and its status are the
-same objects, and a tool call's label is cached per part object, so a large
+the child's message list, its status and the part arrays it actually read are
+the same objects. That includes an earlier visible step behind an empty report.
+A tool call's label is cached per part object, so a large
 patch or script is described once, not once per flush. In the section the
 selector keeps only what can raise an alert (`subagentAlertInputs`: a retry,
 or a wait with its start), so a new tool call re-renders nothing and the

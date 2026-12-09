@@ -29,6 +29,8 @@ export interface TurnActivityRecord extends TurnPartRecord {
 
 export interface TurnChangedFile {
     file: string;
+    openPath?: string;
+    snapshotFile?: string;
     additions?: number;
     deletions?: number;
     inTurnDiff?: boolean;

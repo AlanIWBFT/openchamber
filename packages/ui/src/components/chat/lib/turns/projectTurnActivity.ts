@@ -1,4 +1,5 @@
 import { isInvisibleText } from '@/lib/invisibleText';
+import { isHiddenPatchCall } from '@/lib/opencode/tools';
 import type {
     ChatMessageEntry,
     TurnActivityRecord,
@@ -62,6 +63,7 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
         message.parts.forEach((part, partIndex) => {
             let kind: TurnActivityRecord['kind'];
             if (part.type === 'tool') {
+                if (isHiddenPatchCall(part.tool, part.state)) return;
                 hasTools = true;
                 kind = 'tool';
             } else if (part.type === 'reasoning' && getPartText(part)) {

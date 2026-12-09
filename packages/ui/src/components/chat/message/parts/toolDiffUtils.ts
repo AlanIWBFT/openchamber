@@ -1,12 +1,15 @@
-import { carriesFileDiffs, isEditTool, isPatchTool, isWriteTool } from '@/lib/opencode/tools';
+import { carriesFileDiffs, isEditTool, isPatchReport, isPatchTool, isWriteTool } from '@/lib/opencode/tools';
 import { parsePatchFiles } from '@pierre/diffs';
+import { isAbsoluteFilePath } from '@/lib/path-utils';
+import type { Metadata } from '@/lib/opencode/model';
 
 import { isToolDiffPreviewOversized } from './toolDiffPreview';
 
 export type DiffPatchEntry = {
     id: string;
     title: string;
-    filePath?: string;
+    filePath?: string | null;
+    deleted?: boolean;
     patch: string;
     renderMode: 'diff' | 'text';
 };
@@ -160,6 +163,20 @@ export const getApplyPatchFilePath = (file: unknown): string | null => {
                     : null;
 };
 
+const patchTarget = (file: Metadata, report: boolean): string | null => {
+    if (typeof file.openPath === 'string') return file.openPath;
+    if (file.openPath === null) return null;
+    const path = getApplyPatchFilePath(file);
+    if (report && !isAbsoluteFilePath(path)) return null;
+    return path && /^[A-Za-z][\w.-]+:(?:[\\/]|~|[A-Za-z]:[\\/])/.test(path) ? null : path;
+};
+
+export const getPatchOpenPath = (file: Metadata, report: boolean): string | null => {
+    if (!isRecord(file) || file.type === 'delete' || file.status === 'deleted') return null;
+    if (file.comparison && file.status !== 'added' && file.status !== 'modified') return null;
+    return patchTarget(file, report);
+};
+
 const readInputPath = (input: Record<string, unknown> | undefined): string | null => (
     typeof input?.path === 'string'
         ? input.path
@@ -175,15 +192,11 @@ export const getPrimaryToolPath = (
     input: Record<string, unknown> | undefined,
     metadata: Record<string, unknown> | undefined,
 ): string | null => {
-    if (isPatchTool(toolName)) {
+    if (isPatchTool(toolName) || isPatchReport(toolName)) {
         const files = Array.isArray(metadata?.files) ? metadata.files : [];
         for (const file of files) {
-            if (isRecord(file) && file.type !== 'delete' && file.status !== 'deleted') {
-                const filePath = getApplyPatchFilePath(file);
-                if (filePath) {
-                    return filePath;
-                }
-            }
+            const filePath = getPatchOpenPath(file, isPatchReport(toolName));
+            if (filePath) return filePath;
         }
         return null;
     }
@@ -216,7 +229,7 @@ const getMetadataFileForPath = (
 
     return files.find((file): file is Record<string, unknown> => (
         isRecord(file)
-        && (file.file === preferredPath
+        && (file.openPath === preferredPath || file.file === preferredPath
             || file.relativePath === preferredPath
             || file.filePath === preferredPath
             || file.movePath === preferredPath)
@@ -237,6 +250,7 @@ export const getPrimaryDiffFromMetadata = (
     if (filePatch) {
         return filePatch;
     }
+    if (matchedFile?.comparison) return undefined;
 
     return getPatchText(metadata.patch) ?? getPatchText(metadata.diff);
 };
@@ -296,6 +310,7 @@ export const getFirstChangedLineFromMetadata = (
 
     if (preferredPath) {
         const matchedFile = getMetadataFileForPath(metadata, preferredPath);
+        if (matchedFile?.comparison) return undefined;
         const matchedPatch = getPatchText(matchedFile?.patch) ?? getPatchText(matchedFile?.diff);
         if (matchedPatch) {
             const matchedLine = extractFirstChangedLineFromDiff(matchedPatch);
@@ -328,9 +343,10 @@ export const resolveToolQuickOpenTarget = (
         return null;
     }
 
-    const entries = getDiffPatchEntries(metadata, getToolFallbackDiff(metadata), (path) => path);
-    const matchedEntry = entries.find((entry) => entry.filePath === filePath)
-        ?? (entries.length === 1 ? entries[0] : undefined);
+    const entries = getDiffPatchEntries(metadata, getToolFallbackDiff(metadata), (path) => path, isPatchReport(toolName));
+    const single = entries.length === 1 ? entries[0] : undefined;
+    const mayUseSingle = single?.filePath === undefined || !(isPatchReport(toolName) || isPatchTool(toolName));
+    const matchedEntry = entries.find((entry) => entry.filePath === filePath) ?? (mayUseSingle ? single : undefined);
     const patch = matchedEntry?.patch;
     return {
         filePath,
@@ -495,7 +511,7 @@ const getPatchEntriesFromText = (
     }];
 };
 
-const getFilePatch = (file: unknown): { filePath?: string; patch: string; title: string } | null => {
+const getFilePatch = (file: Metadata, report: boolean) => {
     if (!isRecord(file)) {
         return null;
     }
@@ -505,16 +521,13 @@ const getFilePatch = (file: unknown): { filePath?: string; patch: string; title:
         return null;
     }
 
-    const rawPath = typeof file.relativePath === 'string'
-        ? file.relativePath
-        : typeof file.filePath === 'string'
-            ? file.filePath
-            : '';
-
+    const path = getApplyPatchFilePath(file);
     return {
-        filePath: getApplyPatchFilePath(file) ?? undefined,
+        filePath: path || report || 'openPath' in file ? patchTarget(file, report) : undefined,
+        deleted: file.type === 'delete' || file.status === 'deleted',
         patch,
-        title: rawPath,
+        title: typeof file.relativePath === 'string' ? file.relativePath : path,
+        recordedTitle: 'openPath' in file ? path : undefined,
     };
 };
 
@@ -522,10 +535,11 @@ export const getDiffPatchEntries = (
     metadata: Record<string, unknown> | undefined,
     fallbackDiff: string | undefined,
     resolveTitle: (path: string) => string,
+    report = false,
 ): DiffPatchEntry[] => {
     const files = Array.isArray(metadata?.files) ? metadata.files : [];
     const fileEntries = files.flatMap((file, index) => {
-        const filePatch = getFilePatch(file);
+        const filePatch = getFilePatch(file, report);
         if (!filePatch) {
             return [];
         }
@@ -534,7 +548,10 @@ export const getDiffPatchEntries = (
             filePatch.title || `File ${index + 1}`,
             `file-${index}`,
             resolveTitle,
-        ).map((entry) => ({ ...entry, filePath: filePatch.filePath }));
+        ).map((entry) => ({
+            ...entry, title: filePatch.recordedTitle ? resolveTitle(filePatch.recordedTitle) : entry.title,
+            filePath: filePatch.filePath, deleted: filePatch.deleted,
+        }));
     });
 
     if (fileEntries.length > 0) {

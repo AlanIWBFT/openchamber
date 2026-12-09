@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { getRelativeFilePath, normalizeFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
-import { isFileChangeTool, isPatchTool } from '@/lib/opencode/tools';
+import { getRelativeFilePath, isAbsoluteFilePath, normalizeFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
+import { isFileChangeTool, isPatchReport, isPatchTool } from '@/lib/opencode/tools';
 import type { ChatMessageEntry } from './types';
 
 const patchTextSchema = z.string().regex(/\S/);
@@ -9,6 +9,8 @@ const optionalText = z.string().trim().min(1).optional().catch(undefined);
 const optionalCount = z.number().int().nonnegative().optional().catch(undefined);
 const fileSchema = z.object({
     file: optionalText,
+    openPath: z.string().nullable().optional(),
+    snapshotFile: z.string().optional(),
     filePath: optionalText,
     relativePath: optionalText,
     movePath: optionalText,
@@ -33,11 +35,15 @@ const inputSchema = z.object({
 
 interface TurnFileChange {
     path: string;
+    openPath?: string;
+    snapshotFile?: string;
+    inTurnDiff?: false;
     additions?: number;
     deletions?: number;
 }
 
 export interface LiveActivitySummary {
+    uncompared: number;
     files: number;
     changedFiles: TurnFileChange[];
     additions: number;
@@ -80,6 +86,9 @@ function countPatch(patch: string | undefined): { additions: number; deletions: 
 
 interface FileChangeRecord {
     path: string;
+    openPath?: string;
+    snapshotFile?: string;
+    inTurnDiff: boolean;
     additions: number;
     deletions: number;
     complete: boolean;
@@ -87,9 +96,10 @@ interface FileChangeRecord {
 
 export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): LiveActivitySummary {
     const summary: LiveActivitySummary = {
-        files: 0, changedFiles: [], additions: 0, deletions: 0, hasCompleteDiff: true,
+        files: 0, uncompared: 0, changedFiles: [], additions: 0, deletions: 0, hasCompleteDiff: true,
     };
     const changedFiles = new Map<string, FileChangeRecord>();
+    const uncompared = new Set<string>();
     const seenCalls = new Set<string>();
     for (const message of messages) {
         const cwd = '';
@@ -120,6 +130,7 @@ export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): Li
             const input = inputSchema.safeParse(state.input).data;
             if (metadata?.files?.some((file) => file === null)) summary.hasCompleteDiff = false;
             const entries = metadata?.files?.filter((file) => file !== null);
+            if (isPatchReport(tool) && !entries?.length) continue;
             const files = entries?.length ? entries : [metadata?.filediff ?? {}];
             let callAdditions = 0;
             let callDeletions = 0;
@@ -135,7 +146,11 @@ export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): Li
                     continue;
                 }
                 const canonical = canonicalPath(path);
-                const key = keyOf(canonical);
+                const key = keyOf(file.openPath ? canonicalPath(file.openPath) : canonical);
+                if (isPatchReport(tool) && !file.status) {
+                    uncompared.add(key);
+                    continue;
+                }
                 if (callPaths.has(key)) continue;
                 callPaths.add(key);
                 const stats = countPatch(file.patch ?? file.diff)
@@ -161,10 +176,17 @@ export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): Li
                     }
                 }
                 if (!record) {
-                    record = { path: getRelativeFilePath(canonical, root), additions: 0, deletions: 0, complete: true };
+                    record = { path: getRelativeFilePath(canonical, root), additions: 0, deletions: 0, complete: true, inTurnDiff: false };
                 } else if (file.movePath) {
                     record.path = getRelativeFilePath(canonical, root);
+                    record.openPath = undefined;
+                    record.snapshotFile = undefined;
                 }
+                if (file.openPath != null) {
+                    record.openPath = file.openPath;
+                    record.snapshotFile = file.snapshotFile;
+                }
+                record.inTurnDiff ||= file.openPath !== null && (!isPatchReport(tool) || Boolean(file.openPath) || isAbsoluteFilePath(path));
                 changedFiles.set(key, record);
                 callRecords.push(record);
                 if (!stats) {
@@ -197,8 +219,13 @@ export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): Li
         }
     }
     summary.files = changedFiles.size;
-    summary.changedFiles = Array.from(changedFiles.values(), (record) => record.complete
-        ? { path: record.path, additions: record.additions, deletions: record.deletions }
-        : { path: record.path });
+    summary.uncompared = uncompared.size;
+    summary.changedFiles = Array.from(changedFiles.values(), (record) => ({
+        path: record.path,
+        ...(record.openPath && { openPath: record.openPath }),
+        ...(record.snapshotFile && { snapshotFile: record.snapshotFile }),
+        ...(record.complete && { additions: record.additions, deletions: record.deletions }),
+        ...(!record.inTurnDiff && { inTurnDiff: false as const }),
+    }));
     return summary;
 }

@@ -14,6 +14,8 @@ import { openTurnFileDiffInEditor } from './openTurnFileDiffInEditor';
 export type TurnDiffTarget = {
     directory: string | null;
     file: string;
+    openPath?: string;
+    snapshotFile?: string;
     sessionId: string | null;
     turnId?: string;
 };
@@ -27,22 +29,22 @@ export function useOpenTurnDiff() {
     const mobileActions = useMobileAppActions();
     const runtime = React.useContext(RuntimeAPIContext);
 
-    return React.useCallback(({ directory, file, sessionId, turnId }: TurnDiffTarget) => {
+    return React.useCallback(({ directory, file, openPath, snapshotFile, sessionId, turnId }: TurnDiffTarget) => {
         const editor = runtime?.editor;
         if (runtime?.runtime.isVSCode && editor && directory) {
             if (!sessionId) return;
             void opencodeClient.getSessionTurnDiff(sessionId, { directory, from: turnId, context: FULL_CONTEXT_DIFF_LINES })
-                .then((turnDiff) => openTurnFileDiffInEditor({ directory, editor, file, turnDiff }))
+                .then((turnDiff) => openTurnFileDiffInEditor({ directory, editor, file, openPath, snapshotFile, turnDiff }))
                 .catch(() => toast.error(t('diffView.state.failedToLoadDiff')));
             return;
         }
 
         if (mobileActions) {
-            mobileActions.openChanges({ diffPath: file, scope: 'turn', turnId, sessionId, directory });
+            mobileActions.openChanges({ diffPath: file, openPath, snapshotFile, scope: 'turn', turnId, sessionId, directory });
             return;
         }
 
-        setPendingTurnDiffFile({ file, sessionId, turnId, panelSessionId: useSessionUIStore.getState().currentSessionId });
+        setPendingTurnDiffFile({ file, openPath, snapshotFile, sessionId, turnId, panelSessionId: useSessionUIStore.getState().currentSessionId });
         if (!isMobile && directory) {
             openContextDiff(directory, file, false, 'turn');
             return;
