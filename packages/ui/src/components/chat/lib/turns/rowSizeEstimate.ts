@@ -1,5 +1,5 @@
 import type { Part } from '@/lib/opencode/model';
-import { isShownInPlace } from '@/lib/opencode/tools';
+import { isShownInPlace, showsPatchFileList } from '@/lib/opencode/tools';
 import { filterVisibleParts, isEmptyTextPart } from '../../message/partUtils';
 import { AFTER_LAST_PART, type TimelineRow } from './timelineRows';
 import type { ChatMessageEntry } from './types';
@@ -23,7 +23,7 @@ const EMPTY_PROMPT_PX = 40;
 const COLLAPSED_PROMPT_LINES = 2;
 const SHOW_MORE_PX = 31;
 const DETAILED_TOOL_EXTRA_PX = 14;
-const DETAILED_TOOLS = new Set(['patch', 'edit', 'write', 'subagent', 'task']);
+const DETAILED_TOOLS = new Set(['patch', 'post_patch', 'edit', 'write', 'subagent', 'task']);
 const TURN_END_PX = 76;
 const TURN_END_WITHOUT_ANSWER_PX = 8;
 const SHOWN_PAGE_PX = 320;
@@ -33,16 +33,11 @@ const PATCH_FILE_CHIP_PX = 155;
 const PATCH_FILES_EXTRA_PX = 18;
 const PATCH_FILE_ROW_PX = 22;
 
-const patchFileCount = (part: Part & { type: 'tool' }): number => {
-    const files = 'metadata' in part.state ? part.state.metadata?.files : undefined;
-    return Array.isArray(files) ? files.length : 0;
-};
-
 const toolHeight = (part: Part & { type: 'tool' }, metrics: RowSizeMetrics): number => {
-    const files = part.tool === 'patch' ? patchFileCount(part) : 0;
-    if (files > 1) {
+    const metadata = 'metadata' in part.state ? part.state.metadata : undefined;
+    if (Array.isArray(metadata?.files) && showsPatchFileList(part.tool, metadata)) {
         const perRow = Math.max(1, metrics.columnWidth / PATCH_FILE_CHIP_PX);
-        return metrics.lineHeight + PATCH_FILES_EXTRA_PX + (Math.ceil(files / perRow) - 1) * PATCH_FILE_ROW_PX;
+        return metrics.lineHeight + PATCH_FILES_EXTRA_PX + (Math.ceil(metadata.files.length / perRow) - 1) * PATCH_FILE_ROW_PX;
     }
     return metrics.lineHeight + (DETAILED_TOOLS.has(part.tool) ? DETAILED_TOOL_EXTRA_PX : 0);
 };

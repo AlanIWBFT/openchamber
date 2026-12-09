@@ -1,4 +1,5 @@
 import React from 'react';
+import { isSameRepoFile } from '@/lib/path-utils';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
 export type ChangesMode = 'working' | 'turn' | 'branch' | 'commit' | 'pr';
@@ -18,6 +19,8 @@ interface ChangesNavigation {
 }
 export type MobileChangesInitialDiff = {
   path: string;
+  openPath?: string;
+  snapshotFile?: string;
   staged: boolean;
   scope?: 'turn';
   turnId?: string;
@@ -27,9 +30,12 @@ export type MobileChangesInitialDiff = {
 
 export const LIST_ROUTE: ChangesRoute = { type: 'list' };
 
+export const closestRepoFile = (file: string, directory: string, listed: readonly (string | undefined)[]): string | undefined => listed
+  .filter((path): path is string => isSameRepoFile(file, directory, path))
+  .sort((a, b) => a.length - b.length)[0];
+
 export type TurnFileRequest = {
   origin: MobileChangesInitialDiff;
-  file: string;
   sessionId: string | null;
   directory: string | null;
   panelSessionId: string | null;
@@ -110,7 +116,7 @@ export function useMobileChangesNavigation({
       takenTurnRequests.add(initialDiff);
       const panelSessionId = useSessionUIStore.getState().currentSessionId;
       setTurnFileRequest({
-        origin: initialDiff, file: initialDiff.path, sessionId: initialDiff.sessionId ?? panelSessionId, directory: initialDiff.directory ?? null,
+        origin: initialDiff, sessionId: initialDiff.sessionId ?? panelSessionId, directory: initialDiff.directory ?? null,
         panelSessionId, turnId: initialDiff.turnId, step: 'turn', picked: false, statusReadFor: null, statusReadFailed: false,
       });
       setNavigation({ ownerKey: ownerKeyRef.current, mode: 'turn', route: LIST_ROUTE, ...selectedTurnOf(initialDiff) });

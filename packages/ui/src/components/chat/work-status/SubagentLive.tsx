@@ -4,7 +4,7 @@ import { formatSessionActivityDuration } from '@/components/session/sessionActiv
 import { useDurationTickerNow } from '@/hooks/useDurationTicker';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { getLastConversationMessage, type Session } from '@/lib/opencode/model';
+import type { Session } from '@/lib/opencode/model';
 import { resolveUsageTone } from '@/lib/quota';
 import { formatRetryCountdown, toRetryTargetTimestamp } from '@/lib/retryCountdown';
 import { findAnsweringModelKey, findSessionModelKey, limitsForAnsweringModel } from '@/lib/routing/contextWindowLimits';
@@ -23,21 +23,31 @@ import {
   type SubagentActivity,
 } from './subagentActivity';
 
-type ActivityInputs = { messages: State['message'][string] | undefined; latestParts: State['part'][string] | undefined; status: State['session_status'][string] | undefined; encoded: string };
+type ActivityInputs = {
+  messages: State['message'][string] | undefined;
+  parts: [string, State['part'][string] | undefined][];
+  status: State['session_status'][string] | undefined;
+  alertsOnly: boolean;
+  encoded: string;
+};
 
 const useSubagentActivity = (childId: string, directory: string | null, alertsOnly: boolean): SubagentActivity | null => {
   const last = React.useRef<ActivityInputs | null>(null);
   const encoded = useDirectorySync(
     React.useCallback((state: State) => {
       const messages = state.message[childId];
-      const latest = getLastConversationMessage(messages);
-      const latestParts = latest ? state.part[latest.id] : undefined;
       const status = state.session_status[childId];
       const previous = last.current;
-      if (previous && previous.messages === messages && previous.latestParts === latestParts && previous.status === status) return previous.encoded;
-      const activity = readSubagentActivity(messages, state.part, status);
+      if (previous && previous.messages === messages && previous.status === status && previous.alertsOnly === alertsOnly
+        && previous.parts.every(([id, parts]) => state.part[id] === parts)) return previous.encoded;
+      const parts: ActivityInputs['parts'] = [];
+      const activity = readSubagentActivity(messages, (id) => {
+        const value = state.part[id];
+        parts.push([id, value]);
+        return value;
+      }, status);
       const next = encodeSubagentActivity(alertsOnly ? subagentAlertInputs(activity) : activity);
-      last.current = { messages, latestParts, status, encoded: next };
+      last.current = { messages, parts, status, alertsOnly, encoded: next };
       return next;
     }, [alertsOnly, childId]),
     directory ?? undefined,

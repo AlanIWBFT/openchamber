@@ -4,7 +4,7 @@ import type { ProjectRef } from '@/lib/projectContextApi';
 
 export type MobileAppActions = {
   showChat?: () => void;
-  openChanges: (options?: { diffPath?: string | null; staged?: boolean; scope?: 'turn'; turnId?: string; sessionId?: string | null; directory?: string | null }) => void;
+  openChanges: (options?: { diffPath?: string | null; openPath?: string; snapshotFile?: string; staged?: boolean; scope?: 'turn'; turnId?: string; sessionId?: string | null; directory?: string | null }) => void;
   openFiles: () => void;
   openSourceBoard: () => void;
   openPlan: (plan: { id: string; title: string; projectRef: ProjectRef }) => void;

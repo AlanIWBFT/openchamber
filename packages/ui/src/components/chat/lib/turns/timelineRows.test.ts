@@ -72,6 +72,26 @@ describe('answerChunkCuts', () => {
 });
 
 describe('buildTimelineRows', () => {
+    test('preparation and empty reports do not create virtual rows or fold a single visible command', () => {
+        const pre = assistant('pre', [
+            { type: 'reasoning', text: '', id: 'empty', messageID: 'pre', sessionID: 'session', time: { start: 1, end: 2 } },
+            { ...readPart, tool: 'pre_patch' },
+        ], 'tool-calls');
+        const post = assistant('post', [{ ...readPart, tool: 'post_patch', state: {
+            status: 'completed', input: {}, output: '', metadata: { files: [] }, time: { start: 1, end: 2 },
+        } }], 'tool-calls');
+        const shell = assistant('cmd', [{ ...readPart, tool: 'shell' }], 'tool-calls');
+        const answer = assistant('answer', [textPart('final', 'Done')], 'stop');
+        for (const options of [summary, { ...summary, expandedTurns: new Map([['user', true]]) }]) {
+            const keys = (messages: ChatMessageEntry[]) => buildTimelineRows([turnEntry(messages)], options, []).map((row) => row.key);
+            expect(keys([pre, shell, post, answer])).toEqual(keys([shell, answer]));
+            expect(keys([pre])).toEqual(['turn:user']);
+            if (post.info.role === 'assistant') {
+                const failed = { ...post, info: { ...post.info, error: { type: 'api' as const, message: 'Disconnected' } } };
+                expect(keys([pre, failed])).toContain('step:post');
+            }
+        }
+    });
     test('draws a turn of one work item as its prompt row and a row per step, with no header', () => {
         const rows = buildTimelineRows([turnEntry([
             assistant('step', [readPart], 'tool-calls'),

@@ -1,7 +1,8 @@
 
 import { z } from "zod"
+import { isInvisibleText } from "../invisibleText"
 
-import type { JsonValue, Metadata, ToolInput, ToolState } from "./model"
+import type { JsonValue, Metadata, Part, ToolInput, ToolState } from "./model"
 import { opencodeNamespaceTool } from "./opencode-namespace-tools"
 import { normalizeToolName, type ToolName } from "./tool-name"
 import { OPENCODE_TOOLS } from "./builtin-tool-names"
@@ -9,7 +10,9 @@ import { soleRawCall } from "./script-calls"
 export { lastExecuteToolCall } from "./script-calls"
 import { commandPreview, labelPreview } from "./toolRowPreview"
 import { questionList } from "./questionInput"
-import { booleanish, optionalCount, optionalText } from "./toolInputSchemas"
+import { patchInputFiles, toolFileDiffs } from "./patch-files"
+export { patchInputFiles, toolFileDiffs } from "./patch-files"
+import { booleanish, optionalText } from "./toolInputSchemas"
 
 export { normalizeToolName, opencodeNamespaceTool, type ToolName }
 
@@ -29,12 +32,26 @@ export const isEditTool = is(OPENCODE_TOOLS.edit)
 export const isReadTool = is(OPENCODE_TOOLS.read)
 export const isWriteTool = is(OPENCODE_TOOLS.write)
 export const isPatchTool = is(OPENCODE_TOOLS.patch)
+export const isPatchReport = is(OPENCODE_TOOLS.postPatch)
+export const showsPatchFileList = (tool: ToolName, metadata?: Metadata) => {
+  if (!Array.isArray(metadata?.files)) return false
+  if (metadata.files.length > 1) return isPatchTool(tool) || isPatchReport(tool)
+  return isPatchReport(tool) && Boolean(toolFileDiffs(metadata)[0]?.comparison)
+}
+
+export const isHiddenPatchCall = (tool: ToolName, state: ToolState) =>
+  tool === OPENCODE_TOOLS.prePatch || (isPatchReport(tool) && (state.status === "pending" || state.status === "running"
+    || (state.status === "completed" && Array.isArray(state.metadata?.files) && state.metadata.files.length === 0)))
+export const isHiddenPatchPart = (part: Part) => part.type === "tool" && isHiddenPatchCall(part.tool, part.state)
+export const isHiddenPatchStepPart = (part: Part, done: boolean) =>
+  isHiddenPatchPart(part) || ((part.type === "text" || (part.type === "reasoning" && (done || part.time.end !== undefined))) && isInvisibleText(part.text))
+export const isHiddenPatchStep = (parts: readonly Part[], done = false) => parts.some(isHiddenPatchPart) && parts.every((part) => isHiddenPatchStepPart(part, done))
 export const isTodoWriteTool = is(OPENCODE_TOOLS.todowrite)
 
 const NAVIGATION_TOOLS = new Set<string>([OPENCODE_TOOLS.skill])
 export const isNavigationTool = (toolName: ToolName): boolean => NAVIGATION_TOOLS.has(normalizeToolName(toolName))
 
-const FILE_CHANGE_TOOLS = new Set<string>([OPENCODE_TOOLS.edit, OPENCODE_TOOLS.write, OPENCODE_TOOLS.patch])
+const FILE_CHANGE_TOOLS = new Set<string>([OPENCODE_TOOLS.edit, OPENCODE_TOOLS.write, OPENCODE_TOOLS.patch, OPENCODE_TOOLS.postPatch])
 const EXPLORATION_TOOLS = new Set<string>([
   OPENCODE_TOOLS.read,
   OPENCODE_TOOLS.grep,
@@ -47,7 +64,7 @@ export const isFileChangeTool = (toolName: ToolName): boolean => FILE_CHANGE_TOO
 
 export const carriesFileDiffs = (toolName: ToolName): boolean => {
   const name = normalizeToolName(toolName)
-  return name === OPENCODE_TOOLS.edit || name === OPENCODE_TOOLS.patch
+  return name === OPENCODE_TOOLS.edit || name === OPENCODE_TOOLS.patch || name === OPENCODE_TOOLS.postPatch
 }
 
 export const isExplorationTool = (toolName: ToolName): boolean => EXPLORATION_TOOLS.has(normalizeToolName(toolName))
@@ -72,7 +89,6 @@ const inputSchema = z
     directory: optionalText,
     search: optionalText,
     provider: optionalText,
-    patchText: optionalText,
     pattern: optionalText,
     query: optionalText,
     url: optionalText,
@@ -101,14 +117,6 @@ const inputSchema = z
   })
   .catch({})
 
-const fileDiffSchema = z.object({
-  file: optionalText,
-  patch: optionalText,
-  additions: optionalCount,
-  deletions: optionalCount,
-  status: z.enum(["added", "deleted", "modified"]).optional().catch(undefined),
-})
-
 const executeToolCallSchema = z.object({
   tool: optionalText,
   status: optionalText,
@@ -119,7 +127,6 @@ type ExecuteToolCallInput = z.infer<typeof executeToolCallSchema>["input"]
 
 const metadataSchema = z
   .object({
-    files: z.array(fileDiffSchema.nullable().catch(null)).optional().catch(undefined),
     sessionID: optionalText,
     sessionId: optionalText,
     shellID: optionalText,
@@ -206,16 +213,9 @@ const openChamberResultSchema = z
   })
   .catch({})
 
-export type ToolFileDiff = z.infer<typeof fileDiffSchema> & { file: string }
-
 export function toolInputPath(input: ToolInput | undefined): string | undefined {
   const parsed = readInput(input)
   return parsed.path ?? parsed.filePath ?? parsed.file_path
-}
-
-export function toolFileDiffs(metadata: Metadata | undefined): ToolFileDiff[] {
-  const files = metadataSchema.parse(metadata ?? {}).files ?? []
-  return files.filter((entry): entry is ToolFileDiff => entry !== null && entry.file !== undefined)
 }
 
 export type ExecuteToolCall = {
@@ -662,21 +662,8 @@ const text = (value: string | undefined): ToolDescription | null =>
 
 const asPath = (value: string | undefined): ToolDescription | null => (value ? { kind: "path", value } : null)
 
-const PATCH_HEADER = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/
-
-export function patchInputFiles(input: ToolInput | undefined): string[] {
-  const patchText = readInput(input).patchText
-  if (!patchText) return []
-  const files: string[] = []
-  for (const line of patchText.split("\n")) {
-    const match = PATCH_HEADER.exec(line.trim())
-    const file = match?.[1]?.trim()
-    if (file && !files.includes(file)) files.push(file)
-  }
-  return files
-}
-
 const LISTING_NEUTRAL_TOOLS = new Set<string>([
+  OPENCODE_TOOLS.prePatch,
   OPENCODE_TOOLS.edit,
   OPENCODE_TOOLS.read,
   OPENCODE_TOOLS.grep,
@@ -705,6 +692,7 @@ export function toolListingChanges(
   if (name === OPENCODE_TOOLS.patch) {
     return [...new Set([...patchInputFiles(input), ...toolFileDiffs(metadata).map((file) => file.file)])]
   }
+  if (isPatchReport(name)) return toolFileDiffs(metadata).flatMap((file) => file.status && file.openPath ? [file.openPath] : [])
   return LISTING_NEUTRAL_TOOLS.has(name) ? [] : null
 }
 
@@ -746,6 +734,7 @@ export function toolDescription(
     case OPENCODE_TOOLS.subagent:
       return text(parsed.description) ?? text(parsed.agent)
 
+    case OPENCODE_TOOLS.postPatch:
     case OPENCODE_TOOLS.patch: {
       const reported = toolFileDiffs(metadata).map((file) => file.file)
       const files = reported.length > 0 ? reported : patchInputFiles(input)

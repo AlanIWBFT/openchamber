@@ -1,13 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 
-import type { AssistantMessage, Message, Part, ToolPart } from '@/lib/opencode/model';
+import type { AssistantMessage, Message, Part, SessionStatus, ToolPart } from '@/lib/opencode/model';
+import { readWorkflowAgentTrail } from '../workflows/workflowAgentTrail';
 import {
   decodeSubagentActivity,
   encodeSubagentActivity,
-  readSubagentActivity,
+  readSubagentActivity as readActivity,
   reportFirstLine,
   subagentAlertInputs,
 } from './subagentActivity';
+
+const readSubagentActivity = (messages: Message[] | undefined, parts: Record<string, Part[]>, status: SessionStatus) =>
+  readActivity(messages, (id) => parts[id], status);
 
 const step = (id: string, extra: Partial<AssistantMessage> = {}): AssistantMessage => ({
   id,
@@ -35,10 +39,46 @@ const tool = (id: string, messageID: string, name: string, input: Record<string,
 });
 
 describe('readSubagentActivity', () => {
+  test('hidden patch calls neither replace the current activity nor displace the last visible workflow call', () => {
+    const first = step('first');
+    const quiet = Array.from({ length: 8 }, (_, i) => step(`quiet-${i}`));
+    const messages = [first, ...quiet];
+    const parts: Record<string, Part[]> = {};
+    parts[first.id] = [tool('cmd', first.id, 'shell', { command: 'pnpm lint' }, 'completed')];
+    for (const [i, message] of quiet.entries()) {
+      const part = tool(message.id, message.id, i % 2 ? 'post_patch' : 'pre_patch', {}, i % 2 ? 'completed' : 'running');
+      if (part.state.status === 'completed') part.state.metadata = { files: [] };
+      parts[message.id] = [{ type: 'reasoning', id: `r-${i}`, sessionID: 'child', messageID: message.id, text: '', time: { start: 1, end: 2 } }, part];
+    }
+    expect(readSubagentActivity(messages, parts, { type: 'busy' })).toMatchObject({ kind: 'waiting', last: { detail: 'pnpm lint' } });
+    expect(readWorkflowAgentTrail(messages, parts, 2, true)).toEqual({ calls: [{ text: 'pnpm lint', running: false }], text: null });
+    const pending = tool('post', 'first', 'post_patch', {}, 'pending');
+    parts.first = [tool('cmd', 'first', 'shell', { command: 'format' }, 'running'), pending];
+    expect(readSubagentActivity([first], parts, { type: 'busy' })).toMatchObject({ kind: 'tool', detail: 'format' });
+    const finished = tool('post', 'first', 'post_patch', {}, 'completed');
+    if (finished.state.status === 'completed') finished.state.metadata = { files: [{ file: 'a.ts', status: 'modified' }] };
+    parts.first = [finished];
+    expect(readWorkflowAgentTrail([first], parts, 2, true).calls[0]?.text).toContain('a.ts');
+  });
   test('a tool in flight is the activity, from when it started', () => {
     const messages: Message[] = [step('s1')];
     const parts = { s1: [tool('t1', 's1', 'shell', { command: 'bun test relay\nmore' }, 'running')] } satisfies Record<string, Part[]>;
     expect(readSubagentActivity(messages, parts, { type: 'busy' })).toEqual({ kind: 'tool', tool: null, detail: 'bun test relay', since: 2_000 });
+  });
+
+  test('an empty report does not restart the silence clock, in a separate or shared step', () => {
+    const first = step('first', { time: { created: 1_000, completed: 3_000 } });
+    const quiet = step('quiet', { time: { created: 90_000, completed: 91_000 } });
+    const shell = tool('cmd', first.id, 'shell', { command: 'format' }, 'completed');
+    const report = tool('post', quiet.id, 'post_patch', {}, 'completed');
+    if (report.state.status !== 'completed') throw new Error('Expected a completed report');
+    report.state.metadata = { files: [] };
+    report.state.time = { start: 90_000, end: 91_000 };
+    const expected = { kind: 'waiting', since: 3_000, last: { tool: null, detail: 'format' } };
+    expect(readSubagentActivity([first, quiet], { first: [shell], quiet: [report] }, { type: 'busy' })).toEqual(expected);
+    const mixed = step('first', { time: { created: 1_000, completed: 91_000 } });
+    expect(readSubagentActivity([mixed], { first: [shell, { ...report, messageID: first.id }] }, { type: 'busy' })).toEqual(expected);
+    expect(readSubagentActivity([quiet], { quiet: [report] }, { type: 'busy' })).toEqual({ kind: 'waiting', since: 90_000, last: null });
   });
 
   test('a long command or script keeps a short preview so the timer and agent still fit', () => {

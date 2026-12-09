@@ -2,6 +2,7 @@ import React from 'react';
 
 import { describeTool, toolCallText } from '@/components/chat/work-status/subagentActivity';
 import type { Message, Part } from '@/lib/opencode/model';
+import { isHiddenPatchPart, isHiddenPatchStep } from '@/lib/opencode/tools';
 import { useDirectorySync } from '@/sync/sync-context';
 import type { State } from '@/sync/types';
 
@@ -13,7 +14,7 @@ type AgentTrail = { calls: AgentTrailCall[]; text: string | null };
 
 const EMPTY: AgentTrail = { calls: [], text: null };
 
-const readTrail = (messages: readonly Message[] | undefined, parts: State['part'], limit: number, withText: boolean): AgentTrail => {
+export const readWorkflowAgentTrail = (messages: readonly Message[] | undefined, parts: State['part'], limit: number, withText: boolean): AgentTrail => {
   if (!messages || messages.length === 0) return EMPTY;
   const calls: AgentTrailCall[] = [];
   let text: string | null = null;
@@ -21,11 +22,12 @@ const readTrail = (messages: readonly Message[] | undefined, parts: State['part'
   for (let index = messages.length - 1; index >= 0 && steps < STEP_LOOKBACK && (calls.length < limit || (withText && text === null)); index -= 1) {
     const message = messages[index];
     if (message.role !== 'assistant') continue;
-    steps += 1;
     const messageParts: readonly Part[] = parts[message.id] ?? [];
+    if (isHiddenPatchStep(messageParts, Boolean(message.time.completed))) continue;
+    steps += 1;
     for (let partIndex = messageParts.length - 1; partIndex >= 0; partIndex -= 1) {
       const part = messageParts[partIndex];
-      if (part.type === 'tool' && calls.length < limit) {
+      if (part.type === 'tool' && !isHiddenPatchPart(part) && calls.length < limit) {
         calls.push({ text: toolCallText(describeTool(part)), running: part.state.status === 'running' || part.state.status === 'pending' });
       } else if (withText && text === null && part.type === 'text' && part.text.trim()) {
         const trimmed = part.text.trim();
@@ -48,7 +50,7 @@ export const useWorkflowAgentTrail = (sessionId: string | undefined, directory: 
       const latest = newest ? state.part[newest.id] : undefined;
       const previous = last.current;
       if (previous && previous.messages === messages && previous.latest === latest) return previous.encoded;
-      const trail = readTrail(messages, state.part, limit, withText);
+      const trail = readWorkflowAgentTrail(messages, state.part, limit, withText);
       const next = trail.calls.length === 0 && trail.text === null ? '' : JSON.stringify(trail);
       last.current = { messages, latest, encoded: next };
       return next;

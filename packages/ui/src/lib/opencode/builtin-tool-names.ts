@@ -4,6 +4,8 @@ export const OPENCODE_TOOLS = {
   glob: "glob",
   grep: "grep",
   patch: "patch",
+  prePatch: "pre_patch",
+  postPatch: "post_patch",
   question: "question",
   read: "read",
   shell: "shell",

@@ -150,7 +150,7 @@ export interface UIStore {
   pendingDiffStaged: boolean;
   pendingDiffScope: PendingDiffScope | null;
   pendingCommentLocation: CommentLocationRequest | null;
-  pendingTurnDiffFile: { file: string; sessionId: string | null; turnId?: string; panelSessionId: string | null } | null;
+  pendingTurnDiffFile: { file: string; openPath?: string; snapshotFile?: string; sessionId: string | null; turnId?: string; panelSessionId: string | null } | null;
   pendingFileNavigation: PendingFileNavigation | null;
   pendingFileFocusPath: string | null;
   isMobile: boolean;
@@ -428,7 +428,7 @@ export interface UIStore {
   setSessionDropdownOpen: (open: boolean) => void;
   setPendingDiffFile: (filePath: string | null, staged?: boolean, scope?: PendingDiffScope | null) => void;
   setPendingCommentLocation: (location: CommentLocationRequest | null) => void;
-  setPendingTurnDiffFile: (request: { file: string; sessionId: string | null; turnId?: string; panelSessionId: string | null } | null) => void;
+  setPendingTurnDiffFile: (request: UIStore['pendingTurnDiffFile']) => void;
   setPendingFileNavigation: (navigation: PendingFileNavigation | null) => void;
   setPendingFileFocusPath: (path: string | null) => void;
   navigateToDiff: (filePath: string, staged?: boolean, scope?: PendingDiffScope | null) => void;

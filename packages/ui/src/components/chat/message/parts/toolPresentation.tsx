@@ -38,7 +38,7 @@ const getToolIconName = (toolName: string): IconName => {
     if (tool === 'mermaid-preview') {
         return 'file-list-2';
     }
-    if (tool === 'edit' || tool === 'patch' || tool === 'str_replace' || tool === 'str_replace_based_edit_tool') {
+    if (tool === 'edit' || tool === 'patch' || tool === 'post_patch' || tool === 'str_replace' || tool === 'str_replace_based_edit_tool') {
         return 'pencil';
     }
     if (tool === 'write' || tool === 'create' || tool === 'file_write') {

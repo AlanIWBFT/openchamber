@@ -720,6 +720,13 @@ group a notice opened (a compaction, a wake) keeps static chips. Until the list 
 selected turn's state the view shows loading; a failed read keeps its error
 and retry. A listed file is expanded and scrolled to on every click, since
 the chip's absolute path only matches the relative list through this request.
+For a script edit, `snapshotFile` identifies the exact entry relative to the
+worktree that captured the turn. Moving the session does not change that key.
+On a snapshot miss, the Git panel resolves the reported file in its current
+worktree. Fresh Git status follows a rename to its new path; a clean file opens
+in the editor. The standalone Diff view, mobile Changes and the editor action
+instead use the recorded `openPath` when available, including for older reports.
+Closing the Diff view while that read is pending cancels the open.
 
 On desktop, a file missing from the turn diff opens Changed if the fresh
 status from its repository still lists it. If that status succeeds and

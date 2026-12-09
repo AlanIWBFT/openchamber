@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 
 import type { Metadata } from '@/lib/opencode/model';
 import { getApplyPatchFileEntries } from './applyPatchFileEntries';
+import { getPatchOpenPath } from './toolDiffUtils';
 import { DiffCount } from '@/components/ui/diff-count';
 
 export const ApplyPatchFileButtons = ({
@@ -16,6 +17,8 @@ export const ApplyPatchFileButtons = ({
     metadata,
     onFileClick,
     openDiffLabel,
+    openFileLabel,
+    report = false,
     showFileIcons = true,
     textClassName,
 }: {
@@ -24,17 +27,18 @@ export const ApplyPatchFileButtons = ({
     metadata: Metadata | undefined;
     onFileClick?: (file: Metadata, event: React.MouseEvent<HTMLButtonElement>) => void;
     openDiffLabel: string;
+    openFileLabel?: string;
+    report?: boolean;
     showFileIcons?: boolean;
     textClassName?: string;
 }): React.ReactNode => {
-    const entries = getApplyPatchFileEntries(metadata, currentDirectory);
-    if (entries.length <= 1) return null;
+    const entries = getApplyPatchFileEntries(metadata, currentDirectory, report);
 
     return (
         <>
             {entries.map((entry) => {
                 const hasPerFileDiff = entry.added !== null || entry.removed !== null;
-                const canOpen = onFileClick && entry.file.status !== 'deleted' && entry.file.type !== 'delete';
+                const canOpen = onFileClick && getPatchOpenPath(entry.file, report);
                 const content = (
                     <>
                         {showFileIcons ? <FileTypeIcon filePath={entry.path} className="h-3.5 w-3.5" /> : null}
@@ -51,9 +55,9 @@ export const ApplyPatchFileButtons = ({
                         ) : null}
                     </>
                 );
-                const actionLabel = `${openDiffLabel}: ${entry.path}`;
+                const actionLabel = `${entry.file.comparison ? openFileLabel ?? openDiffLabel : openDiffLabel}: ${entry.path}`;
                 return canOpen ? (
-                    <HoverTooltip key={entry.path} label={actionLabel}>
+                    <HoverTooltip key={entry.key} label={actionLabel}>
                         <Button
                             variant="ghost"
                             size="xs"
@@ -69,7 +73,7 @@ export const ApplyPatchFileButtons = ({
                         </Button>
                     </HoverTooltip>
                 ) : (
-                    <span key={entry.path} className={cn('inline-flex min-w-0 max-w-full items-center gap-1', textClassName)} style={{ color: 'var(--tools-description)' }}>
+                    <span key={entry.key} className={cn('inline-flex min-w-0 max-w-full items-center gap-1', textClassName)} style={{ color: 'var(--tools-description)' }}>
                         {content}
                     </span>
                 );

@@ -6,6 +6,7 @@ import type { TimelineEntry } from './timelineEntries';
 import type { ExchangePlan } from './exchanges';
 import type { ChatMessageEntry } from './types';
 import type { Part } from '@/lib/opencode/model';
+import { isHiddenPatchPart } from '@/lib/opencode/tools';
 
 type TurnEntry = Extract<TimelineEntry, { kind: 'turn' }>;
 type UngroupedEntry = Extract<TimelineEntry, { kind: 'ungrouped' }>;
@@ -95,6 +96,8 @@ type Piece = { from?: TextCut; to?: TextCut; segment: ActivitySegment | undefine
 
 const messagePieces = (message: ChatMessageEntry, segmentByPart: ReadonlyMap<string, ActivitySegment>, showReasoningTraces: boolean, splitNotes: boolean, holdUnshownText: boolean): Piece[] => {
     const parts = visibleMessageParts(message, showReasoningTraces).filter((part) => !(holdUnshownText && isUnshownLiveText(part, message)));
+    if (parts.length === 0 && message.info.role === 'assistant' && !message.info.error && !message.info.retry
+        && message.parts.some(isHiddenPatchPart)) return [];
     const innerCuts = messageCuts(message, showReasoningTraces);
     const pieces: Piece[] = [];
     parts.forEach((part, index) => {

@@ -14,7 +14,7 @@ import type { NativeContext } from '../types';
 
 const emptyFiles: TurnChangedFile[] = [];
 
-function fileChip(file: TurnChangedFile, interactive: boolean, context: NativeContext, open: (file: string) => void) {
+function fileChip(file: TurnChangedFile, interactive: boolean, context: NativeContext, open: (file: TurnChangedFile) => void) {
     const node = interactive
         ? el('button', CHANGED_FILE_CHIP_BUTTON_CLASS_NAME, {
             type: 'button', title: file.file, 'aria-label': context.i18n.t('chat.changedFiles.actions.openFileTitle', { path: file.file }),
@@ -24,7 +24,7 @@ function fileChip(file: TurnChangedFile, interactive: boolean, context: NativeCo
         node.addEventListener('click', (event) => {
             event.preventDefault();
             event.stopPropagation();
-            if (!hasTextSelectionInside(node)) open(file.file);
+            if (!hasTextSelectionInside(node)) open(file);
         });
     }
     const pill = el('span', cn(CHANGED_FILE_CHIP_CLASS_NAME, interactive && CHANGED_FILE_CHIP_HOVER_CLASS_NAME));
@@ -80,8 +80,8 @@ export function createNativeAssistantFooter(touchActions: boolean) {
     let expanded = false;
     const chips = new Map<string, { file: TurnChangedFile; interactive: boolean; node: HTMLElement }>();
 
-    const open = (file: string) => context.assistant?.openTurnDiff({
-        directory: context.directory ?? null, file, sessionId: context.sessionId, turnId: latest ? undefined : turnId,
+    const open = ({ file, openPath, snapshotFile }: TurnChangedFile) => context.assistant?.openTurnDiff({
+        directory: context.directory ?? null, file, openPath, snapshotFile, sessionId: context.sessionId, turnId: latest ? undefined : turnId,
     });
     overflow.onclick = (event) => {
         event.stopPropagation();
@@ -157,5 +157,5 @@ export function createNativeAssistantFooter(touchActions: boolean) {
 }
 
 function sameFile(a: TurnChangedFile, b: TurnChangedFile) {
-    return a.file === b.file && a.additions === b.additions && a.deletions === b.deletions && a.inTurnDiff === b.inTurnDiff;
+    return a.file === b.file && a.openPath === b.openPath && a.snapshotFile === b.snapshotFile && a.additions === b.additions && a.deletions === b.deletions && a.inTurnDiff === b.inTurnDiff;
 }

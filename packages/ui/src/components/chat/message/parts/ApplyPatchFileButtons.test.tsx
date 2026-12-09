@@ -3,6 +3,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { EditorAPI } from '@/lib/api/types';
+import type { Metadata } from '@/lib/opencode/model';
 
 import { ApplyPatchFileButtons } from './ApplyPatchFileButtons';
 import { openApplyPatchFileInEditor } from './applyPatchEditorAction';
@@ -66,11 +67,11 @@ describe('ApplyPatchFileButtons', () => {
             openDiff: async () => { calls.push('diff'); },
             openFile: async () => { calls.push('file'); },
         };
-        for (const file of [{ file: 'gone.ts', status: 'deleted' }, { filePath: 'gone.ts', type: 'delete' }]) {
-            expect(openApplyPatchFileInEditor({
-                currentDirectory: '/workspace/project', diffLabel: 'changes', editor, file, isVSCode: true,
-            })).toBe(false);
-        }
+        const openFile = (file: Metadata) => openApplyPatchFileInEditor({
+            currentDirectory: '/workspace/project', diffLabel: 'changes', editor, file, isVSCode: true,
+        });
+        expect(openFile({ file: 'gone.ts', status: 'deleted' })).toBe(false);
+        expect(openFile({ filePath: 'gone.ts', type: 'delete' })).toBe(false);
         expect(calls).toEqual([]);
     });
 

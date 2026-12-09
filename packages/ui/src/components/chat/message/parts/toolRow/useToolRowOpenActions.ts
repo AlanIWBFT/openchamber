@@ -7,7 +7,7 @@ import type { Metadata, ToolInput, ToolPart as ToolPartType } from '@/lib/openco
 import { useUIStore } from '@/stores/useUIStore';
 import { toAbsoluteFilePath } from '@/lib/path-utils';
 import { hasTextSelectionInside } from '@/lib/textSelection';
-import { isEditTool, isPatchTool, isWriteTool, toolInputPath } from '@/lib/opencode/tools';
+import { carriesFileDiffs, isEditTool, isPatchReport, isPatchTool, isWriteTool, toolInputPath } from '@/lib/opencode/tools';
 import { getApplyPatchFilePath, getFirstChangedLineFromMetadata, getPrimaryDiffFromMetadata, getPrimaryToolPath, resolveToolQuickOpenTarget } from '../toolDiffUtils';
 import { openApplyPatchFileInEditor } from '../applyPatchEditorAction';
 import { getRelativePath } from './toolPaths';
@@ -49,12 +49,13 @@ export const createToolRowOpenActions = (
     const expandedImagePath = imagePath && isImageFile(imagePath) && !runtime?.editor && !mobileActions && !args.isMobile
         ? toAbsoluteFilePath(currentDirectory, imagePath) : null;
     const openApplyPatchFile = (file: Metadata, element: HTMLElement, event: { stopPropagation(): void }) => {
-        if (!runtime?.editor) {
-            return;
-        }
-
         event.stopPropagation();
         if (hasTextSelectionInside(element)) {
+            return;
+        }
+        const report = isPatchReport(normalizedPartTool);
+        if (!runtime?.editor) {
+            if (report) openTarget(readQuickOpenTarget(false, normalizedPartTool, undefined, { files: [file] }, currentDirectory));
             return;
         }
         const rawPath = getApplyPatchFilePath(file);
@@ -64,6 +65,7 @@ export const createToolRowOpenActions = (
             diffLabel: `${displayPath} (changes)`,
             editor: runtime.editor,
             file,
+            report,
             isVSCode: runtime.runtime.isVSCode,
         });
     };
@@ -83,7 +85,7 @@ export const createToolRowOpenActions = (
                 toolDiff = getPrimaryDiffFromMetadata(normalizedPartTool, metadata, filePath);
                 targetLine = getFirstChangedLineFromMetadata(normalizedPartTool, metadata, filePath);
             }
-        } else if (isPatchTool(normalizedPartTool)) {
+        } else if (isPatchTool(normalizedPartTool) || isPatchReport(normalizedPartTool)) {
             filePath = getPrimaryToolPath(normalizedPartTool, input, metadata);
             if (filePath != null) {
                 toolDiff = getPrimaryDiffFromMetadata(normalizedPartTool, metadata, filePath);
@@ -96,7 +98,7 @@ export const createToolRowOpenActions = (
         if (filePath != null) {
             e.stopPropagation();
             const absolutePath = toAbsoluteFilePath(currentDirectory, filePath);
-            if (runtime.runtime.isVSCode && toolDiff && (isEditTool(normalizedPartTool) || isPatchTool(normalizedPartTool))) {
+            if (runtime.runtime.isVSCode && toolDiff && carriesFileDiffs(normalizedPartTool)) {
                 const label = `${getRelativePath(absolutePath, currentDirectory)} (changes)`;
                 void runtime.editor.openDiff('', absolutePath, label, { line: targetLine, patch: toolDiff });
                 return;
@@ -121,11 +123,11 @@ export const createToolRowOpenActions = (
         handleMainClick(event);
     };
 
-    const openQuickTarget = () => {
-        if (!quickOpenTarget) return;
-        const { absolutePath, line, toolDiff, toolName } = quickOpenTarget;
+    const openTarget = (target: typeof quickOpenTarget) => {
+        if (!target) return;
+        const { absolutePath, line, toolDiff, toolName } = target;
         if (runtime?.editor) {
-            if (runtime.runtime.isVSCode && toolDiff && (isEditTool(toolName) || isPatchTool(toolName))) {
+            if (runtime.runtime.isVSCode && toolDiff && carriesFileDiffs(toolName)) {
                 const label = `${getRelativePath(absolutePath, currentDirectory)} (changes)`;
                 void runtime.editor.openDiff('', absolutePath, label, { line, patch: toolDiff });
                 return;
@@ -144,7 +146,7 @@ export const createToolRowOpenActions = (
 
     const handleQuickOpen = (event: { stopPropagation(): void }) => {
         event.stopPropagation();
-        openQuickTarget();
+        openTarget(quickOpenTarget);
     };
 
     return { openApplyPatchFile, handleMainRowClick, handleMainKeyDown, quickOpenTarget, handleQuickOpen, expandedImagePath };

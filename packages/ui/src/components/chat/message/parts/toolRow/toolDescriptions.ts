@@ -53,6 +53,7 @@ const describeTool = (described: ToolDescription | null, currentDirectory: strin
 };
 
 export const toolDisplayName = (toolName: string, t: DescriptionTranslate): string => (
+    toolName === 'post_patch' ? t('gitView.changes.title') :
     isTodoWriteTool(toolName) ? t('chat.workStatus.section.tasks') : getToolMetadata(toolName).displayName
 );
 

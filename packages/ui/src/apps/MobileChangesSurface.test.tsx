@@ -1078,6 +1078,17 @@ const ideaChip = (overrides: Partial<MobileChangesInitialDiff> = {}): MobileChan
   path: '/repo/notes/idea.md', staged: false, scope: 'turn', turnId: 'user-note', sessionId: 'ses_turn', directory: '/repo', ...overrides,
 });
 
+test('mobile Changes uses the recorded disk path even when the new working tree lists the same name', async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: true });
+  try {
+    await harness.render(ideaChip({ path: 'src/working-only.ts', openPath: '/original/src/working-only.ts', snapshotFile: 'src/working-only.ts' }));
+    expect(harness.opened).toEqual([['/repo', '/original/src/working-only.ts']]);
+    expect(harness.filesOpened()).toBe(1);
+  } finally {
+    await harness.finish();
+  }
+}, 30_000);
+
 const deferred = <T,>() => {
   let resolve: (value: T) => void = () => {};
   let reject: (reason: Error) => void = () => {};

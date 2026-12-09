@@ -162,6 +162,8 @@ const areTurnChangedFilesEqual = (left?: TurnChangedFile[], right?: TurnChangedF
     const rightFile = right[index];
     if (
       leftFile.file !== rightFile.file
+      || leftFile.openPath !== rightFile.openPath
+      || leftFile.snapshotFile !== rightFile.snapshotFile
       || leftFile.additions !== rightFile.additions
       || leftFile.deletions !== rightFile.deletions
       || leftFile.inTurnDiff !== rightFile.inTurnDiff

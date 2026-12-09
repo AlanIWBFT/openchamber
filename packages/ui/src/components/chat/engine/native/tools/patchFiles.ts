@@ -2,6 +2,7 @@ import { buttonVariants } from '@/components/ui/button-variants';
 import { cn } from '@/lib/utils';
 import type { Metadata } from '@/lib/opencode/model';
 import { getApplyPatchFileEntries } from '../../../message/parts/applyPatchFileEntries';
+import { getPatchOpenPath } from '../../../message/parts/toolDiffUtils';
 import { TOOL_ROW_DESCRIPTION_CLASS } from '../../../message/parts/toolRow/toolRowStyles';
 import { el, syncAttribute, syncChildren } from '../dom';
 import type { NativeContext } from '../types';
@@ -29,11 +30,13 @@ function patchFile() {
     let openFile: OpenPatch;
     button.onclick = (event) => openFile(current.file, button, event);
     return {
-        update(file: PatchFile, context: NativeContext, animate: boolean, open: OpenPatch) {
+        update(file: PatchFile, context: NativeContext, animate: boolean, open: OpenPatch, report: boolean) {
             current = file;
             openFile = open;
-            const clickable = Boolean(context.toolRows?.runtime?.editor) && file.file.status !== 'deleted' && file.file.type !== 'delete';
-            const actionLabel = `${context.i18n.t('chat.toolPart.openFileDiff')}: ${file.path}`;
+            const runtime = context.toolRows?.runtime;
+            const clickable = Boolean((report || runtime?.editor) && getPatchOpenPath(file.file, report));
+            const labelKey = file.file.comparison || (report && !runtime?.runtime.isVSCode) ? 'chat.toolPart.openFile' : 'chat.toolPart.openFileDiff';
+            const actionLabel = `${context.i18n.t(labelKey)}: ${file.path}`;
             const showIcon = context.settings?.showToolFileIcons ?? true;
             if (showIcon) icon.update(file.path, context.toolRows?.themeVariant ?? 'dark');
             label.sync(file.name, cn('min-w-0 max-w-full truncate', TOOL_ROW_DESCRIPTION_CLASS), clickable ? undefined : DESCRIPTION_COLOR, clickable ? undefined : file.path, animate);
@@ -50,21 +53,20 @@ function patchFile() {
 export function patchFiles() {
     const rows = new Map<string, ReturnType<typeof patchFile>>();
     return {
-        update(metadata: Metadata | undefined, context: NativeContext, animate: boolean, open: OpenPatch) {
-            const allEntries = getApplyPatchFileEntries(metadata, context.directory ?? '');
-            const entries = allEntries.length > 1 ? allEntries : [];
-            const present = new Set(entries.map((entry) => entry.path));
+        update(metadata: Metadata | undefined, context: NativeContext, animate: boolean, open: OpenPatch, report: boolean) {
+            const entries = getApplyPatchFileEntries(metadata, context.directory ?? '', report);
+            const present = new Set(entries.map((entry) => entry.key));
             for (const key of rows.keys()) {
                 if (present.has(key)) continue;
                 rows.delete(key);
             }
             return entries.map((entry) => {
-                let row = rows.get(entry.path);
+                let row = rows.get(entry.key);
                 if (!row) {
                     row = patchFile();
-                    rows.set(entry.path, row);
+                    rows.set(entry.key, row);
                 }
-                return row.update(entry, context, animate, open);
+                return row.update(entry, context, animate, open, report);
             });
         },
         dispose() {

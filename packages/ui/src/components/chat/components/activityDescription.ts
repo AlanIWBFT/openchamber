@@ -1,6 +1,6 @@
 import type { useI18n } from '@/lib/i18n';
 import type { Part } from '@/lib/opencode/model';
-import { isFileChangeTool } from '@/lib/opencode/tools';
+import { isFileChangeTool, isHiddenPatchCall, isPatchReport } from '@/lib/opencode/tools';
 import { countActivityGroup } from '../lib/turns/activityGroups';
 import { summarizeLiveActivity, type LiveActivitySummary } from '../lib/turns/liveActivitySummary';
 import type { ChatMessageEntry } from '../lib/turns/types';
@@ -10,7 +10,7 @@ export type ActivityKind = 'edit' | 'run' | 'explore' | 'other';
 const pendingFileCount = (parts: readonly Part[], changed: readonly { path: string }[]): number => {
     const targets = new Set<string>();
     for (const part of parts) {
-        if (part.type !== 'tool' || !isFileChangeTool(part.tool) || part.state.status === 'completed' || part.state.status === 'error') continue;
+        if (part.type !== 'tool' || !isFileChangeTool(part.tool) || isPatchReport(part.tool) || part.state.status === 'completed' || part.state.status === 'error') continue;
         const input = part.state.input;
         const path = [input.filePath, input.path, input.file_path].find((value) => typeof value === 'string');
         if (typeof path !== 'string') targets.add(part.id);
@@ -33,6 +33,7 @@ const describe = (counts: ReturnType<typeof countActivityGroup>, summary: LiveAc
     const pending = pendingFileCount(parts, summary.changedFiles);
     const files = summary.files + pending;
     const labels: string[] = [];
+    if (summary.uncompared) labels.push(t('chat.patch.uncompared', { count: summary.uncompared }));
     if (counts.commands > 0) labels.push(t(counts.commands === 1 ? 'chat.liveActivity.ranCommand' : 'chat.liveActivity.ranCommands', { count: counts.commands }));
     if (counts.subagents > 0) labels.push(t(counts.subagents === 1 ? 'chat.liveActivity.usedSubagent' : 'chat.liveActivity.usedSubagents', { count: counts.subagents }));
     if (counts.explored) labels.push(t('chat.liveActivity.explored'));
@@ -46,8 +47,9 @@ const describe = (counts: ReturnType<typeof countActivityGroup>, summary: LiveAc
     return { files, countsComplete: pending === 0 && summary.hasCompleteDiff, labels, summary, kind };
 };
 
-export const activityDescription = (messages: readonly ChatMessageEntry[], parts: readonly Part[], t: Translate): ActivityDescription => (
-    describe(countActivityGroup(parts), summarizeLiveActivity(messages), parts, t)
-);
+export const activityDescription = (messages: readonly ChatMessageEntry[], parts: readonly Part[], t: Translate): ActivityDescription => {
+    const visible = parts.filter((part) => part.type !== 'tool' || !isHiddenPatchCall(part.tool, part.state));
+    return describe(countActivityGroup(visible), summarizeLiveActivity(messages), visible, t);
+};
 
 export const isActivityDescribed = ({ files, labels }: ActivityDescription): boolean => files > 0 || labels.length > 0;

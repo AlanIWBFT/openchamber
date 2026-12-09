@@ -4,6 +4,7 @@ import { attachSyntheticContext } from '../attachSyntheticContext';
 import { getLiveFinalMessage, getShownPages, getTurnsWithLaterAssistant, hasLiveActivity } from './liveActivity';
 import { projectTurnRecords } from './projectTurnRecords';
 import { summarizeLiveActivity } from './liveActivitySummary';
+import { activityDescription } from '../../components/activityDescription';
 import type { ChatMessageEntry } from './types';
 
 function assistant(id: string, parts: Part[], options: Partial<AssistantMessage> = {}): ChatMessageEntry {
@@ -165,6 +166,42 @@ describe('live turn boundaries', () => {
 });
 
 describe('live activity report', () => {
+    test('counts patch and script edits to a nested file once and keeps remote targets separate', () => {
+        const nested = { file: 'pkg/a.ts', openPath: '/repo/pkg/a.ts', snapshotFile: 'repo/pkg/a.ts', status: 'modified', additions: 1, deletions: 0 };
+        const remote = { ...nested, file: 'gpu:/repo/pkg/a.ts', openPath: null };
+        const steps = [assistant('a', [
+            tool('patch', 'patch', { metadata: { files: [nested] } }),
+            tool('post', 'post_patch', { metadata: { files: [nested, remote] } }),
+        ])];
+        expect(summarizeLiveActivity(steps)).toMatchObject({
+            files: 2, changedFiles: [{ path: nested.file, openPath: nested.openPath, snapshotFile: nested.snapshotFile, additions: 2 }, { path: remote.file, inTurnDiff: false }],
+        });
+    });
+    test('only confirmed script changes count; preparation and empty reports leave no activity', () => {
+        const quiet = assistant('quiet', [tool('pre', 'pre_patch'), tool('post', 'post_patch', { metadata: { files: [] } })]);
+        expect(projectTurnRecords([user(), quiet]).turns[0].activityParts).toEqual([]);
+        expect(activityDescription([quiet], quiet.parts, (key) => key).labels).toEqual([]);
+        const ran = tool('run', 'shell');
+        expect(activityDescription([quiet], [...quiet.parts, ran], (key) => key).labels).toEqual(['chat.liveActivity.ranCommand']);
+        const mixed = assistant('mixed', [tool('report', 'post_patch', { metadata: { files: [
+            { file: 'a.ts', status: 'modified', additions: 5, deletions: 2 },
+            { file: 'b.ts', comparison: 'unavailable' },
+        ] } })]);
+        expect(summarizeLiveActivity([quiet, mixed])).toMatchObject({
+            files: 1, uncompared: 1, additions: 5, deletions: 2, changedFiles: [{ path: 'a.ts' }],
+        });
+    });
+    test('edit, write, patch and script reports count one file across directory spellings', () => {
+        const path = { openPath: '/repo/pkg/a.ts', snapshotFile: 'pkg/a.ts', status: 'modified' };
+        const result = summarizeLiveActivity([assistant('a', [
+            tool('write', 'write', { metadata: { files: [{ ...path, file: 'pkg/a.ts' }] } }),
+            tool('edit', 'edit', { metadata: { files: [{ ...path, file: path.openPath, patch: diff }] } }),
+            tool('patch', 'patch', { metadata: { files: [{ ...path, file: './pkg/a.ts', patch: diff }] } }),
+            tool('report', 'post_patch', { metadata: { files: [{ ...path, file: 'a.ts', patch: diff }] } }),
+        ])]);
+        expect(result).toMatchObject({ files: 1, additions: 6, deletions: 3, hasCompleteDiff: false });
+        expect(result.changedFiles).toEqual([{ path: 'pkg/a.ts', openPath: path.openPath, snapshotFile: path.snapshotFile }]);
+    });
     test('sums actual call diffs while deduplicating paths and duplicate call records', () => {
         const first = tool('edit1', 'edit', { input: { path: '/project/src/a.ts' }, metadata: { diff } });
         const result = summarizeLiveActivity([assistant('a', [

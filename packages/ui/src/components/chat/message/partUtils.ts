@@ -2,6 +2,7 @@ import { isInvisibleText } from '@/lib/invisibleText';
 import { readBrowserAnnotationPrompt } from '@/lib/browser/annotationPrompt';
 import { readContextPart } from '@/lib/messages/contextParts';
 import type { Part } from '@/lib/opencode/model';
+import { isHiddenPatchCall } from '@/lib/opencode/tools';
 
 const COLLAPSED_LINES = 2;
 
@@ -49,7 +50,6 @@ interface VisibleFilterOptions {
 
 export const filterVisibleParts = (parts: Part[], options: VisibleFilterOptions = {}): Part[] => {
     const { includeReasoning = true } = options;
-    const validParts = normalizeParts(parts);
-    if (includeReasoning) return validParts;
-    return validParts.filter((part) => part.type !== 'reasoning');
+    return parts.filter((part) => isValidPart(part) && (includeReasoning || part.type !== 'reasoning')
+        && (part.type !== 'tool' || !isHiddenPatchCall(part.tool, part.state)));
 };

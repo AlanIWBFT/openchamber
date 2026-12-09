@@ -164,8 +164,8 @@ waits for a finished answer because changed-file details appear only there.
 
 ### Why file pills open the turn diff and not a tool-only diff
 
-The file list and available line counts come from the turn's own edit, write
-and patch calls. Pills open the snapshot-based session turn diff, which can
+The file list and available line counts come from the turn's edit, write,
+patch and scripted edit reports. Pills open the snapshot-based session turn diff, which can
 also describe write results and delegated edits absent from those call patches.
 
 ### Why retry suppression checks the current assistant and idle time
@@ -177,6 +177,12 @@ clock. The message time must follow the authoritative idle time; without an idle
 marker, active retry evidence has no settled boundary to compare against.
 Clearing only the display copy's error preserves sync state, partial content and
 terminal notices for unmatched messages.
+
+### Why a reported path may have no change count
+
+Script edit reports count only paths with a confirmed change. An unpaired `post_patch`
+still lists the requested paths, without a line count, because the earlier file contents
+are unavailable. The preparation call and a report confirming no changes have no timeline row.
 
 ### Why a whole-call patch replaces per-file counts
 

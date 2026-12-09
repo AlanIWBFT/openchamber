@@ -394,8 +394,8 @@ const MobileShell: React.FC<{ onActiveConnectionDeleted: () => void }> = ({ onAc
   });
   const mobileActions = React.useMemo<MobileAppActions>(() => ({
     showChat,
-    openChanges: ({ diffPath, staged, scope, turnId, sessionId, directory } = {}) => {
-      openChangesSurface(diffPath ? { path: diffPath, staged: staged === true, scope, turnId, sessionId, directory } : null);
+    openChanges: ({ diffPath, openPath, snapshotFile, staged, scope, turnId, sessionId, directory } = {}) => {
+      openChangesSurface(diffPath ? { path: diffPath, openPath, snapshotFile, staged: staged === true, scope, turnId, sessionId, directory } : null);
     },
     openFiles: () => openFilesSurface(),
     openSourceBoard: () => openSurface('board'),

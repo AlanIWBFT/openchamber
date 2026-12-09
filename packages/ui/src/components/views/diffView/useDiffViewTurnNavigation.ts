@@ -1,13 +1,14 @@
 import React from 'react';
-import { findRepoFile, toAbsoluteFilePath } from '@/lib/path-utils';
+import { findRepoFile } from '@/lib/path-utils';
 import { findFileRepository } from '@/lib/nestedRepositories';
+import { useChangedFileOpenGate } from '@/hooks/useChangedFileOpenGate';
 import type { FilesAPI, GitAPI } from '@/lib/api/types';
 import type { useUIStore } from '@/stores/useUIStore';
 import type { NestedRepoDiscovery, useGitStore } from '@/stores/useGitStore';
 import {
-    beginChangedFileOpen, createLatestRequestGate, isProjectFileOutsideRepositories, openChangedFileWithoutRepository,
+    beginChangedFileOpen, isProjectFileOutsideRepositories, openChangedFileWithoutRepository,
 } from '../files/openChangedFileWithoutRepository';
-import type { TurnSnapshotDiff } from '../turnSnapshotDiff';
+import { resolveTurnFile, type TurnSnapshotDiff } from '../turnSnapshotDiff';
 import type { DiffScope, DiffViewProps, FileEntry } from './types';
 
 interface DiffViewTurnNavigationOptions {
@@ -51,8 +52,7 @@ export function useDiffViewTurnNavigation({
         file: string; picked: boolean; statusReadFor: string | null; isCurrent: () => boolean;
     } | null>(null);
     const fallbackStatusRequestRef = React.useRef<string | null>(null);
-    const [editorOpenGate] = React.useState(createLatestRequestGate);
-    const gateSessionRef = React.useRef(panelSessionId);
+    const editorOpenGate = useChangedFileOpenGate(panelSessionId, visible);
     const revealListedFile = React.useCallback((path: string) => {
         setDisplayFile(path);
         setDisplayFileStaged(false);
@@ -72,25 +72,25 @@ export function useDiffViewTurnNavigation({
         }
         if (!turnDiffSettled || activeDiffScope !== 'turn') return;
         setPendingTurnDiffFile(null);
-        const file = toAbsoluteFilePath(rootDirectory, pendingTurnDiffFile.file);
-        const listed = findRepoFile(file, rootDirectory, lastTurnDiffs.flatMap((diff) => diff.file ?? []));
+        const { diskPath: file, listed, openRecordedFile } = resolveTurnFile(rootDirectory, pendingTurnDiffFile, lastTurnDiffs);
         if (listed) {
             revealListedFile(listed);
             return;
         }
         fallbackStatusRequestRef.current = null;
+        if (openRecordedFile && rootDirectory) {
+            setChangedFallback(null);
+            void openChangedFileWithoutRepository(file, rootDirectory, files, beginChangedFileOpen(editorOpenGate, panelSessionId));
+            return;
+        }
         setChangedFallback({
             file, picked: false, statusReadFor: null, isCurrent: beginChangedFileOpen(editorOpenGate, panelSessionId),
         });
         setActiveDiffScope('working');
         onDiffScopeChange?.('working');
-    }, [activeDiffScope, diffScope, editorOpenGate, lastTurnDiffs, onDiffScopeChange, panelSessionId, pendingTurnDiffFile, revealListedFile, rootDirectory, setPendingTurnDiffFile, turnDiffSettled, visible]);
+    }, [activeDiffScope, diffScope, editorOpenGate, files, lastTurnDiffs, onDiffScopeChange, panelSessionId, pendingTurnDiffFile, revealListedFile, rootDirectory, setPendingTurnDiffFile, turnDiffSettled, visible]);
 
     React.useEffect(() => {
-        if (gateSessionRef.current !== panelSessionId) {
-            gateSessionRef.current = panelSessionId;
-            editorOpenGate.cancel();
-        }
         if (!changedFallback || !visible || !effectiveDirectory) return;
         if (activeDiffScope !== 'working' || !changedFallback.isCurrent()) {
             setChangedFallback(null);

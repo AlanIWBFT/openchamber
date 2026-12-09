@@ -34,7 +34,7 @@ const TurnChangedFilePillButton = React.memo(({
     onOpen,
 }: {
     file: TurnChangedFile;
-    onOpen: (file: string) => void;
+    onOpen: (file: TurnChangedFile) => void;
 }) => {
     const { t } = useI18n();
     return (
@@ -47,7 +47,7 @@ const TurnChangedFilePillButton = React.memo(({
                 event.preventDefault();
                 event.stopPropagation();
                 if (hasTextSelectionInside(event.currentTarget)) return;
-                onOpen(file.file);
+                onOpen(file);
             }}
         >
             <TurnChangedFileChipContent file={file} interactive />
@@ -70,8 +70,8 @@ const InteractiveTurnChangedFilePills = React.memo(({ files, turnId }: { files: 
     const { sessionId } = useChatSessionSelection();
     const openFileTurnDiff = useOpenTurnDiff();
 
-    const openTurnDiff = React.useCallback((file: string) => {
-        openFileTurnDiff({ directory: effectiveDirectory ?? null, file, sessionId, turnId });
+    const openTurnDiff = React.useCallback(({ file, openPath, snapshotFile }: TurnChangedFile) => {
+        openFileTurnDiff({ directory: effectiveDirectory ?? null, file, openPath, snapshotFile, sessionId, turnId });
     }, [effectiveDirectory, openFileTurnDiff, sessionId, turnId]);
 
     return (

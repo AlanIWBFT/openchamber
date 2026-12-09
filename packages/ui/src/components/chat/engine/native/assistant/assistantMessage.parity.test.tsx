@@ -323,7 +323,7 @@ test('expanded changed files keep their order and the toggle keeps focus across 
 });
 
 test('only a finished answer offers changed files and routes to the correct turn', async () => {
-    const changedFiles = [{ file: 'src/older.ts' }];
+    const changedFiles = [{ file: 'src/older.ts', openPath: '/original/src/older.ts', snapshotFile: 'original/src/older.ts' }];
     const historical = { ...turn, changedFiles, isLatestTurn: false };
     const value = { ...assistant(), turnGroupingContext: historical };
     const beforeStop = { ...assistant([response], { finish: 'tool-calls' }), turnGroupingContext: historical };
@@ -333,13 +333,16 @@ test('only a finished answer offers changed files and routes to the correct turn
     useSessionUIStore.setState({ currentSessionId: 'other-session' });
     try {
         for (const isLatestTurn of [false, true]) {
-            await draw({ ...value, turnGroupingContext: { ...historical, isLatestTurn } }, 'default', hub);
-            const chip = errorButton(native, 'button[aria-label="Open src/older.ts"]');
-            expect(chip.textContent).toBe('older.ts');
-            await act(async () => chip.click());
-            expect(useUIStore.getState().pendingTurnDiffFile).toEqual({
-                file: 'src/older.ts', sessionId, turnId: isLatestTurn ? undefined : turn.snapshotTurnId, panelSessionId: 'other-session',
-            });
+            const { react } = await draw({ ...value, turnGroupingContext: { ...historical, isLatestTurn } }, 'default', hub);
+            for (const host of [react, native]) {
+                const chip = errorButton(host, 'button[aria-label="Open src/older.ts"]');
+                expect(chip.textContent).toBe('older.ts');
+                useUIStore.getState().setPendingTurnDiffFile(null);
+                await act(async () => chip.click());
+                expect(useUIStore.getState().pendingTurnDiffFile).toEqual({
+                    ...changedFiles[0], sessionId, turnId: isLatestTurn ? undefined : turn.snapshotTurnId, panelSessionId: 'other-session',
+                });
+            }
         }
         await draw({ ...value, turnGroupingContext: { ...historical, snapshotTurnId: undefined } }, 'default', hub);
         expect(native.querySelector('span[title="src/older.ts"]')?.textContent).toBe('older.ts');
@@ -351,7 +354,7 @@ test('only a finished answer offers changed files and routes to the correct turn
 
 test('a historical changed-file chip opens the pinned session diff in VS Code', async () => {
     const patch = '--- a/src/older.ts\n+++ b/src/older.ts\n@@ -1 +1 @@\n-old\n+new\n';
-    const getDiff = spyOn(opencodeClient, 'getSessionTurnDiff').mockResolvedValue([{ file: 'src/older.ts', patch, status: 'modified', additions: 1, deletions: 1 }]);
+    const getDiff = spyOn(opencodeClient, 'getSessionTurnDiff').mockResolvedValue([{ file: 'original/src/older.ts', patch, status: 'modified', additions: 1, deletions: 1 }]);
     const opened: unknown[][] = [];
     registerRuntimeAPIs(runtimeApis({ platform: 'vscode', isDesktop: false, isVSCode: true }, {
         openDiff: async (...args) => { opened.push(args); },
@@ -359,11 +362,11 @@ test('a historical changed-file chip opens the pinned session diff in VS Code', 
     }));
     try {
         const { native } = await draw({ ...assistant(), turnGroupingContext: {
-            ...turn, isLatestTurn: false, changedFiles: [{ file: 'src/older.ts' }],
+            ...turn, isLatestTurn: false, changedFiles: [{ file: 'src/older.ts', openPath: '/original/src/older.ts', snapshotFile: 'original/src/older.ts' }],
         } }, 'default', undefined, '/project');
         await act(async () => errorButton(native, 'button[aria-label="Open src/older.ts"]').click());
         expect(getDiff.mock.calls).toEqual([[sessionId, { directory: '/project', from: turn.snapshotTurnId, context: FULL_CONTEXT_DIFF_LINES }]]);
-        expect(opened).toEqual([['', '/project/src/older.ts', undefined, { line: 1, patch, snapshot: true }]]);
+        expect(opened).toEqual([['', '/original/src/older.ts', undefined, { line: 1, patch, snapshot: true }]]);
     } finally {
         getDiff.mockRestore();
     }

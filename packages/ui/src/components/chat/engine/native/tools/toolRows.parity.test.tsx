@@ -69,6 +69,8 @@ function normalized(markup: Element | null): string {
     const copy = markup.cloneNode(true);
     if (!(copy instanceof Element)) throw new Error('Missing tool row element');
     for (const trigger of copy.querySelectorAll('[data-row-tooltip]')) trigger.removeAttribute('data-row-tooltip');
+    // Each separately mounted tooltip trigger receives its own React-generated id.
+    for (const trigger of copy.querySelectorAll('[data-base-ui-tooltip-trigger][id^="base-ui-"]')) trigger.removeAttribute('id');
     return canonicalHtml(copy).replaceAll('><', '>\n<');
 }
 
@@ -217,6 +219,11 @@ test('native tool rows match React markup and keep tool interactions on their or
             toolPart('write', { path: 'src/a.ts', content: 'one\ntwo' }),
             toolPart('patch', { patch: '*** Begin Patch\n*** Update File: src/a.ts\n*** End Patch' }, 'running'),
             toolPart('apply_patch', {}, 'completed', patch),
+            toolPart('post_patch', { paths: ['src/b.ts'] }, 'completed', { files: [{ file: 'src/b.ts', comparison: 'unavailable' }] }),
+            toolPart('post_patch', {}, 'completed', { files: [
+                { file: 'src/a.ts', openPath: '/repo/src/a.ts', status: 'modified', additions: 1, deletions: 1, patch: '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n' },
+                { file: 'src/b.ts', comparison: 'unavailable' },
+            ] }),
             toolPart('bash', { command: 'pwd', description: 'Working directory' }, 'running'),
             toolPart('shell', { command: 'pwd' }, 'pending'),
             toolPart('shell', { command: 'pwd' }, 'completed', {}, '/repo'),
@@ -263,6 +270,13 @@ test('native tool rows match React markup and keep tool interactions on their or
                                 await attach(view.element);
                                 const label = `${part.tool}/${part.state.status} (${part.id}), mobile=${isMobile}, expanded=${isExpanded}, fileIcons=${showToolFileIcons}`;
                                 expectParity(view.element, label);
+                                if (part.tool === 'post_patch') {
+                                    const chip = view.element.querySelector('[title="src/b.ts"]');
+                                    expect(chip?.textContent).toBe('b.ts');
+                                    expect(chip?.parentElement?.textContent).toBe('b.ts');
+                                    const reason = context.i18n.t('chat.patch.unavailable');
+                                    expect(view.element.textContent?.includes(reason)).toBe(isExpanded);
+                                }
                                 if (part.state.status === 'completed' && part.state.metadata?.diff === editDiff && isExpanded) {
                                     const labels = [context.i18n.t('chat.toolPart.openFileAtFirstChange'), context.i18n.t('chat.toolPart.openFileDiff')];
                                     expect(tooltipLabels(view.element).filter((value) => labels.some((label) => label === value))).toEqual(labels);
@@ -368,6 +382,53 @@ test('native tool rows match React markup and keep tool interactions on their or
         expect(editorCalls).toEqual([{ file: '/repo/src/a.ts', line: undefined }]);
         expect(editorView.element.lastElementChild?.getAttribute('aria-hidden')).toBe('true');
         await unmount(editorView);
+
+        const singleReport = toolPart('post_patch', {}, 'completed', { files: [{ ...patch.files[0], openPath: '/historical/repo/src/a.ts', status: 'modified' }] });
+        const singleInput = { part: singleReport, animateTailText: false };
+        const singleContext = await render(<ToolPart {...singleInput} isExpanded={false} onToggle={() => {}} isMobile />, editorRuntime);
+        const singleView = createExpandableToolRow(singleInput, singleContext);
+        await attach(singleView.element);
+        expectParity(singleView.element, 'single reported change');
+        expect(tooltipLabels(singleView.element)).toEqual([singleContext.i18n.t('chat.toolPart.openFile')]);
+        singleView.element.querySelector<HTMLElement>('[role="button"]')?.click();
+        expect(editorCalls).toHaveLength(2);
+        expect(editorCalls.at(-1)?.file).toBe('/historical/repo/src/a.ts');
+        await unmount(singleView);
+
+        const confirmed = { file: 'pkg/a.ts', openPath: '/old/pkg/a.ts', status: 'modified', additions: 1, deletions: 1 };
+        const unpaired = { file: confirmed.file, comparison: 'unavailable' };
+        for (const files of [[unpaired, confirmed], [confirmed, unpaired]]) {
+            const input = { part: toolPart('post_patch', {}, 'completed', { files }), animateTailText: false };
+            const context = await render(<ToolPart {...input} isExpanded={false} onToggle={() => {}} isMobile />, editorRuntime);
+            const view = createExpandableToolRow(input, context);
+            await attach(view.element);
+            expectParity(view.element, 'distinct reported targets with the same label');
+            editorCalls.length = 0;
+            for (const host of [reactHost, view.element]) {
+                const label = host.querySelector('[title="pkg/a.ts"]');
+                expect(label?.parentElement?.textContent).toBe('a.ts');
+                const button = host.querySelector<HTMLButtonElement>('button[aria-label$=": pkg/a.ts"]');
+                expect(button?.textContent).toContain('+1');
+                button?.click();
+            }
+            expect(editorCalls.map(({ file }) => file)).toEqual([confirmed.openPath, confirmed.openPath]);
+            await unmount(view);
+        }
+
+        for (const comparison of ['binary', 'large']) {
+            const file = { file: 'pkg/image.bin', openPath: '/historical/repo/pkg/image.bin', status: 'modified', comparison };
+            const entries = comparison === 'binary' ? [file] : [file, { file: 'missing.ts', comparison: 'unavailable' }];
+            const input = { part: toolPart('post_patch', {}, 'completed', { files: entries }), animateTailText: false };
+            const context = await render(<ToolPart {...input} isExpanded={false} onToggle={() => {}} isMobile />, editorRuntime);
+            const view = createExpandableToolRow(input, context);
+            await attach(view.element);
+            expectParity(view.element, `open ${comparison} without diff`);
+            const selector = `button[aria-label="${context.i18n.t('chat.toolPart.openFile')}: ${file.file}"]`;
+            editorCalls.length = 0;
+            for (const host of [reactHost, view.element]) host.querySelector<HTMLElement>(selector)?.click();
+            expect(editorCalls).toEqual([{ file: file.openPath, line: undefined }, { file: file.openPath, line: undefined }]);
+            await unmount(view);
+        }
 
         const editing = toolPart('edit', { path: 'src/a.ts' });
         const input = { part: editing, animateTailText: false };
