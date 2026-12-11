@@ -9,7 +9,7 @@ const fileDiffSchema = z.object({
   additions: optionalCount,
   deletions: optionalCount,
   status: z.enum(["added", "deleted", "modified"]).optional().catch(undefined),
-  comparison: z.enum(["unavailable", "unreadable", "limit", "binary", "large"]).optional().catch(undefined),
+  comparison: z.enum(["unavailable", "unreadable", "limit", "binary", "large", "summary", "partial"]).optional().catch(undefined),
 })
 
 const filesSchema = z.array(fileDiffSchema.nullable().catch(null))

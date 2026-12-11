@@ -361,7 +361,8 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
             );
         }
 
-        if (isFileChangeTool(part.tool) && (diffEntries.length > 0 || comparisons.length > 0 || !!diagnosticSection)) {
+        const reportTruncated = isPatchReport(part.tool) && metadata?.shellFilesTruncated === true;
+        if (isFileChangeTool(part.tool) && (diffEntries.length > 0 || comparisons.length > 0 || reportTruncated || !!diagnosticSection)) {
             const openReportedFile = (path: string) => {
                 if (runtime?.editor) {
                     void runtime.editor.openFile(path);
@@ -422,21 +423,26 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
                     ))}
                     {renderDiagnosticsSection()}
                     {comparisons.map((entry, index) => {
-                        const { file, comparison } = entry;
-                        const target = comparison === 'binary' || comparison === 'large' ? getPatchOpenPath(entry, true) : null;
+                        const { file, comparison, status } = entry;
+                        const target = comparison === 'binary' || comparison === 'large' || comparison === 'summary' ? getPatchOpenPath(entry, true) : null;
+                        const summary = comparison === 'summary' && status
+                            ? t(status === 'added' ? 'diffView.change.new' : status === 'deleted' ? 'diffView.change.deleted' : 'diffView.change.modified')
+                            : null;
                         return (
                             <div key={index} className="w-full min-w-0 typography-meta text-muted-foreground">
                                 <div className="flex min-w-0 items-center gap-1">
                                     {renderPathLikeGitChanges(getRelativePath(file, currentDirectory))}
                                     {target && <QuietAction icon="file-edit" label={t('chat.toolPart.openFile')} onClick={() => openReportedFile(target)} />}
                                 </div>
-                                <div>{comparison === 'binary' ? t('gitView.history.binaryNoDiff')
+                                <div>{summary ?? (comparison === 'partial' ? t('chat.patch.partial')
+                                    : comparison === 'binary' ? t('gitView.history.binaryNoDiff')
                                     : comparison === 'large' ? t('chat.patch.large')
                                     : comparison === 'limit' ? t('chat.patch.limit')
-                                    : comparison === 'unreadable' ? t('chat.patch.unreadable') : t('chat.patch.unavailable')}</div>
+                                    : comparison === 'unreadable' ? t('chat.patch.unreadable') : t('chat.patch.unavailable'))}</div>
                             </div>
                         );
                     })}
+                    {reportTruncated && <div className="typography-meta text-muted-foreground">{t('chat.patch.truncated')}</div>}
                 </div>,
                 { outerClassName: 'w-[calc(100%+0.375rem)]' },
             );

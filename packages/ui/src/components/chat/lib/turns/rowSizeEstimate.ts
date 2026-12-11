@@ -1,5 +1,5 @@
 import type { Part } from '@/lib/opencode/model';
-import { isShownInPlace, showsPatchFileList } from '@/lib/opencode/tools';
+import { isShownInPlace, showsPatchFileList, SHELL_FILE_REPORT } from '@/lib/opencode/tools';
 import { mcpAppViews } from '@/lib/opencode/mcp-apps';
 import { filterVisibleParts, isEmptyTextPart } from '../../message/partUtils';
 import { AFTER_LAST_PART, type TimelineRow } from './timelineRows';
@@ -24,7 +24,7 @@ const EMPTY_PROMPT_PX = 40;
 const COLLAPSED_PROMPT_LINES = 2;
 const SHOW_MORE_PX = 31;
 const DETAILED_TOOL_EXTRA_PX = 14;
-const DETAILED_TOOLS = new Set(['patch', 'post_patch', 'edit', 'write', 'subagent', 'task']);
+const DETAILED_TOOLS = new Set(['patch', 'post_patch', SHELL_FILE_REPORT, 'edit', 'write', 'subagent', 'task']);
 const TURN_END_PX = 76;
 const TURN_END_WITHOUT_ANSWER_PX = 8;
 const SHOWN_PAGE_PX = 320;

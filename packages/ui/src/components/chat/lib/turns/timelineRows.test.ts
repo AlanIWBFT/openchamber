@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import type { AssistantMessage, Part, TextPart, ToolPart } from '@/lib/opencode/model';
+import type { AssistantMessage, Metadata, Part, TextPart, ToolPart } from '@/lib/opencode/model';
 import { answerChunkCuts } from './answerChunks';
 import { projectTurnRecords } from './projectTurnRecords';
 import { buildTimelineRows, groupAllKey, type TimelineRowsOptions } from './timelineRows';
 import type { TimelineEntry } from './timelineEntries';
 import type { ChatMessageEntry } from './types';
+import { completedFileReports, getNormalizedMessageForDisplay } from '../messageDisplayNormalization';
+import { segmentActivity } from './activityGroups';
+import { buildLiveStreamingEntry } from './streamingTailEntry';
+import { summarizeLiveActivity } from './liveActivitySummary';
 
 const paragraph = (index: number) => `Paragraph ${index} explains one more step of the call sequence in plain words, long enough to wrap.\n\n`;
 const longAnswer = Array.from({ length: 60 }, (_, index) => paragraph(index)).join('');
@@ -72,6 +76,136 @@ describe('answerChunkCuts', () => {
 });
 
 describe('buildTimelineRows', () => {
+    test('a shell report stays beside the folded command group, retaining the original call and its output', () => {
+        const files = [{ file: 'outside.txt', comparison: 'unavailable' }];
+        for (const owner of ['shell', 'execute']) {
+            const metadata: Metadata = owner === 'shell' ? { files, shellFilesTruncated: true } : { shellFiles: files, shellFilesTruncated: true };
+            const state = { status: 'completed' as const, input: {}, output: 'original output', time: { start: 1, end: 2 },
+                metadata };
+            const call = { ...readPart, tool: owner, state };
+            const raw = assistant('command', [call], 'tool-calls');
+            const view = getNormalizedMessageForDisplay(raw);
+            expect(view.parts[0]).toBe(call);
+            expect(view.parts[1]).toMatchObject({ type: 'tool', tool: 'shell-file-report', state: { metadata: { files, shellFilesTruncated: true } } });
+            expect(raw.parts).toEqual([call]);
+            expect(getNormalizedMessageForDisplay(raw)).toBe(view);
+            const groups = segmentActivity([assistant('prior', [{ ...readPart, id: 'prior', tool: owner }]), view], true, true);
+            expect(groups[0]?.grouped).toBe(true);
+            expect(groups[1]).toMatchObject({ grouped: false, parts: [view.parts[1]] });
+        }
+    });
+    test('a background completion joins only the matching command when history or the live tail is projected again', () => {
+        const files = [{ file: 'bg.txt', comparison: 'unavailable' }];
+        const metadata = { shellID: 'sh_1', status: 'running' };
+        const part: ToolPart = { ...readPart, tool: 'shell', state: { status: 'completed', time: { start: 1, end: 2 }, input: {}, output: 'running', metadata } };
+        const started = assistant('bg', [part]);
+        const completions = completedFileReports([{ info: { role: 'synthetic', id: 'result', sessionID: 'session', time: { created: 3 }, text: '',
+            metadata: { source: 'shell', shellID: 'sh_1', state: 'completed', files } }, parts: [] }]);
+        expect(getNormalizedMessageForDisplay(started).parts).toHaveLength(1);
+        const ended = getNormalizedMessageForDisplay(started, completions);
+        expect(ended.parts[1]).toMatchObject({ tool: 'shell-file-report', state: { metadata: { files } } });
+        expect(getNormalizedMessageForDisplay({ ...ended, parts: [part] }).parts).toEqual(ended.parts);
+        expect(getNormalizedMessageForDisplay(started).parts).toEqual([part]);
+        const running = assistant('bg', [{ ...part, state: { status: 'running', input: {}, time: { start: 1 } } }]);
+        const snapshot = getNormalizedMessageForDisplay(running, completions);
+        const live = buildLiveStreamingEntry({ kind: 'ungrouped', key: 'bg', message: snapshot }, {
+            livePartsByMessageId: { bg: [part] }, showTurnChangedFiles: true,
+        });
+        expect(live.message.parts).toEqual(ended.parts);
+        expect(getNormalizedMessageForDisplay(ended).parts).toEqual(ended.parts);
+    });
+    test('quiet cancellation attaches each report to its original command in history and in live parts', () => {
+        const call = (id: string, tool: string, metadata: Metadata): ToolPart => ({ ...readPart, id, callID: id, tool,
+            state: { status: 'completed', input: {}, metadata, output: '', time: { start: 1, end: 2 } } });
+        const script = assistant('script', [call('script', 'execute', { jobID: 'cm_1' })], 'tool-calls');
+        const shell = assistant('cmd', [call('cmd', 'shell', { shellID: 'sh_2' })], 'tool-calls');
+        const other = assistant('other', [call('other', 'shell', { shellID: 'sh_3' })], 'tool-calls');
+        const a = [{ file: 'a.txt', comparison: 'unavailable' }];
+        const b = [{ file: 'b.txt', status: 'added', additions: 1 }];
+        const cancel = call('stop', 'cancel', { cancelledShellReports: [{ jobID: 'cm_1', files: a, shellFilesTruncated: true }, { jobID: 'sh_2', files: b }] });
+        const stopped = assistant('stop', [cancel], 'tool-calls');
+        const messages = [script, shell, other, stopped];
+        const reports = completedFileReports(messages);
+        const check = (projected: readonly ChatMessageEntry[]) => {
+            expect(projected[0]?.parts[1]).toMatchObject({ tool: 'shell-file-report', state: { metadata: { files: a, shellFilesTruncated: true } } });
+            expect(projected[1]?.parts[1]).toMatchObject({ tool: 'shell-file-report', state: { metadata: { files: b } } });
+            expect(projected[1]?.parts[1]).not.toHaveProperty('state.metadata.shellFilesTruncated');
+            expect(projected[2]?.parts).toEqual(other.parts);
+            expect(projected[3]?.parts).toEqual([cancel]);
+        };
+        check(messages.map((message) => getNormalizedMessageForDisplay(message, reports)));
+        const running = assistant('stop', [{ ...cancel, state: { status: 'running', input: {}, time: { start: 1 } } }]);
+        const live = buildLiveStreamingEntry(turnEntry([script, shell, other, running]), {
+            livePartsByMessageId: { stop: [cancel] }, showTurnChangedFiles: true,
+        });
+        if (live.kind !== 'turn') throw new Error('expected a turn');
+        check(live.turn.assistantMessages);
+    });
+    test('a job supplies its own display limit even if it reuses the receipt paths or has no rows left', () => {
+        const files = [{ file: 'kept.txt', status: 'added' }];
+        const receipt = assistant('cmd', [{ ...readPart, tool: 'execute', state: {
+            status: 'completed', input: {}, output: '', metadata: { jobID: 'cm_1', shellFiles: files, shellFilesTruncated: true }, time: { start: 1, end: 2 },
+        } }], 'tool-calls');
+        const project = (metadata: Metadata) => getNormalizedMessageForDisplay(receipt, completedFileReports([{
+            info: { role: 'synthetic', id: 'result', sessionID: 'session', time: { created: 3 }, text: '',
+                metadata: { source: 'codemode', jobID: 'cm_1', ...metadata } }, parts: [],
+        }]));
+        const full = project({ shellFiles: files, truncated: true });
+        expect(full.parts[1]).toMatchObject({ state: { metadata: { files } } });
+        expect(full.parts[1]).not.toHaveProperty('state.metadata.shellFilesTruncated');
+        expect(project({ shellFiles: files })).toBe(full);
+        expect(project({ shellFiles: files, shellFilesTruncated: true }).parts[1]).toMatchObject({ state: { metadata: { files, shellFilesTruncated: true } } });
+        const empty = project({ shellFilesTruncated: true });
+        expect(empty.parts[1]).toMatchObject({ state: { metadata: { files: [], shellFilesTruncated: true } } });
+        expect(segmentActivity([empty], true, true).at(-1)?.parts).toEqual([empty.parts[1]]);
+    });
+    test('a repaired shell receipt joins the Code Mode background result by job ID', () => {
+        const files = [{ file: 'repaired.txt', status: 'added' }];
+        const receipt = assistant('cmd', [{ ...readPart, tool: 'shell', state: {
+            status: 'completed', input: {}, output: 'running', metadata: { jobID: 'cm_1' }, time: { start: 1, end: 2 },
+        } }], 'tool-calls');
+        const reports = completedFileReports([{ info: { role: 'synthetic', id: 'result', sessionID: 'session', time: { created: 3 }, text: '',
+            metadata: { source: 'codemode', jobID: 'cm_1', shellFiles: files } }, parts: [] }]);
+        expect(getNormalizedMessageForDisplay(receipt, reports).parts[1]).toMatchObject({ tool: 'shell-file-report', state: { metadata: { files } } });
+    });
+    test('a cancelled shell reads its older Code Mode report only when it has no direct report', () => {
+        const saved = [{ file: 'partial.txt', comparison: 'unavailable' }];
+        const current = [{ file: 'current.txt', comparison: 'unavailable' }];
+        const cases: Metadata[] = [{ shellFiles: saved }, { shellFiles: saved, files: current }];
+        for (const metadata of cases) {
+            const call: ToolPart = { ...readPart, tool: 'shell', state: {
+                status: 'error', input: {}, error: 'Interrupted', time: { start: 1, end: 2 }, metadata,
+            } };
+            const view = getNormalizedMessageForDisplay(assistant('cancelled', [call], 'tool-calls'));
+            expect(view.parts).toHaveLength(2);
+            expect(view.parts[1]).toMatchObject({ tool: 'shell-file-report', state: { metadata: { files: metadata.files ?? saved } } });
+        }
+    });
+    test('counts distinct shell writes but draws only one report for a change covered by a completed manual baseline', () => {
+        const file = { file: 'a.txt', status: 'modified', additions: 1, deletions: 0 };
+        const call = (id: string, tool: string, metadata: Metadata) => assistant(id, [{ ...readPart, id, callID: id, tool,
+            state: { status: 'completed', input: {}, output: '', metadata, time: { start: 1, end: 2 } },
+        }], 'tool-calls');
+        const auto = call('script', 'execute', { shellFiles: [{ ...file, baselineID: 'window' }, file, { ...file, additions: 2 }] });
+        const post = call('post', 'post_patch', { files: [{ ...file, baselineID: 'window' }] });
+        const total = (messages: ChatMessageEntry[]) => {
+            const reports = completedFileReports(messages);
+            return summarizeLiveActivity(messages.map((message) => getNormalizedMessageForDisplay(message, reports)));
+        };
+        expect(total([auto])).toMatchObject({ files: 1, additions: 4 });
+        expect(total([auto, post])).toMatchObject({ files: 1, additions: 4 });
+        const covered = call('cmd', 'shell', { files: [{ ...file, baselineID: 'window' }] });
+        const reports = completedFileReports([covered, post]);
+        expect(getNormalizedMessageForDisplay(covered, reports).parts).toHaveLength(1);
+        expect(total([covered, post])).toMatchObject({ files: 1, additions: 1 });
+        const pending = assistant('post', [{ ...readPart, tool: 'post_patch', state: { status: 'running', input: {}, time: { start: 1 } } }]);
+        const live = buildLiveStreamingEntry(turnEntry([getNormalizedMessageForDisplay(covered), pending]), {
+            livePartsByMessageId: { post: post.parts }, showTurnChangedFiles: true,
+        });
+        if (live.kind !== 'turn') throw new Error('expected a turn');
+        expect(live.turn.assistantMessages[0]?.parts).toHaveLength(1);
+        expect(summarizeLiveActivity(live.turn.assistantMessages)).toMatchObject({ files: 1, additions: 1, deletions: 0 });
+    });
     test('preparation and empty reports do not create virtual rows or fold a single visible command', () => {
         const pre = assistant('pre', [
             { type: 'reasoning', text: '', id: 'empty', messageID: 'pre', sessionID: 'session', time: { start: 1, end: 2 } },

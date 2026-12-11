@@ -128,7 +128,9 @@ case-sensitive volumes cannot opt a project into the Chats defaults.
 
 Set `OPENCHAMBER_OPENCODE_BUN_RUNTIME` to choose the Bun executable that makes the service package. An invalid path fails before preparation. A change to the selected executable invalidates an automatically prepared fork bundle. The packaged server still runs on Electron's Node runtime.
 
-With no explicit CLI or service selection on Windows, dev tooling checks each helper's sources and output before reusing the service bundle. Core builds the Recycle Bin DLL. Editing one helper rebuilds only that helper.
+With no explicit CLI or service selection on Windows, dev tooling checks each helper's sources and outputs before reusing the service bundle. Core builds the Recycle Bin DLL and the `shell-files` host extensions. Editing one helper rebuilds only that helper. The packaged service locates the extensions through the asset manifest; staging them does not enable `shell_file_changes`.
+
+Desktop stages `shell-files/<target architecture>`. The portable Web tarball stages both `x64` and `arm64` and selects at startup; Windows Web packers need the C++ toolchains for both targets. HMR always prepares the host architecture.
 
 The fork checkout already applies `patches/pacote@21.5.1.patch`, including the Git fallback for private repositories. The bundler consumes that patched dependency directly.
 

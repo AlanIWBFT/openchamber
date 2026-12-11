@@ -223,6 +223,7 @@ test('native tool rows match React markup and keep tool interactions on their or
             toolPart('patch', { patch: '*** Begin Patch\n*** Update File: src/a.ts\n*** End Patch' }, 'running'),
             toolPart('apply_patch', {}, 'completed', patch),
             toolPart('post_patch', { paths: ['src/b.ts'] }, 'completed', { files: [{ file: 'src/b.ts', comparison: 'unavailable' }] }),
+            toolPart('shell-file-report', {}, 'completed', { files: [{ file: 'src/from-shell.ts', comparison: 'unavailable' }] }),
             toolPart('post_patch', {}, 'completed', { files: [
                 { file: 'src/a.ts', openPath: '/repo/src/a.ts', status: 'modified', additions: 1, deletions: 1, patch: '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n' },
                 { file: 'src/b.ts', comparison: 'unavailable' },
@@ -439,16 +440,22 @@ test('native tool rows match React markup and keep tool interactions on their or
             await unmount(view);
         }
 
-        for (const comparison of ['binary', 'large']) {
+        for (const comparison of ['binary', 'large', 'summary']) {
             const file = { file: 'pkg/image.bin', openPath: '/historical/repo/pkg/image.bin', status: comparison === 'binary' ? 'added' : 'modified', comparison };
-            const entries: Metadata[] = comparison === 'binary' ? [file] : [
+            const entries: Metadata[] = comparison === 'binary' ? [file] : comparison === 'summary' ? [
+                file,
+                { file: 'pkg/new.ts', status: 'added', comparison, openPath: null },
+                { file: 'pkg/old.ts', status: 'deleted', comparison, openPath: '/repo/pkg/old.ts' },
+                { file: 'pkg/node_modules', comparison: 'partial' },
+            ] : [
                 file,
                 { file: 'missing.ts', comparison: 'unavailable' },
                 { ...file, file: '/remote/image.bin', openPath: null },
                 { ...file, file: 'deleted.bin', status: 'deleted' },
                 { file: 'relative.bin', status: 'added', comparison },
             ];
-            const input = { part: toolPart('post_patch', {}, 'completed', { files: entries }), animateTailText: false };
+            const metadata: Metadata = comparison === 'summary' ? { files: entries, shellFilesTruncated: true } : { files: entries, truncated: true };
+            const input = { part: toolPart(comparison === 'summary' ? 'shell-file-report' : 'post_patch', {}, 'completed', metadata), animateTailText: false };
             const context = await render(<ToolPart {...input} isExpanded={false} onToggle={() => {}} isMobile />, editorRuntime);
             const view = createExpandableToolRow(input, context);
             await attach(view.element);
@@ -469,12 +476,38 @@ test('native tool rows match React markup and keep tool interactions on their or
                 const buttons = [...body.querySelectorAll('button')];
                 expect(buttons.map((button) => button.textContent)).toEqual([context.i18n.t('chat.toolPart.openFile')]);
                 expect(buttons[0].parentElement?.textContent).toContain(file.file);
-                expect(body.textContent).toContain(context.i18n.t(comparison === 'binary' ? 'gitView.history.binaryNoDiff' : 'chat.patch.large'));
+                if (comparison === 'summary') {
+                    for (const key of ['diffView.change.new', 'diffView.change.modified', 'diffView.change.deleted', 'chat.patch.partial'] as const) {
+                        expect(body.textContent).toContain(context.i18n.t(key));
+                    }
+                    expect(body.textContent).not.toContain(context.i18n.t('chat.patch.unavailable'));
+                    const footer = context.i18n.t('chat.patch.truncated');
+                    expect(body.textContent?.split(footer)).toHaveLength(2);
+                    expect(body.textContent?.endsWith(footer)).toBe(true);
+                } else {
+                    expect(body.textContent).not.toContain(context.i18n.t('chat.patch.truncated'));
+                    expect(body.textContent).toContain(context.i18n.t(comparison === 'binary' ? 'gitView.history.binaryNoDiff' : 'chat.patch.large'));
+                }
                 await act(async () => buttons[0].click());
             }
             expect(editorCalls.map(({ file }) => file)).toEqual([file.openPath, file.openPath]);
             expect(reportToggles).toEqual([]);
             expect(view.element.lastElementChild?.getAttribute('aria-hidden')).toBe('false');
+            await unmount(view);
+        }
+
+        {
+            const input = { part: toolPart('shell-file-report', {}, 'completed', { files: [], shellFilesTruncated: true }), animateTailText: false };
+            const context = await render(<ToolPart {...input} isExpanded={false} onToggle={() => {}} isMobile />, editorRuntime);
+            const view = createExpandableToolRow(input, context);
+            await attach(view.element);
+            await act(async () => view.element.querySelector<HTMLElement>('[role="button"]')!.click());
+            await render(<ToolPart {...input} isExpanded onToggle={onReportToggle} isMobile />, editorRuntime);
+            await drainFrames();
+            expectParity(view.element, 'shell report with all slots used by program edits');
+            for (const host of [reactHost, view.element]) {
+                expect(host.querySelector('[aria-hidden="false"]')?.textContent).toBe(context.i18n.t('chat.patch.truncated'));
+            }
             await unmount(view);
         }
 

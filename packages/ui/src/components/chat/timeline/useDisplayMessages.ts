@@ -1,7 +1,7 @@
 import React from 'react';
 
 import { useRunningSubagentRuns, withRunningSubagentRuns } from '../lib/runningSubagentRuns';
-import { getNormalizedMessageForDisplay } from '../lib/messageDisplayNormalization';
+import { completedFileReports, getNormalizedMessageForDisplay } from '../lib/messageDisplayNormalization';
 import { attachSyntheticContext } from '../lib/attachSyntheticContext';
 import { applyRetryOverlay } from '../lib/turns/applyRetryOverlay';
 import { streamPerfMeasure } from '@/stores/utils/streamDebug';
@@ -26,6 +26,7 @@ export const useDisplayMessages = (
             if (typeof messageId === 'string') latestById.set(messageId, message);
         }
 
+        const completions = completedFileReports(timeline);
         for (let index = 0; index < timeline.length; index += 1) {
             const message = timeline[index];
             const messageId = message.info?.id;
@@ -37,6 +38,7 @@ export const useDisplayMessages = (
             }
             dedupedMessages.push(getNormalizedMessageForDisplay(
                 typeof messageId === 'string' ? latestById.get(messageId) ?? message : message,
+                completions,
             ));
         }
 

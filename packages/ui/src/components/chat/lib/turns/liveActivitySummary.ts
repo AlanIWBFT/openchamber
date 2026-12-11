@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { getRelativeFilePath, isAbsoluteFilePath, normalizeFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
-import { isFileChangeTool, isPatchReport, isPatchTool } from '@/lib/opencode/tools';
+import { isFileChangeTool, isPatchReport, isPatchTool, SHELL_FILE_REPORT } from '@/lib/opencode/tools';
 import type { ChatMessageEntry } from './types';
 
 const patchTextSchema = z.string().regex(/\S/);
@@ -151,7 +151,7 @@ export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): Li
                     uncompared.add(key);
                     continue;
                 }
-                if (callPaths.has(key)) continue;
+                if (callPaths.has(key) && tool !== SHELL_FILE_REPORT) continue;
                 callPaths.add(key);
                 const stats = countPatch(file.patch ?? file.diff)
                     ?? (file.additions !== undefined && file.deletions !== undefined

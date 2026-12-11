@@ -195,6 +195,17 @@ test('a fork in another directory completes its row in its own store', async () 
   }
 });
 
+test('a background shell in the side chat shows the completed file report beside the command', async () => {
+  const { fork } = await renderFork({ ...toolPart('running', { shellID: 'sh_side' }), tool: 'shell' });
+  const file = 'side-chat-result.txt';
+  expect(container.textContent).not.toContain(file);
+  await act(async () => { fork.setState({ message: { [FORK_ID]: [question, info, {
+    role: 'synthetic', id: 'result', sessionID: FORK_ID, time: { created: 3 }, text: '',
+    metadata: { source: 'shell', shellID: 'sh_side', state: 'completed', files: [{ file, comparison: 'unavailable' }] },
+  }] } }); });
+  expect(container.textContent).toContain(file);
+});
+
 test('a message removed from the fork while its result loads does not come back', async () => {
   let answer: (record: { info: Message; parts: Part[] }) => void = () => {};
   const read = spyOn(opencodeClient, 'getToolContentMessage').mockImplementation(

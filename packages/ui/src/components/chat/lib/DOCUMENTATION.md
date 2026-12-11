@@ -11,6 +11,11 @@ remain with the OpenCode integration and sync modules.
 
 ## Invariants
 
+- A shell change report belongs beside the original call. A matching job result takes precedence over the call's own
+  `files` and `shellFilesTruncated` together. Only an explicit `true` adds a footer, even if program edits took
+  every slot. Neither the row count nor stdout truncation implies a hidden change. A `partial` directory means
+  the comparison lacked evidence. An errored shell with no `files` can have `shellFiles` instead: older Code Mode jobs saved foreground
+  cancellation reports there. Displaying these records does not rewrite the transcript.
 - Composer context belongs only to the prompt sent with it. A contiguous
   synthetic run before that prompt supplies its attachments; context just after
   the optimistic prompt also belongs to it when its ID precedes the prompt's.

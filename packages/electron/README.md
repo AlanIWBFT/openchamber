@@ -396,7 +396,9 @@ the relaunch check, falling back to busy sessions if the full count is unavailab
 
 On Windows the fork service stages `OpenCode.Windows.RecycleBin.dll` for
 PowerShell Recycle Bin operations under `resources/opencode-server/assets`.
-Staged and packaged verification requires the DLL. Native Node bindings match the Electron architecture.
+Its `shell-files/` directory contains the
+optional Windows shell observer and host bootstraps. Staged and packaged verification requires
+both helpers and checks that the observer and native Node bindings match the Electron architecture.
 Packaged Windows verification checks the PE subsystem of `OpenChamber.exe`,
 the host that runs `serve.mjs`, before attempting the server version probe.
 

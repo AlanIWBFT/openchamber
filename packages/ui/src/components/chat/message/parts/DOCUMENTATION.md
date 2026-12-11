@@ -680,6 +680,12 @@ report like the rest of the row. When a binary or oversized file was added or
 modified, its expanded entry offers **Open file** beside the path and explains
 below why no diff is shown. The action uses the recorded `openPath`; remote
 files, deleted files and relative names from older reports have no local target.
+Automatic shell reports distinguish a confirmed change (`summary`, with an
+added, modified or deleted status) from an incomplete comparison (`partial`).
+Show the status or the incomplete notice in the expanded row. Neither has a
+line count or patch. Only confirmed additions and edits can open a local file.
+The server compares directory contents at command boundaries, so a path on an
+incomplete row can be an entire directory, not evidence that a file changed.
 Neither user-message summary diffs nor the
 current workspace Git diff contribute to those statistics.
 Unique normalized paths determine file count; renames preserve identities.

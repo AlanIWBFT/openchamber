@@ -40,6 +40,18 @@ const localeDictionaries = {
 } as const;
 
 describe('i18n dictionaries', () => {
+  test('incomplete shell comparisons count paths, which can include whole directories', () => {
+    for (const [locale, dictionary] of Object.entries(localeDictionaries)) {
+      expect(dictionary['chat.patch.uncompared']).toContain('{count}');
+      expect(dictionary['chat.patch.partial']).toBeTruthy();
+      if (locale !== 'en') expect(dictionary['chat.patch.partial']).not.toBe(enDict['chat.patch.partial']);
+      expect(dictionary['chat.patch.truncated']).toBeTruthy();
+      if (locale !== 'en') expect(dictionary['chat.patch.truncated']).not.toBe(enDict['chat.patch.truncated']);
+    }
+    expect(zhCnDict['chat.patch.uncompared']).toContain('路径');
+    expect(zhTwDict['chat.patch.uncompared']).toContain('路徑');
+  });
+
   test('composer agent status is translated and keeps its agent placeholder', () => {
     const keys = [
       'chat.chatInput.agentStatus.nextMessage',

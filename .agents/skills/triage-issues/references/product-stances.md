@@ -87,6 +87,8 @@ Sections: Runtimes and backends, Platform scope, Localization, Composer, Session
 
 ## Agent tools
 
+- A shell command's observed file changes get their own Changes row beside the command, so folding the command group leaves the report visible. The session still records only the tool the model called (local fork decision, 2026-12).
+
 - Code Mode stays on for every model, with no setting to turn it off and no per-category toggles (#6608). Per-tool on and off settings stay. A model that struggles gets clearer session guidance.
 - Agent tools are split by subject, with no per-action toggles.
 - OpenChamber never reads, detects or writes another plugin's private state files, such as oh-my-openagent's. An extension can.

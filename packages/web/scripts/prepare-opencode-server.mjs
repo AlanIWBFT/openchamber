@@ -1,5 +1,5 @@
 // external: https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/vite.node.config.ts
-import { helperOutput, windowsServiceHelpers } from '../../../scripts/lib/fork-server-helpers.mjs';
+import { ensureWindowsServiceHelpers, stageWindowsServiceHelpers } from '../../../scripts/lib/fork-server-helpers.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -343,12 +343,9 @@ const prepareWebOpenCodeServer = async () => {
     fallbackCacheRoots: [electronCacheRoot],
   });
   assertWebNativeDependenciesMatch(coreDir, source);
-  const helpers = Object.fromEntries(windowsServiceHelpers.map(helper => {
-    const file = helperOutput(source, helper);
-    if (!fs.existsSync(file)) throw new Error(`Missing fork helper for Windows: ${file}. Prepare the Windows service helpers before packing Web.`);
-    copy(file, path.join(assetsDir, path.basename(file)));
-    return [helper.key, path.basename(file)];
-  }));
+  const architectures = ['x64', 'arm64'];
+  if (process.platform === 'win32') ensureWindowsServiceHelpers(path.resolve(webRoot, '../electron'), source, process.env, { architectures });
+  const { manifest: helpers } = stageWindowsServiceHelpers(source, assetsDir, architectures);
   fs.writeFileSync(
     path.join(assetsDir, 'manifest.json'),
     `${JSON.stringify({ distribution: 'openchamber', version: serverVersion, mode: 'node_modules', photonWasm, ...helpers }, null, 2)}\n`,

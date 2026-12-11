@@ -26,6 +26,8 @@ import { useStreamingStore } from '@/sync/streaming';
 import { getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { destroyBtwSession, filterBtwTailMessages, promoteBtwSession, type BtwSessionRef } from '@/lib/btw';
 import type { BtwPanelState } from './useBtwPanelState';
+import { attachSyntheticContext } from '../lib/attachSyntheticContext';
+import { completedFileReports, getNormalizedMessageForDisplay } from '../lib/messageDisplayNormalization';
 import { readSessionNotice } from '@/lib/opencode/session-notices';
 import { ChatSurfaceProvider } from '../ChatSurfaceContext';
 import { ChatTranscriptDirectoryContext } from '../chatColumnSession';
@@ -165,7 +167,11 @@ const useBtwSessionData = (
     const sessionRecoveredQuestions = useRecoveredQuestions(sessionId, directory);
 
     const tailRecords = React.useMemo(
-        () => filterBtwTailMessages(messageRecords, boundaryMessageID).filter((record) => !readSessionNotice(record.info)),
+        () => {
+            const tail = filterBtwTailMessages(messageRecords, boundaryMessageID);
+            const reports = completedFileReports(tail);
+            return attachSyntheticContext(tail.filter((record) => !readSessionNotice(record.info)).map((record) => getNormalizedMessageForDisplay(record, reports)));
+        },
         [boundaryMessageID, messageRecords],
     );
 

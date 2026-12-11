@@ -1,7 +1,7 @@
 import type { Part } from '@/lib/opencode/model';
 import { isSessionNoticePart, sessionNoticePlacement } from '@/lib/opencode/session-notices';
 
-import { getNormalizedMessageForDisplay } from '../messageDisplayNormalization';
+import { completedFileReports, getNormalizedMessageForDisplay } from '../messageDisplayNormalization';
 import { projectTurnRecords } from './projectTurnRecords';
 import type { ChatMessageEntry, TurnRecord } from './types';
 
@@ -39,10 +39,23 @@ const withLiveParts = (
     }
 
     const remembered = liveMessageByRecord.get(message);
-    if (remembered?.parts === liveParts) return getNormalizedMessageForDisplay(remembered.message);
+    if (remembered?.parts === liveParts) return remembered.message;
     const merged = { ...message, parts: withNoticeRows(message.parts, liveParts) };
     liveMessageByRecord.set(message, { parts: liveParts, message: merged });
-    return getNormalizedMessageForDisplay(merged);
+    return merged;
+};
+
+const normalizeLiveMessages = (messages: ChatMessageEntry[]) => {
+    const live = completedFileReports(messages);
+    return messages.map((message) => {
+        const previous = message.fileReports;
+        if (!live) return getNormalizedMessageForDisplay(message);
+        if (!previous) return getNormalizedMessageForDisplay(message, live);
+        return getNormalizedMessageForDisplay(message, {
+            jobs: live.jobs.size ? new Map([...previous.jobs, ...live.jobs]) : previous.jobs,
+            manual: live.manual.size ? new Set([...previous.manual, ...live.manual]) : previous.manual,
+        });
+    });
 };
 
 export const buildLiveStreamingEntry = <TEntry extends StreamingTailEntry>(
@@ -58,12 +71,12 @@ export const buildLiveStreamingEntry = <TEntry extends StreamingTailEntry>(
         }
         return {
             ...entry,
-            message,
+            message: normalizeLiveMessages([message])[0]!,
         };
     }
 
     let changed = false;
-    const assistantMessages = entry.turn.assistantMessages.map((message) => {
+    const merged = entry.turn.assistantMessages.map((message) => {
         const next = withLiveParts(message, livePartsByMessageId);
         if (next !== message) {
             changed = true;
@@ -75,6 +88,7 @@ export const buildLiveStreamingEntry = <TEntry extends StreamingTailEntry>(
         return entry;
     }
 
+    const assistantMessages = normalizeLiveMessages(merged);
     const liveMessageById = new Map(assistantMessages.map((message) => [message.info.id, message]));
     const sourceMessages = entry.turn.messages.length > 0
         ? entry.turn.messages

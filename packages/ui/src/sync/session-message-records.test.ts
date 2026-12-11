@@ -9,6 +9,7 @@ import { buildTimelineRows } from '@/components/chat/lib/turns/timelineRows';
 import { getLiveFinalMessage, getShownPages } from '@/components/chat/lib/turns/liveActivity';
 import { projectTurnRecords } from '@/components/chat/lib/turns/projectTurnRecords';
 import { buildLiveStreamingEntry } from '@/components/chat/lib/turns/streamingTailEntry';
+import { completedFileReports, getNormalizedMessageForDisplay } from '@/components/chat/lib/messageDisplayNormalization';
 
 // v2 messages carry no `parentID`; the argument is kept only so the fixtures
 // still read as "this reply belongs to that prompt".
@@ -57,6 +58,26 @@ const state = (partial: Partial<State>): State => ({
 });
 
 describe('buildSessionMessageRecordsSnapshot', () => {
+  test('publishes quiet cancellation to the previous turn without resuming ordinary streaming updates', () => {
+    const messages = [message('u1', 'user'), message('owner', 'assistant'), message('u2', 'user'), message('stop', 'assistant')];
+    const shell: Part = { type: 'tool', tool: 'shell', id: 'shell', callID: 'shell', sessionID: 'ses_1', messageID: 'owner',
+      state: { status: 'completed', input: {}, output: '', metadata: { shellID: 'sh_1' }, time: { start: 1, end: 2 } } };
+    const cancel: Part = { ...shell, tool: 'cancel', id: 'cancel', messageID: 'stop', state: { status: 'running', input: {}, time: { start: 3 } } };
+    const owner = [shell];
+    const snapshot = (parts: Part[], previous?: ReturnType<typeof buildSessionMessageRecordsSnapshot>) =>
+      buildSessionMessageRecordsSnapshot(state({ message: { ses_1: messages }, part: { owner, stop: parts } }), 'ses_1', previous, true, 'stop');
+    const started = snapshot([cancel, textPart('p', 'stopping', 'stop')]);
+    const files = [{ file: 'partial.txt', comparison: 'unavailable' }];
+    const stopped: Part = { ...cancel, state: { status: 'completed', input: {}, output: 'Cancelled sh_1.',
+      metadata: { cancelledShellReports: [{ jobID: 'sh_1', files }] }, time: { start: 3, end: 4 } } };
+    const first = snapshot([stopped, textPart('p', 'done', 'stop')], started);
+    const viewed = (records: typeof first) => getNormalizedMessageForDisplay(records.byId.get('owner')!, completedFileReports(records.list));
+    expect(viewed(started).parts).toHaveLength(1);
+    expect(viewed(first).parts[1]).toMatchObject({ tool: 'shell-file-report', state: { metadata: { files } } });
+    expect(snapshot([stopped, textPart('p', 'done for now', 'stop')], first)).toBe(first);
+    const removed = snapshot([cancel, textPart('p', 'done for now', 'stop')], first);
+    expect(viewed(removed).parts).toHaveLength(1);
+  });
   for (const fence of ['```', '~~~']) test(`keeps prose visible when a streamed ${fence}openui-lang block becomes a page`, () => {
     const user = message('user_1', 'user');
     const assistant = message('assistant_1', 'assistant');

@@ -50,7 +50,8 @@ export const isEditTool = is(OPENCODE_TOOLS.edit)
 export const isReadTool = is(OPENCODE_TOOLS.read)
 export const isWriteTool = is(OPENCODE_TOOLS.write)
 export const isPatchTool = is(OPENCODE_TOOLS.patch)
-export const isPatchReport = is(OPENCODE_TOOLS.postPatch)
+export const SHELL_FILE_REPORT = "shell-file-report"
+export const isPatchReport = (tool: ToolName) => normalizeToolName(tool) === OPENCODE_TOOLS.postPatch || tool === SHELL_FILE_REPORT
 export const showsPatchFileList = (tool: ToolName, metadata?: Metadata) => {
   if (!Array.isArray(metadata?.files)) return false
   if (metadata.files.length > 1) return isPatchTool(tool) || isPatchReport(tool)
@@ -59,7 +60,8 @@ export const showsPatchFileList = (tool: ToolName, metadata?: Metadata) => {
 
 export const isHiddenPatchCall = (tool: ToolName, state: ToolState) =>
   tool === OPENCODE_TOOLS.prePatch || (isPatchReport(tool) && (state.status === "pending" || state.status === "running"
-    || (state.status === "completed" && Array.isArray(state.metadata?.files) && state.metadata.files.length === 0)))
+    || (state.status === "completed" && Array.isArray(state.metadata?.files) && state.metadata.files.length === 0
+      && !(tool === SHELL_FILE_REPORT && state.metadata.shellFilesTruncated === true))))
 export const isHiddenPatchPart = (part: Part) => part.type === "tool" && isHiddenPatchCall(part.tool, part.state)
 export const isHiddenPatchStepPart = (part: Part, done: boolean) =>
   isHiddenPatchPart(part) || ((part.type === "text" || (part.type === "reasoning" && (done || part.time.end !== undefined))) && isInvisibleText(part.text))
@@ -69,7 +71,7 @@ export const isTodoWriteTool = is(OPENCODE_TOOLS.todowrite)
 const NAVIGATION_TOOLS = new Set<string>([OPENCODE_TOOLS.skill])
 export const isNavigationTool = (toolName: ToolName): boolean => NAVIGATION_TOOLS.has(normalizeToolName(toolName))
 
-const FILE_CHANGE_TOOLS = new Set<string>([OPENCODE_TOOLS.edit, OPENCODE_TOOLS.write, OPENCODE_TOOLS.patch, OPENCODE_TOOLS.postPatch])
+const FILE_CHANGE_TOOLS = new Set<string>([OPENCODE_TOOLS.edit, OPENCODE_TOOLS.write, OPENCODE_TOOLS.patch, OPENCODE_TOOLS.postPatch, SHELL_FILE_REPORT])
 const EXPLORATION_TOOLS = new Set<string>([
   OPENCODE_TOOLS.read,
   OPENCODE_TOOLS.grep,
@@ -757,6 +759,7 @@ export function toolDescription(
       return text(parsed.description) ?? text(parsed.agent)
 
     case OPENCODE_TOOLS.postPatch:
+    case SHELL_FILE_REPORT:
     case OPENCODE_TOOLS.patch: {
       const reported = toolFileDiffs(metadata).map((file) => file.file)
       const files = reported.length > 0 ? reported : patchInputFiles(input)

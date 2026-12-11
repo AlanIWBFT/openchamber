@@ -16,6 +16,7 @@ import {
     isWebTool,
     normalizeToolName,
     opencodeNamespaceTool,
+    SHELL_FILE_REPORT,
 } from '@/lib/opencode/tools';
 import { isInvisibleText } from '@/lib/invisibleText';
 import { filterVisibleParts, isEmptyTextPart } from '../../message/partUtils';
@@ -40,6 +41,7 @@ const MAX_ABSORBED_LOOKUPS = 5;
 
 export const isStandalonePart = (part: ToolPart): boolean => (
     isSessionNoticePart(part)
+    || part.tool === SHELL_FILE_REPORT
     || isStandaloneTool(part.tool)
     || isQuestionTool(part.tool)
     || isShownInPlace(part.tool, part.state)

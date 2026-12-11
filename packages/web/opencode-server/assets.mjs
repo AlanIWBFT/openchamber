@@ -80,6 +80,7 @@ export const configureAssets = (assetsUrl) => {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   if (process.platform === 'win32') {
     if (manifest.recycleHelper) process.env.OPENCODE_RECYCLE_HELPER_PATH = path.join(root, manifest.recycleHelper);
+    if (manifest.shellFiles) process.env.OPENCODE_SHELL_FILES_DIR = path.join(root, manifest.shellFiles, process.arch);
   }
   if (manifest.mode === 'node_modules') {
     configureFromNodeModules(root, manifest.photonWasm);

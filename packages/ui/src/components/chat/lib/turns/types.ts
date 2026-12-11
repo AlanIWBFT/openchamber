@@ -1,8 +1,19 @@
-import type { Message, Part } from '@/lib/opencode/model';
+import type { JsonValue, Message, Part } from '@/lib/opencode/model';
 
 export interface ChatMessageEntry {
     info: Message;
     parts: Part[];
+    fileReports?: FileReportContext;
+}
+
+export interface ShellFileReport {
+    files: JsonValue[];
+    truncated: boolean;
+}
+
+export interface FileReportContext {
+    jobs: ReadonlyMap<string, ShellFileReport>;
+    manual: ReadonlySet<string>;
 }
 
 type TurnActivityKind = 'tool' | 'reasoning';

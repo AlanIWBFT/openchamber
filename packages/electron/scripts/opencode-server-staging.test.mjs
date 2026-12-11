@@ -45,12 +45,14 @@ const stage = (overrides = {}) => {
 
 const target = { platform: 'linux', arch: 'x64', version: '2.3.0' };
 
-test('requires the Windows Recycle Bin helper even when the manifest key is present', (context) => {
-  const helpers = { recycleHelper: 'OpenCode.Windows.RecycleBin.dll' };
+test('requires each Windows fork helper even when all manifest keys are present', (context) => {
+  const helpers = { recycleHelper: 'OpenCode.Windows.RecycleBin.dll', shellFiles: 'shell-files' };
   const dir = stage({ platform: 'win32', ...helpers });
   context.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const windows = { ...target, platform: 'win32' };
   assert.throws(() => verifyOpenCodeServer(dir, windows), /missing its recycleHelper/);
+  fs.writeFileSync(path.join(dir, 'assets', helpers.recycleHelper), '');
+  assert.throws(() => verifyOpenCodeServer(dir, windows), /missing its shellFiles\/OpenCode.ShellFiles.dll/);
 });
 
 test('refuses staging without fork provenance even at the pinned version', (context) => {
