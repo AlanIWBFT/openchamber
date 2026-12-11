@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readBinaryArchitecture } from './binary-architecture.mjs';
+import { shellHostFiles } from '../../../scripts/lib/fork-server-helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const electronPackagePath = path.resolve(__dirname, '..', 'package.json');
@@ -74,6 +75,12 @@ export const verifyOpenCodeServer = (dir, { platform, arch, version, runtime }) 
   if (platform === 'win32') {
     if (!manifest.recycleHelper || !fs.statSync(path.join(dir, 'assets', manifest.recycleHelper), { throwIfNoEntry: false })?.isFile()) {
       throw new Error('Bundled OpenCode server is missing its recycleHelper');
+    }
+    if (!manifest.shellFiles) throw new Error('Bundled OpenCode server is missing its shellFiles directory');
+    for (const name of shellHostFiles) {
+      const file = path.join(dir, 'assets', manifest.shellFiles, arch, name);
+      if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`Bundled OpenCode server is missing its shellFiles/${name}`);
+      if (/\.(?:exe|node)$/.test(name) && readBinaryArchitecture(file, platform) !== arch) throw new Error(`Bundled shell observer ${name} must target ${arch}`);
     }
   }
   for (const key of ['nodePty', 'photonWasm']) {

@@ -198,7 +198,9 @@ A `WeakMap` keyed by the part has no count to outgrow and drops an entry with it
 ### Why file pills open the turn diff and not a tool-only diff
 
 The file list and available line counts come from the turn's edit, write,
-patch and scripted edit reports. Pills open the snapshot-based session turn diff, which can
+patch, scripted edit and shell reports. A truncated shell report keeps its
+known paths but suppresses aggregate line totals even if it has no rows.
+Pills open the snapshot-based session turn diff, which can
 also describe write results and delegated edits absent from those call patches.
 
 ### Why retry suppression checks the current assistant and idle time

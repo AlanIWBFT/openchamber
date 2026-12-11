@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { getRelativeFilePath, isAbsoluteFilePath, normalizeFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
-import { isFileChangeTool, isPatchReport, isPatchTool } from '@/lib/opencode/tools';
+import { isExecuteTool, isFileChangeTool, isPatchReport, isPatchTool, SHELL_FILE_REPORT } from '@/lib/opencode/tools';
 import type { ChatMessageEntry } from './types';
 
 const patchTextSchema = z.string().regex(/\S/);
@@ -22,6 +22,7 @@ const fileSchema = z.object({
     deletions: optionalCount,
 });
 const metadataSchema = z.object({
+    shellFilesTruncated: z.boolean().optional().catch(undefined),
     files: z.array(fileSchema.nullable().catch(null)).optional().catch(undefined),
     filediff: fileSchema.optional().catch(undefined),
     patch: patchSchema.optional().catch(undefined),
@@ -124,13 +125,16 @@ export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): Li
             seenCalls.add(callKey);
             const state = part.state;
             const tool = part.tool;
-            if (state.status !== 'completed' || !isFileChangeTool(tool)) continue;
+            const script = isExecuteTool(tool);
+            if (state.status !== 'completed' && !(script && state.status === 'error')) continue;
+            if (!script && !isFileChangeTool(tool)) continue;
             const metadata = metadataSchema.safeParse(state.metadata).data;
 
             const input = inputSchema.safeParse(state.input).data;
+            if (tool === SHELL_FILE_REPORT && metadata?.shellFilesTruncated) summary.hasCompleteDiff = false;
             if (metadata?.files?.some((file) => file === null)) summary.hasCompleteDiff = false;
             const entries = metadata?.files?.filter((file) => file !== null);
-            if (isPatchReport(tool) && !entries?.length) continue;
+            if ((script || isPatchReport(tool)) && !entries?.length) continue;
             const files = entries?.length ? entries : [metadata?.filediff ?? {}];
             let callAdditions = 0;
             let callDeletions = 0;
@@ -151,7 +155,7 @@ export function summarizeLiveActivity(messages: readonly ChatMessageEntry[]): Li
                     uncompared.add(key);
                     continue;
                 }
-                if (callPaths.has(key)) continue;
+                if (callPaths.has(key) && tool !== SHELL_FILE_REPORT && !script) continue;
                 callPaths.add(key);
                 const stats = countPatch(file.patch ?? file.diff)
                     ?? (file.additions !== undefined && file.deletions !== undefined

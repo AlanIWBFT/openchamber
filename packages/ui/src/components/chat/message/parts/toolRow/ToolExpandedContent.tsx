@@ -126,8 +126,12 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
         () => (isTodoWriteTool(part.tool) && state.status === 'completed' ? todoWriteItems(input) : null),
         [input, part.tool, state.status],
     );
-    const comparisons = React.useMemo(() => isPatchReport(part.tool)
-        ? toolFileDiffs(metadata).filter((file) => file.comparison) : [], [part.tool, metadata]);
+    const comparisons = React.useMemo(() => {
+        if (isExecute) return toolFileDiffs(metadata).filter((file) => !file.patch).map((file) => ({
+            ...file, comparison: file.comparison ?? 'summary' as const,
+        }));
+        return isPatchReport(part.tool) ? toolFileDiffs(metadata).filter((file) => file.comparison) : [];
+    }, [isExecute, part.tool, metadata]);
     const showTodoList = todoItems !== null && todoItems.length > 0;
     const pendingPatch = isPatchTool(part.tool) && state.status === 'pending';
     const patchRaw = useStreamingTextThrottle({
@@ -365,7 +369,8 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
             );
         }
 
-        if ((changesOnly || isFileChangeTool(part.tool)) && (diffEntries.length > 0 || comparisons.length > 0 || !!diagnosticSection)) {
+        const reportTruncated = isPatchReport(part.tool) && metadata?.shellFilesTruncated === true;
+        if ((changesOnly || isFileChangeTool(part.tool)) && (diffEntries.length > 0 || comparisons.length > 0 || reportTruncated || !!diagnosticSection)) {
             const openReportedFile = (path: string) => {
                 if (runtime?.editor) {
                     void runtime.editor.openFile(path);
@@ -426,21 +431,26 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
                     ))}
                     {renderDiagnosticsSection()}
                     {comparisons.map((entry, index) => {
-                        const { file, comparison } = entry;
-                        const target = comparison === 'binary' || comparison === 'large' ? getPatchOpenPath(entry, true) : null;
+                        const { file, comparison, status } = entry;
+                        const target = comparison === 'binary' || comparison === 'large' || comparison === 'summary' ? getPatchOpenPath(entry, true) : null;
+                        const summary = comparison === 'summary' && status
+                            ? t(status === 'added' ? 'diffView.change.new' : status === 'deleted' ? 'diffView.change.deleted' : 'diffView.change.modified')
+                            : null;
                         return (
                             <div key={index} className="w-full min-w-0 typography-meta text-muted-foreground">
                                 <div className="flex min-w-0 items-center gap-1">
                                     {renderPathLikeGitChanges(getRelativePath(file, currentDirectory))}
                                     {target && <QuietAction icon="file-edit" label={t('chat.toolPart.openFile')} onClick={() => openReportedFile(target)} />}
                                 </div>
-                                <div>{comparison === 'binary' ? t('gitView.history.binaryNoDiff')
+                                <div>{summary ?? (comparison === 'partial' ? t('chat.patch.partial')
+                                    : comparison === 'binary' ? t('filesView.editor.cannotPreviewBinary')
                                     : comparison === 'large' ? t('chat.patch.large')
                                     : comparison === 'limit' ? t('chat.patch.limit')
-                                    : comparison === 'unreadable' ? t('chat.patch.unreadable') : t('chat.patch.unavailable')}</div>
+                                    : comparison === 'unreadable' ? t('chat.patch.unreadable') : t('chat.patch.unavailable'))}</div>
                             </div>
                         );
                     })}
+                    {reportTruncated && <div className="typography-meta text-muted-foreground">{t('chat.patch.truncated')}</div>}
                 </div>,
                 { outerClassName: 'w-[calc(100%+0.375rem)]' },
             );
@@ -563,7 +573,7 @@ export const ToolExpandedContent: React.FC<ToolExpandedContentProps> = React.mem
     if (isExecute) {
         return <>
             <ScriptBody part={source} directory={currentDirectory}
-                changes={diffEntries.length ? renderResultContent(true) : null}
+                changes={diffEntries.length || comparisons.length ? renderResultContent(true) : null}
                 result={toolContentShellChars(source) === null && (shouldRenderResult || hasVisibleOutput) ? renderResultContent() : null} />
             {executeTruncation ? <div className="typography-meta mt-1 break-words text-muted-foreground">
                 {t('chat.toolPart.outputTruncated')} <bdi>{executeTruncation.outputPath}</bdi>

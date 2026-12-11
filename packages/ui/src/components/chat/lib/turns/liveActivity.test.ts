@@ -272,6 +272,12 @@ describe('live turn boundaries', () => {
 });
 
 describe('live activity report', () => {
+    test('adds consecutive script edits once per call and retains the edit-time snapshot path', () => {
+        const file = { file: 'a.ts', openPath: '/repo/pkg/a.ts', snapshotFile: 'pkg/a.ts', status: 'modified', additions: 2, deletions: 1 };
+        const part = tool('script', 'execute', { metadata: { files: [file, file] } });
+        const result = summarizeLiveActivity([assistant('a', [part, part])]);
+        expect(result).toMatchObject({ files: 1, additions: 4, deletions: 2, changedFiles: [{ openPath: file.openPath, snapshotFile: file.snapshotFile }] });
+    });
     test('counts patch and script edits to a nested file once and keeps remote targets separate', () => {
         const nested = { file: 'pkg/a.ts', openPath: '/repo/pkg/a.ts', snapshotFile: 'repo/pkg/a.ts', status: 'modified', additions: 1, deletions: 0 };
         const remote = { ...nested, file: 'gpu:/repo/pkg/a.ts', openPath: null };
@@ -311,6 +317,18 @@ describe('live activity report', () => {
         expect(result).toMatchObject({ files: 1, additions: 6, deletions: 3, hasCompleteDiff: false });
         expect(result.changedFiles).toEqual([{ path: 'pkg/a.ts', openPath: path.openPath, snapshotFile: path.snapshotFile }]);
     });
+    test('never presents partial shell line totals as complete, even when the report omitted every row', () => {
+        for (const files of [[], [{ file: '/project/a', status: 'modified', additions: 3, deletions: 1 }]]) {
+            const entry = assistant('a', [
+                tool('edit', 'edit', { input: { path: '/project/b' }, metadata: { diff } }),
+                tool('report', 'shell-file-report', { metadata: { files, shellFilesTruncated: true } }),
+            ]);
+            expect(activityDescription([entry], entry.parts, (key) => key)).toMatchObject({
+                countsComplete: false, summary: { files: 1 + files.length, hasCompleteDiff: false },
+            });
+        }
+    });
+
     test('sums actual call diffs while deduplicating paths and duplicate call records', () => {
         const first = tool('edit1', 'edit', { input: { path: '/project/src/a.ts' }, metadata: { diff } });
         const result = summarizeLiveActivity([assistant('a', [

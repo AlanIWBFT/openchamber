@@ -140,15 +140,15 @@ export function dropCachedSessionMessageRecordsSnapshots(
   }
 }
 
-type TaskToolPart = Extract<Part, { type: "tool" }>
+type ToolPart = Extract<Part, { type: "tool" }>
 
-const isTaskToolPart = (part: Part | undefined): part is TaskToolPart => (
+const isTaskToolPart = (part: Part | undefined): part is ToolPart => (
   part?.type === "tool" && (isSubagentTool(part.tool) || part.tool?.trim().toLowerCase() === "task")
 )
 
-const readTaskSessionId = (part: TaskToolPart) => part.state.status === "pending" ? undefined : subagentSessionId(part.state.metadata)
+const readTaskSessionId = (part: ToolPart) => part.state.status === "pending" ? undefined : subagentSessionId(part.state.metadata)
 
-const followUpTarget = (part: TaskToolPart) => part.state.status === "pending" || part.state.status === "error" ? undefined : subagentFollowUpID(part)
+const followUpTarget = (part: ToolPart) => part.state.status === "pending" || part.state.status === "error" ? undefined : subagentFollowUpID(part)
 
 const hasTaskSessionIdentityChange = (previous: Part[], current: Part[] | undefined): boolean => {
   if (previous === current || (current && isPartAppend(previous, current))) return false
@@ -169,7 +169,13 @@ const hasTaskSessionIdentityChange = (previous: Part[], current: Part[] | undefi
   return previousTaskCount !== currentTaskCount
 }
 
-const isShownPart = (part: Part): boolean => part.type === "text" ? !isInvisibleText(part.text) : part.type === "tool" && isShownInPlace(part.tool, part.state)
+const cancelledShellReports = (part: ToolPart) => {
+  const reports = part.tool === "cancel" && part.state.status === "completed" ? part.state.metadata?.cancelledShellReports : undefined
+  return Array.isArray(reports) && reports.length ? reports : undefined
+}
+
+const isShownPart = (part: Part): boolean => part.type === "text" ? !isInvisibleText(part.text)
+  : part.type === "tool" && (isShownInPlace(part.tool, part.state) || cancelledShellReports(part) !== undefined)
 
 const hasMessageStructureChange = (previous: Part[], current: Part[] | undefined): boolean => {
   if (previous === current) return false
@@ -180,7 +186,7 @@ const hasMessageStructureChange = (previous: Part[], current: Part[] | undefined
     const next = after[index]
     return part.id !== next.id || part.type !== next.type
       || (part.type === "text" && next.type === "text" && hasUiBlock(part.text) !== hasUiBlock(next.text))
-      || (part.type === "tool" && next.type === "tool" && part.state.status !== next.state.status)
+      || (part.type === "tool" && next.type === "tool" && (part.state.status !== next.state.status || cancelledShellReports(part) !== cancelledShellReports(next)))
   })
 }
 

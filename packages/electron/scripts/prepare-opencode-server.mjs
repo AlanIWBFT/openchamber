@@ -14,8 +14,8 @@ import {
 } from '../../web/scripts/prepare-opencode-server.mjs';
 import { resolveTargetArchitecture } from './target-architecture.mjs';
 import { buildMacOSProcessProbe } from './opencode-server-staging.mjs';
-import { recordForkInputs } from '../../../scripts/lib/fork-server-inputs.mjs';
-import { helperOutput, windowsServiceHelpers } from '../../../scripts/lib/fork-server-helpers.mjs';
+import { recordForkInputs, serviceRecipe } from '../../../scripts/lib/fork-server-inputs.mjs';
+import { stageWindowsServiceHelpers } from '../../../scripts/lib/fork-server-helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const electronRoot = path.resolve(__dirname, '..');
@@ -127,17 +127,14 @@ const main = async () => {
 
   manifest.photonWasm = photonWasm;
   if (platform === 'win32') {
-    for (const helper of windowsServiceHelpers) {
-      const file = helperOutput(source, helper);
-      copy(file, path.join(assetsDir, path.basename(file)));
-      manifest[helper.key] = path.basename(file);
-      extra.push(file);
-    }
+    const helpers = stageWindowsServiceHelpers(source, assetsDir, [arch]);
+    Object.assign(manifest, helpers.manifest);
+    extra.push(...helpers.files);
   }
   const repo = path.resolve(electronRoot, '../..');
   manifest.fork = recordForkInputs(electronRoot, source, inputs, [
     ...extra, photonFile, path.join(source, 'bun.lock'), path.join(repo, 'bun.lock'),
-    fileURLToPath(import.meta.url), path.join(repo, 'packages/web/scripts/prepare-opencode-server.mjs'), path.join(__dirname, 'target-architecture.mjs'), path.join(repo, 'scripts/lib/fork-server-inputs.mjs'), path.join(repo, 'scripts/lib/fork-server-helpers.mjs'),
+    ...serviceRecipe(repo), fs.realpathSync(process.execPath), path.join(coreDir, 'src', 'ripgrep', 'release.ts'),
   ]);
 
   fs.writeFileSync(path.join(assetsDir, 'manifest.json'), `${JSON.stringify({ version: serverVersion, platform, arch, ...manifest }, null, 2)}\n`);

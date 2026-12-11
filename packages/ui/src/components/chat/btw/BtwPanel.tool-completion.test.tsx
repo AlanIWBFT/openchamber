@@ -139,7 +139,7 @@ afterEach(async () => {
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
 
 /** The parent's column shows the fork, whose records live in another directory's store. */
-const renderFork = async () => {
+const renderFork = async (part: ToolPartData = shelled) => {
   const sdk = OpenCode.make({
     baseUrl: 'http://localhost',
     fetch: async () => new Response('[]', { headers: { 'Content-Type': 'application/json' } }),
@@ -167,7 +167,7 @@ const renderFork = async () => {
     message: { [FORK_ID]: [question, info] },
     part: {
       [question.id]: [{ id: 'prt_question', sessionID: FORK_ID, messageID: question.id, type: 'text', text: 'run it' }],
-      [MESSAGE_ID]: [shelled],
+      [MESSAGE_ID]: [part],
     },
   });
   // The shared transcript mounts a tool body only when expanded.
@@ -191,6 +191,17 @@ test('a fork in another directory completes its row in its own store', async () 
   } finally {
     read.mockRestore();
   }
+});
+
+test('a background shell in the side chat shows the completed file report beside the command', async () => {
+  const { fork } = await renderFork({ ...toolPart('running', { shellID: 'sh_side' }), tool: 'shell' });
+  const file = 'side-chat-result.txt';
+  expect(container.textContent).not.toContain(file);
+  await act(async () => { fork.setState({ message: { [FORK_ID]: [question, info, {
+    role: 'synthetic', id: 'result', sessionID: FORK_ID, time: { created: 3 }, text: '',
+    metadata: { source: 'shell', shellID: 'sh_side', state: 'completed', files: [{ file, comparison: 'unavailable' }] },
+  }] } }); });
+  expect(container.textContent).toContain(file);
 });
 
 test('a message removed from the fork while its result loads does not come back', async () => {
