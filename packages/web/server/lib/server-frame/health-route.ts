@@ -70,6 +70,7 @@ export const registerHealthRoute = ({ app, getHealthSnapshot, resolveServerId, o
     const identity: Record<string, string> = {};
     if (serverId) identity.serverId = serverId;
     const liveness = {
+      distribution: 'openchamber',
       status: 'ok',
       timestamp: new Date().toISOString(),
       openchamberVersion,

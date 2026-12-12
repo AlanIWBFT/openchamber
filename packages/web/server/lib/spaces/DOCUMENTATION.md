@@ -4,7 +4,7 @@ An isolated space lets an agent work inside a container, on a copy of the projec
 
 ## Fork CLI for isolated spaces
 
-Set `OPENCHAMBER_SPACE_WEB_PACKAGE` to the local fork Web tarball matching the host version and `OPENCHAMBER_SPACE_OPENCODE_CLI` to a Linux fork CLI for the Docker machine architecture. The same inputs feed a local engine or Docker over SSH. New tools volumes install the tarball with its bundled SDK, verify the installed Web identity/version and CLI identity before publishing the marker, and explicitly start that CLI via `OPENCODE_BINARY`. Replacing either input changes the content key. Reconnecting never restarts an existing space.
+Set `OPENCHAMBER_WEB_PACKAGE` (or `OPENCHAMBER_SPACE_WEB_PACKAGE` to override it only for spaces) to the local fork Web tarball matching the host version and `OPENCHAMBER_SPACE_OPENCODE_CLI` to a Linux fork CLI for the Docker machine architecture. The same inputs feed a local engine or Docker over SSH. New tools volumes install the tarball with its bundled SDK, verify the installed Web identity/version and CLI identity before publishing the marker, and explicitly start that CLI via `OPENCODE_BINARY`. Replacing either input changes the content key. Reconnecting never restarts an existing space.
 
 ## Design
 

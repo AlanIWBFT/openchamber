@@ -33,6 +33,9 @@ describe('readHostToolVersions', () => {
   it('pins the two local fork inputs and explicitly launches the checked CLI', () => {
     const host = { OPENCHAMBER_SPACE_OPENCODE_CLI: forkCliPath, OPENCHAMBER_SPACE_WEB_PACKAGE: tarball('host-web.tgz', 'first') };
     const source = createHostToolsSource(VERSIONS, host);
+    const fallback = { OPENCHAMBER_SPACE_OPENCODE_CLI: forkCliPath, OPENCHAMBER_WEB_PACKAGE: host.OPENCHAMBER_SPACE_WEB_PACKAGE };
+    expect(toolsContentKey(createHostToolsSource(VERSIONS, fallback), IMAGE)).toBe(toolsContentKey(source, IMAGE));
+    expect(toolsContentKey(createHostToolsSource(VERSIONS, { ...host, OPENCHAMBER_WEB_PACKAGE: 'unused.tgz' }), IMAGE)).toBe(toolsContentKey(source, IMAGE));
     expect(JSON.parse(source.packageJson)).toMatchObject({ forkWebVersion: VERSIONS.webVersion, dependencies: { '@openchamber/web': 'file:/tmp/openchamber-fill/openchamber-web.tgz' } });
     expect(source.files.map(f => f.name)).toEqual(['openchamber-web.tgz', 'opencode']);
     expect(SPACE_ENVIRONMENT.OPENCODE_BINARY).toBe(`${TOOLS_BIN_PATH}/opencode`);

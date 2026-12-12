@@ -2363,6 +2363,7 @@ async function main(options: WebUiServerOptions = {}) {
     hasPendingRequests: (id) => autoReviewRuntime.holdsDelivery(id) || sessionRuntime.getPendingBlockingRequestsSnapshot()[id] !== undefined,
   });
   const machines = createMachinesRuntime({ getRelayIdentity: () => relayServiceInstance?.getRelayIdentity() ?? Promise.reject(new Error('This OpenChamber has no machine identity yet')),
+    desktopUpdates: RUNS_IN_DESKTOP_APP && Boolean(desktopUpdater),
     publishedStatus: (...args) => sessionRuntime.confirmRemoteStatus(...args, sessionLead.needsRemoteStatus),
     watchReports: watchRuntime.reports, onSessionReport: (id) => { void dispatchResultsRuntime.flushWhenNobodyWorks(id); },
     pendingWorkflowNodes: poolRuntime.pendingWorkflowNodes, saveMachineIcon: async changes => { await settingsRuntime.persistResolvedSettings(changes); },

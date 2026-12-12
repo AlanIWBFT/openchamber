@@ -37,7 +37,7 @@ const DEMAND_COOLDOWN_MS = 2_000;
 
 export type NodeReach = 'checking' | 'online' | 'unreachable' | 'needs_update' | 'refused';
 
-const healthSchema = z.object({ serverId: z.string().optional() }).passthrough();
+const healthSchema = z.object({ distribution: z.literal('openchamber'), serverId: z.string().optional() }).passthrough();
 const slotsSchema = z.object({ total: z.number(), busy: z.number(), free: z.number() });
 const statusSchema = z.object({
   icon: machineIcon.optional().catch(undefined),
@@ -573,7 +573,7 @@ export function createNodesHost({ registry, hubIdentity, controlDirectory, insta
       connection.expect?.(node.serverId);
       try {
         const health = await sendToNode(connection, { path: '/health', timeoutMs: isRelay(route) ? RELAY_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS });
-        if (parseJsonAnswer(health, healthSchema)?.serverId !== node.serverId) continue;
+        if (health.status !== 200 || parseJsonAnswer(health, healthSchema)?.serverId !== node.serverId) continue;
         if (await revokeOnNode(node, connection, token)) return true;
       } catch {
         continue;

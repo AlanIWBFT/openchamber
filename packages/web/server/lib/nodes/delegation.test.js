@@ -7,7 +7,7 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createNodeStatusReader } from '../node-self/status.js';
+import { createNodeStatusReader, NODE_CAPABILITIES, NODE_UPDATE_CAPABILITY } from '../node-self/status.js';
 import { createSlotReservations } from '../node-self/slots.js';
 import { createRemoteChildren } from '../openchamber-control/remote-children.js';
 import { autoCandidates } from './auto.js';
@@ -116,6 +116,16 @@ const createFakeMachine = ({ total = 1, promptDispatched = true, sendDispatched 
 };
 
 const LIVE_STATUS = { v: 1, serverId: 'x', name: 'x', version: '1', platform: 'linux', capabilities: [], slots: { total: 1, busy: 0, free: 1 }, models: ['zai/glm'] };
+
+it.each([false, true])('advertises remote updates only with an attached desktop updater (desktopUpdates=%s)', async (desktopUpdates) => {
+  const reader = createNodeStatusReader({
+    desktopUpdates, readServerId: async () => 'server', readName: () => 'machine', version: '1.0.0', platform: 'linux',
+    readSlotSetting: async () => 2, readSessionStates: () => ({}), readModels: async () => [],
+  });
+  const { capabilities } = await reader.read();
+  expect(capabilities.includes(NODE_UPDATE_CAPABILITY)).toBe(desktopUpdates);
+  expect(capabilities.filter((item) => item !== NODE_UPDATE_CAPABILITY)).toEqual(NODE_CAPABILITIES.filter((item) => item !== NODE_UPDATE_CAPABILITY));
+});
 
 describe('paired agent actions', () => {
   it('sends the authenticated agent callback to the selected machine once, leaving the project write routes closed', async () => {

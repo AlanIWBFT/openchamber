@@ -128,7 +128,7 @@ const startMachine = async (serverId) => {
     if (req.url === '/api/client-auth/clients') return res.writeHead(201).end(JSON.stringify({ client: { id: 'c1', clientKind: 'hub' }, token: 'oc_client_fixture' }));
     if (machine.hang) return;
     if (req.url === '/api/openchamber/control' && machine.control) return machine.control(res);
-    if (req.url === '/health') res.end(JSON.stringify({ serverId: machine.serverId }));
+    if (req.url === '/health') res.end(JSON.stringify({ distribution: 'openchamber', serverId: machine.serverId }));
     else if (req.url === '/api/openchamber/node/status') res.end(JSON.stringify(statusOf(machine.serverId)));
     else res.end(JSON.stringify({ projects: [] }));
   });
@@ -152,7 +152,7 @@ const fakeRelay = (answerAs) => {
       request: async ({ path: requestPath }) => {
         requests.push(requestPath);
         if (answerAs.serverId === null) throw new NodeError('node_unreachable', 'relay down');
-        if (requestPath === '/health') return answer({ serverId: answerAs.serverId ?? route.serverId });
+        if (requestPath === '/health') return answer({ distribution: 'openchamber', serverId: answerAs.serverId ?? route.serverId });
         if (requestPath === '/api/openchamber/node/status') return answer({ ...statusOf('machine-1'), models: ['a/b'] }, answerAs.status ?? 200);
         if (requestPath === '/api/openchamber/control') return answer({ sessionId: 'ses_remote', directory: '/srv/app', promptDispatched: true });
         await answerAs.projectsReady;
@@ -222,7 +222,7 @@ describe('machine probing across routes', () => {
     const projectRequest = deferred();
     const fixture = await startRelayFixture(async (req, res) => {
       requests.push(req.url);
-      if (req.url === '/health') return res.end(JSON.stringify({ serverId: 'fixture' }));
+      if (req.url === '/health') return res.end(JSON.stringify({ distribution: 'openchamber', serverId: 'fixture' }));
       if (req.url === '/api/client-auth/pairing/redeem') return res.end(JSON.stringify({ client: { id: 'c1', clientKind: 'hub' }, clientToken: 'oc_client_fixture' }));
       if (req.headers.authorization !== 'Bearer oc_client_fixture') return res.writeHead(401).end();
       if (req.url === '/api/openchamber/node/status') return res.end(JSON.stringify(statusOf('fixture')));

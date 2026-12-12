@@ -51,6 +51,7 @@ const BUSY_STATES = new Set(['busy', 'retry']);
 export interface NodeStatusDependencies {
   readIcon?: () => Promise<MachineIcon | undefined>;
   readServerId: () => Promise<string | null>;
+  desktopUpdates?: boolean;
   readName: () => string;
   version: string;
   platform: string;
@@ -106,7 +107,7 @@ export function createNodeStatusReader(dependencies: NodeStatusDependencies) {
     ...(dependencies.readIcon && { icon: await dependencies.readIcon() }),
     version: dependencies.version,
     platform: dependencies.platform,
-    capabilities: [...NODE_CAPABILITIES],
+    capabilities: NODE_CAPABILITIES.filter((capability) => capability !== NODE_UPDATE_CAPABILITY || dependencies.desktopUpdates),
     slots: await readSlots(),
     models: await dependencies.readModels().catch(() => []),
     satellite: dependencies.readSatellite?.() ?? [],
