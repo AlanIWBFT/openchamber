@@ -44,6 +44,7 @@ const BUSY_STATES = new Set(['busy', 'retry']);
 
 export interface NodeStatusDependencies {
   readServerId: () => Promise<string | null>;
+  desktopUpdates?: boolean;
   readName: () => string;
   version: string;
   platform: string;
@@ -98,7 +99,7 @@ export function createNodeStatusReader(dependencies: NodeStatusDependencies) {
     name: dependencies.readName(),
     version: dependencies.version,
     platform: dependencies.platform,
-    capabilities: [...NODE_CAPABILITIES],
+    capabilities: NODE_CAPABILITIES.filter((capability) => capability !== NODE_UPDATE_CAPABILITY || dependencies.desktopUpdates),
     slots: await readSlots(),
     models: await dependencies.readModels().catch(() => []),
     satellite: dependencies.readSatellite?.() ?? [],

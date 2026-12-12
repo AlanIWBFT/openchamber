@@ -34,7 +34,7 @@ const startMachine = (serverId) => new Promise((resolve) => {
     if (machine.refuses && req.url !== '/health' && (!machine.exchangeToken || req.headers.authorization !== `Bearer ${machine.exchangeToken}`)) {
       return res.writeHead(401).end('{}');
     }
-    const body = req.url === '/health' ? { serverId }
+    const body = req.url === '/health' ? { distribution: 'openchamber', serverId }
       : req.url === '/api/openchamber/node/status' ? { v: 1, serverId, name: 'studio', version: '9.9.9', platform: 'linux', capabilities: [], slots: { total: 1, busy: 0, free: 1 } }
         : req.url === '/api/openchamber/node/projects' ? { projects: machine.projects ?? [] } : { ok: true };
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));

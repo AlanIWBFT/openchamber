@@ -64,6 +64,7 @@ describe('health route', () => {
     const { timestamp, ...rest } = response.body;
     expect(Number.isNaN(Date.parse(timestamp))).toBe(false);
     expect(rest).toEqual({
+      distribution: 'openchamber',
       status: 'ok',
       openchamberVersion: '1.2.3',
       runtime: 'web',

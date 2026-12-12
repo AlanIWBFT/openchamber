@@ -10,7 +10,7 @@ const status = (serverId) => ({ v: 1, serverId, name: 'island', version: '9.9.9'
 const hubClient = { client: { id: 'c1', clientKind: 'hub' } };
 
 const answerAs = (serverId, path, candidates) => {
-  if (path === '/health') return { serverId };
+  if (path === '/health') return { serverId, distribution: 'openchamber', openchamberVersion: '9.8.0' };
   if (path === '/api/client-auth/pairing/redeem') return { ...hubClient, clientToken: 'oc_client_hub' };
   if (path === '/api/client-auth/clients') return { ...hubClient, token: 'oc_client_hub' };
   if (path === '/api/openchamber/node/status') return status(serverId);
@@ -102,12 +102,13 @@ describe('enrollment', () => {
     expect(allowed.requests).toEqual([]);
   });
 
-  const startTarget = (serverId, { knowsHubs = true, exchangeRefusal = null } = {}) => {
+  const startTarget = (serverId, { knowsHubs = true, exchangeRefusal = null, foreign = false } = {}) => {
     const seen = [];
     const server = http.createServer((req, res) => {
       req.resume();
       req.on('end', () => {
         seen.push({ path: req.url, authorization: req.headers.authorization ?? null, access: req.headers['cf-access-client-id'] ?? null });
+        if (foreign && req.url === '/health') return res.end(JSON.stringify({ serverId, openchamberVersion: '9.9.9' }));
         if (req.url === '/api/client-auth/clients/hub-exchange') {
           if (!knowsHubs) return res.writeHead(404).end('Not Found');
           if (req.headers.authorization !== 'Bearer oc_client_device') return res.writeHead(401).end('{}');
@@ -122,6 +123,12 @@ describe('enrollment', () => {
       resolve({ url: `http://127.0.0.1:${server.address().port}`, seen });
     }));
   };
+
+  it('rejects an unmarked service before sending the password', async () => {
+    const target = await startTarget('other', { foreign: true });
+    await expect(enrollment(fakeRelay(false)).enroll({ method: 'password', url: target.url, password: 'fixture' })).rejects.toMatchObject({ code: 'not_openchamber' });
+    expect(target.seen.map(({ path }) => path)).toEqual(['/health']);
+  });
 
   it('links a saved window by exchanging its device token, with the window\'s request headers', async () => {
     const target = await startTarget('srv-window');

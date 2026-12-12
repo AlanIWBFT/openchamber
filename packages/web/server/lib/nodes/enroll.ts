@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 
@@ -8,7 +8,7 @@ import { NodeError, failureCode, failureMessage, shortText } from './errors.js';
 import { parsePairingLink } from './pairing-link.js';
 import { verifyFileKeyAnswer } from './file-sealing.js';
 import { MACHINE_FILE_KEY_ROUTE, SEALED_PROJECT_FILES_CAPABILITY } from '../node-self/file-seal.js';
-import { installRemoteOpenChamber, listRemoteOpenChambers, shellQuote, startRemoteOpenChamber } from '../ssh/remote-openchamber.js';
+import { installRemoteOpenChamber, listRemoteOpenChambers, remoteCli, shellQuote, startRemoteOpenChamber } from '../ssh/remote-openchamber.js';
 import type { RemoteOpenChamber, RunRemote } from '../ssh/remote-openchamber.js';
 import { ACCOUNT_API_URL_ENV, resolveAccountApiUrl } from '../openchamber-account/endpoint.js';
 import { parseRelayRoute } from './registry.js';
@@ -26,7 +26,7 @@ const STDERR_CHARACTERS = 400;
 
 const accountApiOverride = () => (process.env[ACCOUNT_API_URL_ENV]?.trim() ? resolveAccountApiUrl(process.env) : null);
 
-const healthSchema = z.object({ serverId: z.string().min(1).optional(), openchamberVersion: z.string().optional() });
+const healthSchema = z.object({ distribution: z.literal('openchamber'), serverId: z.string().min(1).optional(), openchamberVersion: z.string().optional() });
 const createdClientSchema = z.object({ client: z.object({ id: z.string(), clientKind: z.string().nullable() }), token: z.string().startsWith('oc_client_') });
 const redeemedSchema = z.object({ client: z.object({ id: z.string(), clientKind: z.string().nullable() }), clientToken: z.string().startsWith('oc_client_') });
 const statusSchema = z.object({
@@ -97,7 +97,7 @@ const normalizeBaseUrl = (value: string) => {
 const readHealth = async (connection: RouteConnection) => {
   const answer = await sendToNode(connection, { path: '/health', timeoutMs: ENROLL_TIMEOUT_MS });
   const health = answer.status === 200 ? parseJsonAnswer(answer, healthSchema) : null;
-  if (!health || (!health.serverId && !health.openchamberVersion)) throw new NodeError('not_openchamber', 'No OpenChamber answered at this address');
+  if (!health || (!health.serverId && !health.openchamberVersion)) throw new NodeError('not_openchamber', 'No OpenChamber fork answered at this address');
   if (!health.serverId) throw new NodeError('needs_update', 'This OpenChamber is too old to be added as a machine; update it first');
   return { serverId: health.serverId, version: health.openchamberVersion ?? null };
 };
@@ -178,7 +178,18 @@ const redeemPairing = async (connection: RouteConnection, pairing: { pairingId: 
   return { clientId: result.client.id, clientKind: result.client.clientKind, token: result.clientToken };
 };
 
-const runSsh = (args: string[], timeoutMs = SSH_COMMAND_TIMEOUT_MS) => new Promise<string>((resolve, reject) => {
+const runSsh = (args: string[], timeoutMs = SSH_COMMAND_TIMEOUT_MS, inputFd?: number) => new Promise<string>((resolve, reject) => {
+  if (inputFd !== undefined) {
+    const child = spawn('ssh', args, { timeout: timeoutMs, windowsHide: true, stdio: [inputFd, 'ignore', 'pipe'] });
+    let detail = '';
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { detail = (detail + chunk).slice(-STDERR_CHARACTERS); });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code === 0) resolve('');
+      else reject(new NodeError('ssh_failed', shortText(detail) || 'Failed to install the fork Web package over SSH'));
+    });
+    return;
+  }
   execFile('ssh', args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
     if (!error) {
       resolve(stdout);
@@ -341,17 +352,23 @@ export function createNodeEnrollment({ hubIdentity, context, installSpec }: { hu
   };
 
   const ensureInstalled = async (destination: string, port: number, hub: HubIdentity) => {
-    const run: RunRemote = (script) => runSsh(sshArgs(destination, controlDirectory, [], `sh -lc ${shellQuote(script)}`), SSH_INSTALL_TIMEOUT_MS);
+    const run: RunRemote = (script, fd) => runSsh(sshArgs(destination, controlDirectory, ['-T'], `sh -lc ${shellQuote(script)}`), SSH_INSTALL_TIMEOUT_MS, fd);
     const pick = (found: RemoteOpenChamber[]) => found.find((candidate) => candidate.version === hub.version) ?? null;
-    let binary = pick(await listRemoteOpenChambers(run));
+    const installed = await listRemoteOpenChambers(run);
+    const running = await run(`curl -sf --max-time 3 http://127.0.0.1:${port}/health`).catch(() => '');
+    if (running) {
+      const ready = parseJsonAnswer({ status: 200, headers: {}, text: running }, healthSchema);
+      if (!ready?.serverId) throw new NodeError('not_openchamber', 'The remote port does not serve the OpenChamber fork');
+      const cli = installed.find((candidate) => candidate.version === ready.openchamberVersion) ?? installed[0];
+      if (cli) return cli.binPath;
+    }
+    let binary = pick(installed);
     if (!binary) {
-      await installRemoteOpenChamber(run, installSpec());
-      const found = await listRemoteOpenChambers(run);
-      binary = pick(found) ?? found[0] ?? null;
+      await installRemoteOpenChamber(run, hub.version, installSpec());
+      binary = pick(await listRemoteOpenChambers(run));
     }
     if (!binary) throw new NodeError('openchamber_missing', 'OpenChamber was installed on that machine but its command could not be found');
-    const running = await run(`curl -sf -o /dev/null --max-time 3 http://127.0.0.1:${port}/health && echo up || echo down`).catch(() => 'down');
-    if (running.trim() !== 'up') await startRemoteOpenChamber(run, { binPath: binary.binPath, port, bindHost: '127.0.0.1', password: null, accountApiUrl: accountApiOverride() });
+    if (!running) await startRemoteOpenChamber(run, { binPath: binary.binPath, port, bindHost: '127.0.0.1', password: null, accountApiUrl: accountApiOverride() });
     return binary.binPath;
   };
 
@@ -359,7 +376,9 @@ export function createNodeEnrollment({ hubIdentity, context, installSpec }: { hu
     const installed = install ? await ensureInstalled(destination, port, hub) : null;
     const remoteCommand = (installed ?? command ?? 'openchamber').trim();
     if (!SAFE_REMOTE_COMMAND.test(remoteCommand)) throw new NodeError('invalid_command', 'The command may hold letters, digits, spaces and . / ~ @ : + = - _ only');
-    const args = sshArgs(destination, controlDirectory, [], `${remoteCommand} connect-url --json --kind hub --port ${port}`);
+    const linkArgs = `connect-url --json --kind hub --port ${port}`;
+    const script = installed || !command ? `sh -lc ${shellQuote(`${remoteCli(remoteCommand)} ${linkArgs}`)}` : `${remoteCommand} ${linkArgs}`;
+    const args = sshArgs(destination, controlDirectory, [], script);
     const output = await runSsh(args);
     const parsed = (() => {
       try {

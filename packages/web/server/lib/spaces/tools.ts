@@ -123,8 +123,8 @@ export function createPackedToolsSource({ webTarballPath, sdkTarballPath, openCo
 }
 
 export function createHostToolsSource(versions: ReturnType<typeof readHostToolVersions>, env: NodeJS.ProcessEnv) {
-  const path = env.OPENCHAMBER_SPACE_WEB_PACKAGE;
-  if (!path) throw new SpaceError('tools_tarball_unreadable', 'Set OPENCHAMBER_SPACE_WEB_PACKAGE to the prebuilt fork Web tarball before enabling isolated spaces.');
+  const path = env.OPENCHAMBER_SPACE_WEB_PACKAGE?.trim() || env.OPENCHAMBER_WEB_PACKAGE?.trim();
+  if (!path) throw new SpaceError('tools_tarball_unreadable', 'Set OPENCHAMBER_WEB_PACKAGE or OPENCHAMBER_SPACE_WEB_PACKAGE to the prebuilt fork Web tarball before enabling isolated spaces.');
   const cli = forkCliFile(env.OPENCHAMBER_SPACE_OPENCODE_CLI);
   const files = [{ name: WEB_TARBALL_NAME, bytes: readPackedFile(path, 'web') }, cli];
   const { webVersion, openCodeVersion } = versions;

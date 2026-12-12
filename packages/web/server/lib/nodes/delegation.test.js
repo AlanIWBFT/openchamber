@@ -93,6 +93,16 @@ const createFakeMachine = ({ total = 1, promptDispatched = true, sendDispatched 
 
 const LIVE_STATUS = { v: 1, serverId: 'x', name: 'x', version: '1', platform: 'linux', capabilities: [], slots: { total: 1, busy: 0, free: 1 }, models: ['zai/glm'] };
 
+it.each([false, true])('advertises remote updates only with an attached desktop updater (desktopUpdates=%s)', async (desktopUpdates) => {
+  const reader = createNodeStatusReader({
+    desktopUpdates, readServerId: async () => 'server', readName: () => 'machine', version: '1.0.0', platform: 'linux',
+    readSlotSetting: async () => 2, readSessionStates: () => ({}), readModels: async () => [],
+  });
+  const { capabilities } = await reader.read();
+  expect(capabilities).toContain('node.hub.v1');
+  expect(capabilities.includes('node.update.v1')).toBe(desktopUpdates);
+});
+
 describe('paired agent actions', () => {
   it('sends the authenticated agent callback to the selected machine once, leaving the project write routes closed', async () => {
     const capabilities = ['node.agent-tools.v1', 'node.quota.v1'];

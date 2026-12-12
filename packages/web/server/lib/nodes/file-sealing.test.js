@@ -121,7 +121,7 @@ it('delivers one-time and kept .env files as ciphertext over plain network HTTP'
   await fs.writeFile(sourceEnv, 'FIXTURE=first\n', { mode: 0o600 });
   const ready = { identity: repo, directory: keptCheckout, state: 'ready', fetchedAt: null, prefix: '' };
   const app = express();
-  app.get('/health', (_req, res) => res.json({ serverId: identity.serverId }));
+  app.get('/health', (_req, res) => res.json({ distribution: 'openchamber', serverId: identity.serverId }));
   app.post('/auth/session', express.json(), (req, res) => {
     if (req.body.password !== 'fixture') return res.sendStatus(401);
     return res.cookie('session', 'fixture').sendStatus(200);

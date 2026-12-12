@@ -57,7 +57,7 @@ const makeMachine = async () => {
 
 const withHub = async (machine, method, run) => {
   const { app, pairing, clients, dir } = machine;
-  app.get('/health', (_req, res) => res.json({ serverId: MACHINE }));
+  app.get('/health', (_req, res) => res.json({ distribution: 'openchamber', serverId: MACHINE }));
   registerNodeSelfRoutes(app, {
     readStatus: async () => ({ v: 1, serverId: MACHINE, name: 'Studio', version: '9.9.9', platform: 'linux', capabilities: [], slots: { total: 1, busy: 0, free: 1 } }),
     readProjects: async () => [],

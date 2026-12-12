@@ -238,7 +238,7 @@ export interface MachinesExtension {
   hiddenSources?: readonly string[];
 }
 
-export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes, version, readSettings, readSessionStates, openCodeClient, getServerId, getRelayIdentity, authenticateClientToken, agentsOff, readSessionMetadata, updateSessionMetadata, globalEventHub, broadcastUiEvent, publishedStatus, seedPendingRequests = () => undefined, isSpaceSessionId = () => false, buildOpenCodeUrl, getOpenCodeAuthHeaders, isSessionArchived = () => false, writeSlotSetting = async () => { throw new Error('This server cannot change its agent slots'); }, updateSettings = async () => { throw new Error('This server cannot register projects'); }, desktopForward = null, subscribeSettingsChanges = () => () => undefined, extend }: {
+export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes, version, desktopUpdates = false, readSettings, readSessionStates, openCodeClient, getServerId, getRelayIdentity, authenticateClientToken, agentsOff, readSessionMetadata, updateSessionMetadata, globalEventHub, broadcastUiEvent, publishedStatus, seedPendingRequests = () => undefined, isSpaceSessionId = () => false, buildOpenCodeUrl, getOpenCodeAuthHeaders, isSessionArchived = () => false, writeSlotSetting = async () => { throw new Error('This server cannot change its agent slots'); }, updateSettings = async () => { throw new Error('This server cannot register projects'); }, desktopForward = null, subscribeSettingsChanges = () => () => undefined, extend }: {
   pendingWorkflowNodes?: () => Promise<Set<string>>;
   updateSettings?: UpdateSettingsFromDisk;
   desktopForward?: DesktopForward | null;
@@ -253,6 +253,7 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
   agentsOff?: { hubs: () => Promise<string[]>; subscribe: (listener: () => void) => () => void };
   dataDir: string;
   version: string;
+  desktopUpdates?: boolean;
   readSettings: () => Promise<Settings>;
   readSessionStates: () => Readonly<Record<string, { status: string }>>;
   openCodeClient: () => SessionClient;
@@ -273,7 +274,7 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
     if (!serverId) throw new Error('This server has no identity yet; try again in a moment');
     return { serverId, label: readServerLabel(), version };
   };
-  const installSpec = () => process.env.OPENCHAMBER_NODE_INSTALL_SPEC?.trim() || `@openchamber/web@${version}`;
+  const installSpec = () => process.env.OPENCHAMBER_WEB_PACKAGE?.trim() ?? '';
   const relayClient = { appVersion: version, platform: process.env.OPENCHAMBER_RUNTIME || 'web', beforeDial: (route: RelayRoute) => extension?.beforeRelayDial?.(route) ?? Promise.resolve() };
   const host = createNodesHost({ registry, hubIdentity, controlDirectory: path.join(directory, 'ssh'), installSpec, relayClient, forward: desktopForward, isBlocked: areRemoteMachinesBlocked, satelliteView: (node, status) => satelliteRuntime.views(node, status) });
 
@@ -289,6 +290,7 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
 
   const reservations = createSlotReservations();
   const status = createNodeStatusReader({
+    desktopUpdates,
     reservations,
     readServerId: getServerId,
     readName: readServerLabel,
