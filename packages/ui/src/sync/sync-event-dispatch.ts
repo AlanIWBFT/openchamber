@@ -40,6 +40,7 @@ import { fileTreeChanges } from "@/lib/fileTreeChanges"
 import { notifyWatchedFileChanged } from "@/lib/watchedFiles"
 import { getImperativeSessionMessageLoader } from "./session-message-loader"
 import { notifyServerConnect, notifyServerRestart } from "./server-connect"
+import { invalidateToolNotices } from "./live-tool-notices"
 import { claimFirstServerConnect, notifyFirstServerConnect } from "./first-server-connect"
 import { type EventRoutingIndex, normalizeEventDirectory, resolveDirectoryFromRoutingIndex, resolveCachedSessionDirectory, findSessionInChildStores, updateRoutingIndexFromEvent, resolveMaterializationSessionID } from "./event-routing-index"
 import { type DirectoryEventBatch, getDirectoryEventState, type SessionMove } from "./directory-event-batch"
@@ -91,6 +92,12 @@ function settleRequestElsewhere(payload: SyncEvent, store: StoreApi<DirectorySto
   }
 }
 
+export function refreshLiveSnapshotsOnConnect(runtimeKey: string, scope: "host" | "all") {
+  invalidateToolNotices(scope === "host" ? { runtimeKey, upstream: "host" } : { runtimeKey })
+  void runBackgroundNetworkTask(() => refreshBackgroundImages(() => opencodeClient.listRunningMediaJobs()))
+    .catch(() => undefined)
+}
+
 export function handleEvent(
   rawDirectory: string,
   payload: SyncEvent,
@@ -118,6 +125,13 @@ export function handleEvent(
   if (payload.type === "session.images.changed") {
     if (expectedRuntimeKey === getRuntimeKey()) sessionEvents.imagesChanged(payload.properties.sessionID)
     return
+  }
+  if (payload.type === "tool.notices.changed") {
+    invalidateToolNotices({ runtimeKey: expectedRuntimeKey, directory: rawDirectory, ...payload.properties })
+    return
+  }
+  if (payload.type === "catalog.updated" && payload.properties.kind === "plugin") {
+    invalidateToolNotices({ runtimeKey: expectedRuntimeKey, directory: rawDirectory })
   }
 
   if (payload.type === "filesystem.changed") {
@@ -228,8 +242,7 @@ export function handleEvent(
     }
     if (payload.type === "server.connected") {
       if (expectedRuntimeKey === getRuntimeKey()) notifyServerConnect()
-      void runBackgroundNetworkTask(() => refreshBackgroundImages(() => opencodeClient.listRunningMediaJobs()))
-        .catch(() => undefined)
+      refreshLiveSnapshotsOnConnect(expectedRuntimeKey, "host")
       if (expectedRuntimeKey === getRuntimeKey() && claimFirstServerConnect(childStores, expectedRuntimeKey)) {
         childStores.retryFailedBootstraps()
         notifyFirstServerConnect(expectedRuntimeKey)

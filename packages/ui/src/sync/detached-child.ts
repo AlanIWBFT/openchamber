@@ -2,8 +2,8 @@ import type { Session } from "@/lib/opencode/model"
 import { resolveGlobalSessionDirectory, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
 import { sessionReadDirectory } from "./session-read-directory"
 
-export const detachedChildDirectory = (sessionID: string, directory: string): string | null => {
-  const record = useGlobalSessionsStore.getState().entityById.get(sessionID)
+export const detachedChildDirectory = (sessionID: string, directory: string, records = useGlobalSessionsStore.getState().entityById): string | null => {
+  const record = records.get(sessionID)
   const ownDirectory = record?.parentID ? resolveGlobalSessionDirectory(record) : null
   return ownDirectory !== directory && sessionReadDirectory(sessionID, ownDirectory) === directory ? ownDirectory : null
 }

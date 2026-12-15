@@ -322,6 +322,12 @@ The parent transcript supplies a boundary: keep the launch row's report as
 it stood before the first follow-up. If none had arrived, leave the outcome
 unknown. Matching by arrival time would put a delayed answer on the wrong call.
 An older foreground call still owns its recorded result and duration.
+### Why a tool notice event carries only an address
+
+A replay can arrive after approval. `tool-notice-event.ts` translates the
+guest and session IDs into an invalidation at the plugin's location, even
+when another directory holds the transcript. Only the directory-scoped RPC
+snapshot in `tool-notices.ts` supplies the current text.
 
 ### Why unchanged catalog and form types use domain aliases
 

@@ -262,6 +262,30 @@ click of its own.
 
 `PermissionActions` and `WebSearchConsent` get the answer that is on its way,
 not only a busy flag, so the button that gave it shows the progress.
+### Why a tool notice borrows the question panel but never creates a form
+
+Forms change what sending a message does. A reminder about a decision made
+outside chat must leave the composer alone. `ToolNoticeDock` uses the free
+slot below permissions and questions. It reads the current assistant turn
+for synchronous progress. A background tool returns before its decision,
+so the dock observes the plugin's live list for the visible active session
+(`sync/live-tool-notices.ts`). A receipt in the transcript cannot prove a
+decision is still pending.
+
+For a machine session both paths use only its online, readable guest list.
+The RPC uses the original guest ID; labels and package icons come from that
+machine. Dismissals include the upstream key. Disconnecting removes the
+observer; reconnecting waits for a fresh catalog before issuing notice RPCs.
+Notices do not satisfy or stop an extension's registered wait.
+
+A running tool can set `openchamberNotice: { guestId, id, text, hint? }` in
+progress metadata. The enabled extension must declare an exact match in
+`contributes.tools`. The panel takes its name and icon from the catalog and
+renders plain text only. Clear the notice with `null` when work resumes.
+Closing it remembers only the request key in this tab. It never answers a
+question or stops the tool. The tab writes keys to session storage on
+`pagehide` and takes them out when it opens or resumes, so new tabs do
+not inherit the opener's dismissals.
 
 ### Why effort keeps its own menu beside the model and not only the picker chip
 

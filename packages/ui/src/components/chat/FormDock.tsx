@@ -24,6 +24,7 @@ import { FormDockModeContext, formWaitingBlockId } from './formsInChat';
 import { FormCopyButtons } from './FormCopyButtons';
 import { FormFieldControl } from './FormFieldControl';
 import { WebSearchConsentDock } from './WebSearchConsent';
+import { ToolNoticeDock } from './ToolNoticeDock';
 import { FormMarkdown } from './FormMarkdown';
 import { serializeFormAnswerAsMarkdown } from './formSerializers';
 import { formDraftScope, formSignatureOf, loadFormDraft, saveFormDraft, dropFormDraft, subscribeFormDraft } from './formDrafts';
@@ -60,11 +61,14 @@ const FormDockView: React.FC<FormDockProps> = ({ sessionId, directory, hidden })
     const recovered = useRecoveredQuestions(sessionId, directory);
     const recoveredFirst = form ? undefined : recovered[0];
     const runtimeKey = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeKey, getRuntimeKey);
+    const notice = !hidden && sessionId && !form && !recoveredFirst
+        ? <ToolNoticeDock key="notice" sessionId={sessionId} directory={directory} runtimeKey={runtimeKey} />
+        : null;
     if (inChat) {
         const first = form ?? recoveredFirst?.form;
         return (
             <AnimatePresence initial={false}>
-                {hidden || !first ? null : (
+                {hidden || !first ? notice : (
                     <FormDockPointer
                         key="in-chat"
                         sessionId={sessionId}
@@ -91,7 +95,7 @@ const FormDockView: React.FC<FormDockProps> = ({ sessionId, directory, hidden })
                     readingHistory={readingHistory}
                     recovered={recoveredFirst}
                 />
-            ) : null}
+            ) : notice}
         </AnimatePresence>
     );
 };

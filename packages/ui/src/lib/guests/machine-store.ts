@@ -92,6 +92,7 @@ const readMachineGuests = async (nodeId: string): Promise<void> => {
     read.again = false;
     const isCurrent = captureRuntimeInstance();
     const guests = await fetchMachineGuests(nodeId).catch(() => null);
+    if (reading.get(nodeId) !== read) return;
     if (!isCurrent()) continue;
     if (!guests) {
       listMachineGuests(nodeId, null);
@@ -121,6 +122,10 @@ const watchMachineGuests = (nodeId: string): (() => void) => {
     if (watch.watchers > 0) return;
     watch.stop();
     watches.delete(nodeId);
+    if (useNodesStore.getState().nodes.get(nodeId)?.reach !== 'online') {
+      reading.delete(nodeId);
+      listMachineGuests(nodeId, null);
+    }
   };
 };
 
@@ -136,6 +141,14 @@ export const useMachineGuestsSync = (): void => {
 const useMachineGuests = (nodeId: string | null): readonly MachineGuest[] | null | undefined => (
   useMachineGuestsStore((state) => (nodeId ? state.byNode.get(nodeId)?.guests : undefined))
 );
+
+export const useNoticeGuests = (nodeId: string | null): readonly MachineGuest[] => {
+  useMachineGuestsWatch(nodeId);
+  const node = useNodeMark(nodeId);
+  const local = useGuestsStore((state) => nodeId === null ? state.guests : NO_GUESTS);
+  const remote = useMachineGuestsStore((state) => nodeId && node?.reach === 'online' ? currentGuests(state.byNode.get(nodeId)) : NO_GUESTS);
+  return nodeId === null ? local : remote;
+};
 
 export const useBlockGuests = (nodeId: string | null, enabled = true): readonly InstalledGuest[] | null | undefined => {
   const machine = enabled ? nodeId : null;
