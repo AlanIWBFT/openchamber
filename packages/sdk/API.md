@@ -659,6 +659,22 @@ In `package.json`, declare the floor inside `openchamber`. In a bare manifest, d
 
 `hideInputPreview: true` hides the default input preview even when no code block is shown. Omit it or use `false` to keep the usual preview. The two options affect display only and can be used with any `output` mode. Older hosts ignore both keys.
 
+#### Live tool notices
+
+For decisions made outside chat, declare `{ "match": "my_tool", "liveNotices": true }`
+in `contributes.tools`. Use the exact tool name. The host shows a dismissible
+reminder below questions and permissions. It never asks for or sends a decision.
+Older hosts ignore the key.
+
+Your OpenCode plugin registers `openchamber.notices.<panel-id>` with one
+`list({ sessionID })` method. Return `{ notices: [{ guestId, tool, id, text, hint?, expires? }] }`
+for pending requests only. `guestId` is the panel ID. Use a stable, unique
+request ID (up to 128 characters), plain text (up to 512), an optional hint
+(up to 256), and an optional ISO timestamp with offset. Return at most 16.
+Emit `changed` with `{ sessionID }` when the list changes. The host reads the
+list again on reconnect and discards it when the session stops. Keep command
+output, credentials and approval controls out of both payloads.
+
 #### Tool cards
 
 `output: "card"` draws a tool's JSON output as a card, from the output alone: no extension code runs.

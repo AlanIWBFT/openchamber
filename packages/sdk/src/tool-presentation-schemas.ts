@@ -27,6 +27,7 @@ import {
 
 export type GuestToolContribution = {
   match: string;
+  liveNotices?: true;
   name?: string;
   icon?: string;
   title?: string;
@@ -124,6 +125,7 @@ export const guestToolInputCodeSchema = z.strictObject({
 
 const toolSchema = z.object({
   match: z.string().trim().min(1).max(GUEST_TOOL_MATCH_MAX).regex(GUEST_TOOL_MATCH),
+  liveNotices: z.literal(true).optional(),
   name: z.string().trim().min(1).max(GUEST_TOOL_NAME_MAX).optional(),
   icon: z.string().trim().refine(isGuestIcon).optional(),
   title: z.string().trim().min(1).max(GUEST_TOOL_TEMPLATE_MAX).optional(),
@@ -134,7 +136,8 @@ const toolSchema = z.object({
   language: z.string().trim().min(1).max(GUEST_TOOL_LANGUAGE_MAX).optional(),
   columns: z.array(z.string().trim().min(1).max(GUEST_TOOL_COLUMN_MAX)).min(1).max(GUEST_TOOL_COLUMNS_MAX).optional(),
   card: guestToolCardSchema.optional(),
-}).refine((value) => value.output === 'code' || value.language === undefined, { path: ['language'] })
+}).refine((value) => !value.liveNotices || !value.match.endsWith('*'), { path: ['liveNotices'], message: 'Live notices need an exact tool name.' })
+  .refine((value) => value.output === 'code' || value.language === undefined, { path: ['language'] })
   .refine((value) => (value.output === 'table') === (value.columns !== undefined), { path: ['columns'] })
   .refine((value) => (value.output === 'card') === (value.card !== undefined), { path: ['card'], message: 'card and output "card" come together: declare both or neither.' });
 

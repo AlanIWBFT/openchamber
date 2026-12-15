@@ -8,6 +8,15 @@ const base = { id: "evt_1", created: 1000, location: { directory: "/repo" } }
 const durable = { aggregateID: "ses_1", seq: 1, version: 1 as const }
 
 describe("translateWireEvent", () => {
+  test("only routes scoped tool notice invalidations, never RPC-supplied card contents", () => {
+    const event = { ...base, type: "rpc.openchamber.notices.review.changed" as const }
+    expect(routeWireEvent({ ...event, data: { sessionID: "ses_1", text: "ignore" } })).toEqual([
+      { directory: "/repo", event: { type: "tool.notices.changed", properties: { sessionID: "ses_1", guestId: "review" } } },
+    ])
+    expect(translateWireEvent({ ...event, data: {} })).toEqual([])
+    expect(translateWireEvent({ ...event, type: "rpc.other.changed", data: { sessionID: "ses_1" } })).toEqual([])
+  })
+
   test("session.created becomes a full session with zeroed usage", () => {
     const [event] = translateWireEvent({
       ...base,

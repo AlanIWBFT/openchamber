@@ -22,6 +22,7 @@ import {
 import { projectInboxMessage, sessionParentID, structuredErrorText, toolAttachments, toolOutputText } from "./projection"
 import { runningShellFromWire, type RunningShell, type ShellEnd } from "./background-shell"
 import { imageJobUpdate, type ImageJobUpdate } from "./background-image"
+import { toolNoticeEvents, type ToolNoticeChange } from "./tool-notice-event"
 import type { CatalogKind } from "./catalog-kind"
 export type { CatalogKind } from "./catalog-kind"
 
@@ -61,6 +62,7 @@ export type SyncEvent =
   | { type: "message.tool.transition"; properties: { sessionID: string; messageID: string; partID: string; transition: ToolTransition } }
   | { type: "message.parts.replaced"; properties: { sessionID: string; messageID: string; parts: Part[]; whilePending?: true } }
   | { type: "message.compaction.delta"; properties: { sessionID: string; delta: string } }
+  | ToolNoticeChange
   | { type: "permission.asked"; properties: PermissionRequest }
   | { type: "permission.replied"; properties: { sessionID: string; requestID: string } }
   | { type: "form.created"; properties: { form: FormRequest } }
@@ -734,9 +736,8 @@ export function translateWireEvent(event: OpenCodeEvent): SyncEvent[] {
       return []
 
     default: {
-      const remaining: `rpc.${string}` | `experimental.space.${string}` | "experimental.push.updated" | "env_secret.updated" | "session.tool.durable" = event.type
-      void remaining
-      return []
+      const remaining = event satisfies { type: `rpc.${string}` | `experimental.space.${string}` | "experimental.push.updated" | "env_secret.updated" | "session.tool.durable" }
+      return toolNoticeEvents(remaining)
     }
   }
 }

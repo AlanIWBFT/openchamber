@@ -258,6 +258,13 @@ generic rendering.
 
 ## Decisions
 
+### Why a tool notice event carries only an address
+
+A replay can arrive after approval. `tool-notice-event.ts` translates the
+guest and session IDs into an invalidation at the plugin's location, even
+when another directory holds the transcript. Only the directory-scoped RPC
+snapshot in `tool-notices.ts` supplies the current text.
+
 ### Why unchanged catalog and form types use domain aliases
 
 Integration, form and permission contracts retain their complete SDK shapes

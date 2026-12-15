@@ -5,6 +5,7 @@ import { isSpaceStopped, refreshSpacesJourney, useSpacesStore } from "@/lib/spac
 import { useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
 import { useMessageQueueStore } from "@/stores/messageQueueStore"
 import { reseedGlobalSessionStatusFromHost } from "./host-session-status-seed"
+import { invalidateToolNotices } from "./live-tool-notices"
 import type { UpstreamStream } from "./upstream-stream"
 
 const refreshDirectoriesOf = (belongs: (directory: string) => boolean, extra: string | null | undefined) => {
@@ -47,4 +48,7 @@ export const followUpstreamStream = (stream: UpstreamStream, runtimeKey: string)
   if (runtimeKey !== getRuntimeKey()) return
   if (stream.kind === "space") followSpaceStream(stream)
   else followNodeStream(stream, runtimeKey)
+  if (stream.status === "gap" || stream.status === "connected") {
+    invalidateToolNotices({ runtimeKey, upstream: stream.kind === "node" ? `node:${stream.nodeId}` : `space:${stream.spaceId}` })
+  }
 }

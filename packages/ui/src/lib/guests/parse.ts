@@ -156,6 +156,7 @@ const guestBlockSchema = z.object({
 
 const guestToolSchema = z.object({
   match: z.string().regex(GUEST_TOOL_MATCH),
+  liveNotices: z.literal(true).optional().catch(undefined),
   name: z.string().trim().min(1).optional(),
   icon: z.string().trim().min(1).optional(),
   title: z.string().trim().min(1).optional(),

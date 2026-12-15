@@ -14,6 +14,18 @@ Bootstrap disposal, stream reconnect and the watchdog share recovery state for t
 
 ## Invariants
 
+- `live-tool-notices.ts` scopes a plugin's pending reminders to a mounted
+  active session, directory, guest and runtime. Each invalidation supersedes
+  its outstanding read. Detached children read RPC snapshots and invalidations
+  at their own location even when a parent holds their transcript. Reconnect
+  fetches the list even after event replay: RPC events are ephemeral. A gap
+  or reconnect on a single upstream refreshes only that upstream's docks.
+  A transient failure preserves the last good list until expiry or disposal.
+  An unavailable RPC or a missing method clears it: a removed plugin or
+  an older host cannot supply live reminders. `useLiveToolNotices` subscribes
+  once per visible dock and opted-in guest. Reopening a session gets a
+  fresh snapshot without polling hidden sessions.
+
 - The event pipeline translates and coalesces wire events without consulting store state. The reducer owns decisions about whether a snapshot already contains a delta, because it sees the state produced by all preceding events.
 - A turn start or end (`session.execution.started|succeeded|failed|interrupted`) reaches the store only when its `durable.seq` is newer than every durable event the pipeline has received for that session. A copy or an earlier turn's end never settles, fails or restarts the current turn, and never shows its error under it.
 - A full part snapshot separates the deltas queued before it from those queued after it. Merging across that boundary lets the snapshot overwrite text received later. A text snapshot that extends or repeats streamed text marks the next delta for overlap removal.

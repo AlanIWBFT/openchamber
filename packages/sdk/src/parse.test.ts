@@ -977,7 +977,7 @@ describe('contributes.tools', () => {
       { match: 'recipe_log', hideInputPreview: true, output: 'card', card: { title: '{output.name}' } },
       { match: 'recipe_explain', inputCode: { field: ' source ', language: 'python' }, hideInputPreview: false },
       { match: 'notes:read', output: 'markdown' },
-      { match: 'plain' },
+      { match: 'plain', liveNotices: true },
       { match: 'svg', icon: 'icons/tool.svg' },
     ];
     const result = withTools(tools);
@@ -1008,6 +1008,8 @@ describe('contributes.tools', () => {
       [{ match: 'x', output: 'json', columns: ['id'] }],
       [{ match: 'x', output: 'table', columns: [] }],
       [{ match: 'x', output: 'table', columns: new Array(17).fill('c') }],
+      [{ match: 'x*', liveNotices: true }],
+      [{ match: 'x', liveNotices: 'true' }],
       [{ match: 'x', inputCode: null }],
       [{ match: 'x', inputCode: { field: 'script' } }],
       [{ match: 'x', inputCode: { language: 'typescript' } }],

@@ -1,6 +1,7 @@
 import React, { act } from 'react';
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { Window } from 'happy-dom';
+import type { Part } from '@/lib/opencode/model';
 
 // React detects input-event support when its DOM renderer is first imported.
 // Give that probe a document, then restore the caller's globals immediately.
@@ -23,6 +24,7 @@ type Call = { kind: 'reply' | 'cancel' | 'send'; sessionID: string; formID: stri
 let calls: Call[] = [];
 let permissionsAnswered: string[] = [];
 let pendingForms: FormRequest[] = [];
+let liveParts: Part[] = [];
 // When set, the recovery view the chat derives its recovered questions from; `closeOnSend` makes a send record its outcome.
 let recoveredView: import('@/sync/recoverable-questions').RecoverableQuestionStoreView | null = null;
 let closeOnSend = false;
@@ -72,10 +74,14 @@ mock.module('@/sync/sync-context', () => ({
   useScopedBlockingForms: () => React.useSyncExternalStore(subscribePendingForms, () => pendingForms),
   useRecoveredQuestions: useDeferredQuestions,
   useSessions: () => [],
+  useSessionStatus: () => ({ type: 'busy' }),
+  useSessionMessagesSelector: <T,>(sessionID: string, _directory: string, select: (messages: { id: string; role: string; time: object }[], state: { part: Record<string, Part[]> }) => T) =>
+    select(sessionID === 'session-1' ? [{ id: 'msg', role: 'assistant', time: {} }] : [], { part: { msg: liveParts } }),
 }));
 mock.module('@/components/icon/Icon', () => ({ Icon: () => null }));
 
 const { FormDock } = await import('./FormDock');
+const { useGuestsStore } = await import('@/lib/guests/store');
 const { FormCard } = await import('./FormCard');
 const { PermissionActions } = await import('./PermissionCard');
 const { usePermissionResponse } = await import('./usePermissionResponse');
@@ -175,9 +181,120 @@ describe('questions in the chat', () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    liveParts = [];
+    useGuestsStore.setState({ guests: [] });
     useConnectionRecoveryStore.setState({ actionsUnavailable: false });
     takeWaitingPageReveal('session-1');
     dom.restore();
+  });
+
+  test('background notices outlive the submitting message and only the enabled exact tool can display one', async () => {
+    const { opencodeClient } = await import('@/lib/opencode/client');
+    const { getRuntimeKey } = await import('@/lib/runtime-switch');
+    const { invalidateToolNotices } = await import('@/sync/live-tool-notices');
+    const guest = { id: 'approval', name: 'Review', icon: 'window', capabilities: { requested: [], granted: [] }, tools: [{ match: 'check', liveNotices: true as const }] };
+    const reminder = { guestId: guest.id, id: 'ticket', text: 'Check this', tool: 'check' };
+    const rpc = spyOn(opencodeClient.getScopedSdkClient('/project').rpc, 'call')
+      .mockResolvedValueOnce({ output: { notices: [reminder, { ...reminder, id: 'other', tool: 'unrelated' }] } })
+      .mockResolvedValueOnce({ output: { notices: [] } })
+      .mockResolvedValueOnce({ output: { notices: [reminder] } });
+    const moved = spyOn(opencodeClient.getScopedSdkClient('/moved').rpc, 'call')
+      .mockResolvedValueOnce({ output: { notices: [reminder, { ...reminder, id: 'next', text: 'Next request' }] } });
+    try {
+      pendingForms = [];
+      useGuestsStore.setState({ guests: [guest] });
+      await render(<FormDock sessionId="session-1" directory="/project" hidden={false} />);
+      const notice = () => dom.container.querySelector('[aria-label="Review"]');
+      expect(notice()?.textContent).toContain('Check this');
+      await act(async () => invalidateToolNotices({ runtimeKey: getRuntimeKey(), directory: '/project', sessionID: 'session-1', guestId: guest.id }));
+      expect(notice()).toBeNull();
+      await act(async () => invalidateToolNotices({ runtimeKey: getRuntimeKey() }));
+      await click(notice()!.querySelector<HTMLButtonElement>(`button[aria-label="${en['dialog.common.actions.close']}"]`)!);
+      await render(<FormDock sessionId="session-1" directory="/moved" hidden={false} />);
+      expect(notice()?.textContent).toContain('Next request');
+      await act(async () => useGuestsStore.setState({ guests: [{ ...guest, enabled: false }] }));
+      await act(async () => invalidateToolNotices({ runtimeKey: getRuntimeKey() }));
+      expect(moved).toHaveBeenCalledTimes(1);
+    } finally {
+      moved.mockRestore();
+      rpc.mockRestore();
+    }
+  });
+
+  test('a detached child reads live notices from its own location while its transcript stays in the parent', async () => {
+    const { opencodeClient } = await import('@/lib/opencode/client');
+    const { useGlobalSessionsStore } = await import('@/stores/useGlobalSessionsStore');
+    const { useProjectsStore } = await import('@/stores/useProjectsStore');
+    const { invalidateToolNotices } = await import('@/sync/live-tool-notices');
+    const sessions = useGlobalSessionsStore.getState();
+    const projects = useProjectsStore.getState();
+    const parent = {
+      id: 'parent', directory: '/project', projectID: 'p', title: 'Parent', time: { created: 1, updated: 1 }, cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    };
+    const child = { ...parent, id: 'child', parentID: parent.id, directory: '/detached' };
+    const guest = { id: 'approval', name: 'Review', icon: 'window', capabilities: { requested: [], granted: [] }, tools: [{ match: 'check', liveNotices: true as const }] };
+    const parentRpc = spyOn(opencodeClient.getScopedSdkClient(parent.directory).rpc, 'call').mockResolvedValue({ output: { notices: [] } });
+    const childRpc = spyOn(opencodeClient.getScopedSdkClient(child.directory).rpc, 'call')
+      .mockResolvedValueOnce({ output: { notices: [{ guestId: guest.id, id: 'child-ticket', tool: 'check', text: 'Child pending' }] } })
+      .mockResolvedValueOnce({ output: { notices: [] } });
+    try {
+      pendingForms = [];
+      useGuestsStore.setState({ guests: [guest] });
+      useProjectsStore.setState({ hasServerSnapshot: true, projects: [{ id: 'p', path: parent.directory }] });
+      useGlobalSessionsStore.setState({ entityById: new Map([[parent.id, parent], [child.id, child]]) });
+      await render(<FormDock sessionId={child.id} directory={parent.directory} hidden={false} />);
+      expect(dom.container.textContent).toContain('Child pending');
+      await act(async () => invalidateToolNotices({ runtimeKey: getRuntimeKey(), directory: child.directory, sessionID: child.id, guestId: guest.id }));
+      expect(dom.container.textContent).not.toContain('Child pending');
+      expect(parentRpc).not.toHaveBeenCalled();
+    } finally {
+      await render(null);
+      parentRpc.mockRestore();
+      childRpc.mockRestore();
+      useGlobalSessionsStore.setState(sessions, true);
+      useProjectsStore.setState(projects, true);
+    }
+  });
+
+  test('tool notices follow live progress, defer to questions and dismiss without submitting the composer or answering a form', async () => {
+    const guest = { id: 'review', name: 'Review', icon: 'window', capabilities: { requested: [], granted: [] }, tools: [{ match: 'check' }] };
+    const running = (id: string, text: string | null): Part => ({
+      id, type: 'tool', callID: id, tool: 'check', sessionID: 'session-1', messageID: 'msg',
+      state: { status: 'running', time: { start: 1 }, input: {}, metadata: { openchamberNotice: text ? { guestId: guest.id, id, text } : null } },
+    });
+    liveParts = [running('a', '<b>First</b>'), running('b', 'Second')];
+    useGuestsStore.setState({ guests: [guest] });
+    let submissions = 0;
+    const dock = (sessionId: string) => (
+      <form onSubmit={(event) => { event.preventDefault(); submissions++; }}>
+        <FormDock sessionId={sessionId} directory="/project" hidden={false} />
+      </form>
+    );
+    const notice = () => dom.container.querySelector<HTMLElement>('[aria-label="Review"]');
+    const dismiss = () => click(notice()!.querySelector<HTMLButtonElement>(`button[aria-label="${en['dialog.common.actions.close']}"]`)!);
+    await render(dock('session-1'));
+    expect(notice()).toBeNull();
+    await act(async () => refreshPendingForms([]));
+    expect(notice()?.textContent).toContain('<b>First</b>');
+    await act(async () => useGuestsStore.setState({ guests: [{ ...guest, enabled: false }] }));
+    expect(notice()).toBeNull();
+    await act(async () => useGuestsStore.setState({ guests: [guest] }));
+    await dismiss();
+    expect({ submissions, calls }).toEqual({ submissions: 0, calls: [] });
+    expect(notice()?.textContent).toContain('Second');
+    await render(dock('session-2'));
+    expect(notice()).toBeNull();
+    await render(dock('session-1'));
+    expect(notice()?.textContent).toContain('Second');
+    liveParts = [liveParts[0], running('b', null)];
+    await act(async () => useGuestsStore.setState({ guests: [guest] }));
+    expect(notice()).toBeNull();
+    // Closing other requests must not bring the first one back while it is still pending.
+    liveParts = [liveParts[0], ...Array.from({ length: 50 }, (_, i) => running(String(i), `Pending ${i}`))];
+    await act(async () => useGuestsStore.setState({ guests: [guest] }));
+    for (let i = 0; i < 50; i++) await dismiss();
+    expect(notice()?.textContent).toBeUndefined();
   });
 
   test('a disconnect leaves a form editable but blocks submitting and answering permission shortcuts', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { opencodeClient } from "@/lib/opencode/client"
 import type { Session } from "@/lib/opencode/model"
 import { isDirectoryOffline } from "@/lib/locations/liveness"
@@ -10,6 +10,7 @@ import { readUpstreamStream } from "./upstream-stream"
 import { followUpstreamStream } from "./upstream-stream-follow"
 import { resetGlobalBlockingRequests, useGlobalBlockingRequestsStore } from "./global-blocking-requests"
 import { seedGlobalSessionStatusFromHost } from "./host-session-status-seed"
+import { observeToolNotices } from "./live-tool-notices"
 
 describe("readUpstreamStream", () => {
   test("reads a machine's stream announcement and refuses a malformed one", () => {
@@ -68,6 +69,33 @@ describe("following a machine's stream", () => {
     expect(isDirectoryOffline(machineDirectory)).toBe(false)
     expect(refreshedDirectories).toEqual([[machineDirectory]])
     expect(refreshedQueues).toEqual([`node:${MACHINE}`])
+  })
+
+  test("a machine stream gap and reconnect refresh only that machine's live notices", async () => {
+    const runtimeKey = getRuntimeKey()
+    const scope = { runtimeKey, directory: machineDirectory, sessionID: "child", guestId: "review" }
+    const item = { id: "one", guestId: scope.guestId, tool: "check", text: "pending" }
+    useGlobalSessionsStore.setState({ sessionsByDirectory: new Map(), refreshSessionHead: async () => true })
+    useMessageQueueStore.setState({ refreshUpstreamQueue: async () => undefined })
+    opencodeClient.getHostSessionStatusSnapshot = async () => null
+    const rpc = spyOn(opencodeClient.getScopedSdkClient(machineDirectory).rpc, "call")
+      .mockResolvedValueOnce({ output: { notices: [] } })
+      .mockResolvedValueOnce({ output: { notices: [item] } })
+      .mockResolvedValueOnce({ output: { notices: [] } })
+    const seen: number[] = []
+    const close = observeToolNotices(scope, (notices) => seen.push(notices.length))
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      followUpstreamStream({ kind: "node", nodeId: "123456789abc", status: "gap" }, runtimeKey)
+      followUpstreamStream({ kind: "node", nodeId: MACHINE, status: "connected", wasReady: true }, runtimeKey)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      followUpstreamStream({ kind: "node", nodeId: MACHINE, status: "gap" }, runtimeKey)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(seen).toEqual([0, 1, 0])
+    } finally {
+      close()
+      rpc.mockRestore()
+    }
   })
 
   test("a request from a session created during a drop appears after the machine list commits", async () => {

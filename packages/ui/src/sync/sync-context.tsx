@@ -9,7 +9,6 @@ import { useGlobalSyncStore } from "./global-sync-store"
 import { ChildStoreManager, type DirectoryBootstrapContext, type DirectoryStore } from "./child-store"
 import { bootstrapGlobal, bootstrapDirectory } from "./bootstrap"
 import { updateChangedStreamingSessions, updateStreamingState } from "./streaming"
-import { runBackgroundNetworkTask } from "@/lib/background-network"
 import { noteDeferredAnswersLoaded } from "./recoverable-questions"
 import { setActionRefs } from "./session-actions"
 import { subscribeSessionAdmission } from "./session-admission"
@@ -47,7 +46,6 @@ import { applyGlobalSessionStatusSnapshot, getDirectoryOwnedSessionIds, useGloba
 import { settledPageKeys, useGlobalBlockingRequestsStore } from "./global-blocking-requests"
 import { requestHostTurnStarts } from "./host-session-status-seed"
 import { setHostTurnStartRequester } from "./session-activity-timing"
-import { refreshBackgroundImages } from "./background-images"
 import { CHAT_LOCATION_RELEASE_DELAY_MS, PROJECT_LOCATION_RELEASE_DELAY_MS, WORKTREE_LOCATION_RELEASE_DELAY_MS, createRealLocationRelease, directoryUse, isWorktreeDirectory, type LocationRelease } from "./location-release"
 import { subscribeSessionAssistSettled } from "./pending-session-assists"
 import { useWorkflowRunsStore } from "@/lib/workflows/store"
@@ -73,7 +71,7 @@ import { recoverDirectoriesAfterGap, resyncDirectoryAfterReconnect, reconcileAct
 import { resyncBlockingRequestsForActiveDirectory, resyncDetachedChildRequests } from "./blocking-request-recovery"
 import { dormantLocations, wakeDormantLocations } from "./dormant-locations"
 import { isUiFocused } from "./surface-notifications"
-import { handleEvent } from "./sync-event-dispatch"
+import { handleEvent, refreshLiveSnapshotsOnConnect } from "./sync-event-dispatch"
 import { applyControlStreamOnlyEvent } from "./sync-control-events"
 import { createDirectoryEventBatch, publishDirectoryEventBatch } from "./directory-event-batch"
 import { dropCachedSessionMessageRecordsSnapshots } from "./session-message-records"
@@ -596,8 +594,7 @@ export function SyncProvider(props: {
         }
         void useMessageQueueStore.getState().resync().catch(() => undefined)
         renewWatchedFiles()
-        void runBackgroundNetworkTask(() => refreshBackgroundImages(() => opencodeClient.listRunningImageJobs()))
-          .catch(() => undefined)
+        refreshLiveSnapshotsOnConnect(runtimeKey, "all")
         useConfigStore.setState({
           isConnected: true,
           hasEverConnected: true,
