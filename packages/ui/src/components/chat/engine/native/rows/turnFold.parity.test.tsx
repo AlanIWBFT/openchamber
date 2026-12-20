@@ -14,6 +14,7 @@ import { getDefaultTheme } from '@/lib/theme/themes';
 import type { AssistantMessage, Part, ToolPart } from '@/lib/opencode/model';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useBackgroundShellsStore } from '@/sync/background-shells';
 import { SyncProvider } from '@/sync/sync-context';
 import { ChatColumnSessionContext } from '../../../chatColumnSession';
 import { projectTurnRecords } from '../../../lib/turns/projectTurnRecords';
@@ -512,8 +513,8 @@ test('the Activity summary keeps its file counts through settlement and reopenin
 });
 
 const runningShell = {
-    timers: 1,
-    name: 'a running shell row that is not the live tail',
+    timers: 0,
+    name: 'a foreground shell row that is not the live tail',
     row: (): RenderRow => {
         const message: ChatMessageEntry = {
             info: { id: 'shell', sessionID: sessionId, role: 'assistant', agent: 'build', providerID: 'provider', modelID: 'model', time: { created } },
@@ -554,7 +555,7 @@ const liveScenarios = [
     runningShell,
 ];
 
-async function mountLive(scenario: (typeof liveScenarios)[number], animatedIndicators = true) {
+async function mountLive(scenario: Pick<typeof runningShell, 'row' | 'env'>, animatedIndicators = true) {
     const animated = useSessionDisplayStore.getState().animatedActivityIndicators;
     useSessionDisplayStore.setState({ animatedActivityIndicators: animatedIndicators });
     await drawRows([]);
@@ -634,8 +635,23 @@ for (const scenario of liveScenarios) {
     });
 }
 
-test(`${runningShell.name} releases its duration ticker while its transcript is hidden, with animated indicators off`, async () => {
-    const live = await mountLive(runningShell, false);
+test('a background shell releases its duration ticker while its transcript is hidden, with animated indicators off', async () => {
+    const shellID = 'sh_fold';
+    const input = { command: 'sleep 600', description: 'Sleeping' };
+    const live = await mountLive({
+        env: runningShell.env,
+        row: (): RenderRow => {
+            const message = assistant('shell', [{
+                type: 'tool', tool: 'shell', id: 'shell-run', callID: 'shell-run', sessionID: sessionId, messageID: 'shell',
+                state: { status: 'completed', input, output: '', metadata: { status: 'running', shellID }, time: { start: created, end: completed } },
+            }]);
+            return { kind: 'ungrouped', key: 'msg:shell', entry: { kind: 'ungrouped', key: 'msg:shell', message } };
+        },
+    }, false);
+    const { byId } = useBackgroundShellsStore.getState();
+    useBackgroundShellsStore.setState({ byId: new Map([[shellID, {
+        id: shellID, sessionID: sessionId, directory, command: input.command, file: '', startedAt: created, background: true,
+    }]]) });
     const setInterval = spyOn(window, 'setInterval');
     const clearInterval = spyOn(window, 'clearInterval');
     const running = () => setInterval.mock.calls.length - clearInterval.mock.calls.length;
@@ -654,5 +670,6 @@ test(`${runningShell.name} releases its duration ticker while its transcript is 
         setInterval.mockRestore();
         clearInterval.mockRestore();
         await live.release();
+        useBackgroundShellsStore.setState({ byId });
     }
 });

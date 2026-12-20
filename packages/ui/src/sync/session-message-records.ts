@@ -169,13 +169,14 @@ const hasTaskSessionIdentityChange = (previous: Part[], current: Part[] | undefi
   return previousTaskCount !== currentTaskCount
 }
 
-const cancelledShellReports = (part: ToolPart) => {
-  const reports = part.tool === "cancel" && part.state.status === "completed" ? part.state.metadata?.cancelledShellReports : undefined
+const inlineShellReports = (part: ToolPart) => {
+  if (part.state.status !== "completed") return
+  const reports = part.tool === "cancel" ? part.state.metadata?.cancelledShellReports : part.tool === "wait" ? part.state.metadata?.shellReports : undefined
   return Array.isArray(reports) && reports.length ? reports : undefined
 }
 
 const isShownPart = (part: Part): boolean => part.type === "text" ? !isInvisibleText(part.text)
-  : part.type === "tool" && (isShownInPlace(part.tool, part.state) || cancelledShellReports(part) !== undefined)
+  : part.type === "tool" && (isShownInPlace(part.tool, part.state) || inlineShellReports(part) !== undefined)
 
 const hasMessageStructureChange = (previous: Part[], current: Part[] | undefined): boolean => {
   if (previous === current) return false
@@ -186,7 +187,7 @@ const hasMessageStructureChange = (previous: Part[], current: Part[] | undefined
     const next = after[index]
     return part.id !== next.id || part.type !== next.type
       || (part.type === "text" && next.type === "text" && hasUiBlock(part.text) !== hasUiBlock(next.text))
-      || (part.type === "tool" && next.type === "tool" && (part.state.status !== next.state.status || cancelledShellReports(part) !== cancelledShellReports(next)))
+      || (part.type === "tool" && next.type === "tool" && (part.state.status !== next.state.status || inlineShellReports(part) !== inlineShellReports(next)))
   })
 }
 

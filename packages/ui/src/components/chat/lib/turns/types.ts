@@ -9,6 +9,7 @@ export interface ChatMessageEntry {
 export interface ShellFileReport {
     files: JsonValue[];
     truncated: boolean;
+    durationMs?: number;
 }
 
 export interface FileReportContext {

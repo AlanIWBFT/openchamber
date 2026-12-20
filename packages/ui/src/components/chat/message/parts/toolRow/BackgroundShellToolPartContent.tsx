@@ -1,8 +1,7 @@
 import React from 'react';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useSessionMessages } from '@/sync/sync-context';
-import { useRunningShell } from '@/sync/background-shells';
-import { useForegroundShellStopping } from '../foregroundShellStop';
+import { useBackgroundShellsStore, useRunningShell } from '@/sync/background-shells';
 import { findShellCancellation, findShellCompletion } from '@/lib/opencode/background-shell';
 import { opencodeClient } from '@/lib/opencode/client';
 import { toast } from '@/components/ui';
@@ -16,22 +15,39 @@ export const BackgroundShellToolPartContent: React.FC<ToolRowControllerProps & {
     const { t } = useI18n();
     const directory = useEffectiveDirectory();
     const running = useRunningShell(shellID);
+    const ended = useBackgroundShellsStore((state) => {
+        const shell = state.ended.get(shellID);
+        return shell?.status === 'unknown' ? undefined : shell;
+    });
     const messages = useSessionMessages(props.part.sessionID, directory);
     const completion = React.useMemo(() => findShellCompletion(messages, shellID), [messages, shellID]);
     const cancellation = React.useMemo(() => findShellCancellation(messages, shellID), [messages, shellID]);
     const isRunning = !completion && running !== undefined;
-    const liveOutput = useShellOutput(shellID, running?.directory, isRunning && props.isExpanded);
+    const script = props.part.tool === 'execute';
+    const liveOutput = useShellOutput(shellID, running?.directory, !script && isRunning && props.isExpanded);
     const [stopping, setStopping] = React.useState(false);
-    const stoppedFromForeground = useForegroundShellStopping(shellID);
 
     const phase = React.useMemo((): BackgroundShellPhase => {
-        if (isRunning) return { kind: 'running', output: liveOutput };
+        if (isRunning) return { kind: 'running', output: liveOutput, startedAt: running.startedAt };
         if (cancellation) {
-            return { kind: 'stopped', endedAt: completion?.endedAt ?? cancellation.stoppedAt, notice: t('chat.toolPart.background.stoppedNotice') };
+            return {
+                kind: 'stopped',
+                endedAt: completion?.endedAt ?? cancellation.stoppedAt,
+                durationMs: completion?.durationMs,
+                notice: t('chat.toolPart.background.stoppedNotice'),
+            };
         }
         return completion ? { kind: 'finished', completion } : { kind: 'unknown' };
-    }, [cancellation, completion, isRunning, liveOutput, t]);
-    const part = React.useMemo(() => toBackgroundShellPart(props.part, phase), [phase, props.part]);
+    }, [cancellation, completion, isRunning, liveOutput, running, t]);
+    const part = React.useMemo(() => toBackgroundShellPart(props.part, phase, ended), [ended, phase, props.part]);
+    const state = props.part.state;
+    const elapsed = state.status === 'completed' ? state.metadata?.shellDurationMs : undefined;
+    const start = running?.startedAt ?? ended?.startedAt ?? ('time' in state ? state.time.start : undefined);
+    const duration = completion?.durationMs ?? elapsed;
+    const end = ended?.endedAt ?? completion?.endedAt ?? cancellation?.stoppedAt;
+    const shellTime = start === undefined ? undefined : isRunning ? { start }
+        : typeof duration === 'number' ? { start, end: start + duration }
+        : end === undefined ? undefined : { start, end: Math.max(start, end) };
 
     const stop = React.useCallback(() => {
         if (!running) return;
@@ -49,11 +65,11 @@ export const BackgroundShellToolPartContent: React.FC<ToolRowControllerProps & {
     return (
         <Content
             {...props}
-            part={part}
+            part={script ? props.part : part}
             header={{
-                label: phase.kind === 'stopped' ? 'stopped' : 'background',
-                durationUnknown: phase.kind === 'unknown',
-                stop: isRunning && !stopping && !stoppedFromForeground ? { onStop: stop, ariaLabel: t('chat.toolPart.background.stop') } : undefined,
+                label: phase.kind === 'stopped' ? 'stopped' : undefined,
+                shellTime,
+                stop: isRunning && !stopping ? { onStop: stop, ariaLabel: t('chat.toolPart.background.stop') } : undefined,
             }}
         />
     );

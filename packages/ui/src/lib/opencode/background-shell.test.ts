@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { OpenCode } from "@opencode/client"
 
 import {
   findShellCancellation,
@@ -8,6 +9,7 @@ import {
   readBackgroundShellID,
   readShellCompletion,
   runningShellFromWire,
+  runningShellSnapshot,
   shellCompletionFailed,
   shellTitleFromCallInput,
 } from "./background-shell"
@@ -71,6 +73,12 @@ describe("readShellCompletion", () => {
     })
   })
 
+  test("keeps the measured runtime separate from the delivery timestamp", () => {
+    const message = completion()
+    message.metadata = { ...message.metadata, wallTimeSeconds: 1.001 }
+    expect(readShellCompletion(message)).toMatchObject({ durationMs: 1001, endedAt: 5000 })
+  })
+
   test("unwraps the background-result envelope OpenCode 2.4 sends, and only a shell one", () => {
     const text = '<background-result kind="shell" id="job_1" state="completed" command="sleep 1">\n5 minutes elapsed\n</background-result>'
     expect(readShellCompletion(completion({ text }))?.output).toBe("5 minutes elapsed")
@@ -130,6 +138,21 @@ describe("runningShellFromWire", () => {
   test("drops exited commands and commands without a session", () => {
     expect(runningShellFromWire({ ...info, status: "exited" })).toBeUndefined()
     expect(runningShellFromWire({ ...info, metadata: {} })).toBeUndefined()
+  })
+
+  test("reconnect keeps explicit background evidence when the job list fails", async () => {
+    const client = OpenCode.make({
+      baseUrl: "http://opencode.test",
+      fetch: async (request) => {
+        const url = new URL(request instanceof Request ? request.url : request.toString())
+        if (url.pathname === "/api/experimental/job") return new Response(null, { status: 503 })
+        return Response.json({ location: { directory: "/repo" }, data: [
+          info, { ...info, id: "sh_bg", metadata: { ...info.metadata, background: true } },
+        ] })
+      },
+    })
+    const snapshot = await runningShellSnapshot(client, "/repo")
+    expect([...snapshot.background]).toEqual(["sh_bg"])
   })
 })
 

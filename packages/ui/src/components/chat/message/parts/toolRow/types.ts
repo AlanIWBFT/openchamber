@@ -21,6 +21,7 @@ export interface ToolPartProps {
 export type ToolRowHeader = {
     label?: 'background' | 'stopped';
     durationUnknown?: boolean;
+    shellTime?: { start: number; end?: number };
     stop?: { onStop: () => void; ariaLabel: string };
 };
 

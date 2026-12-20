@@ -3,6 +3,7 @@ import { normalizeParts } from '../message/partUtils';
 import type { ChatMessageEntry, FileReportContext, ShellFileReport } from './turns/types';
 import type { JsonValue, Part, ToolPart } from '@/lib/opencode/model';
 import { SHELL_FILE_REPORT } from '@/lib/opencode/tools';
+import { readBackgroundShellID } from '@/lib/opencode/background-shell';
 import { isRecord } from '@/lib/utils';
 
 const baseline = z.object({ baselineID: z.string(), status: z.string() });
@@ -17,9 +18,10 @@ const shellReport = (files: JsonValue | undefined, truncated: JsonValue | undefi
 export const completedFileReports = (messages: readonly ChatMessageEntry[]): FileReportContext | undefined => {
     const jobs = new Map<string, ShellFileReport>();
     const manual = new Set<string>();
-    const rememberJob = (id: JsonValue | undefined, files: JsonValue | undefined, truncated: JsonValue | undefined) => {
+    const rememberJob = (id: JsonValue | undefined, files: JsonValue | undefined, truncated: JsonValue | undefined, seconds?: JsonValue) => {
         const report = shellReport(files, truncated);
-        if (!report.files.length && !report.truncated) return;
+        if (typeof seconds === 'number' && seconds >= 0) report.durationMs = Math.round(seconds * 1000);
+        if (!report.files.length && !report.truncated && report.durationMs === undefined) return;
         const job = jobIDSchema.parse(id);
         if (job !== undefined) jobs.set(job, report);
     };
@@ -32,10 +34,10 @@ export const completedFileReports = (messages: readonly ChatMessageEntry[]): Fil
         if (info.role !== 'assistant') continue;
         for (const part of parts) {
             if (part?.type !== 'tool' || part.state.status !== 'completed') continue;
-            if (part.tool === 'cancel') {
-                const reports = part.state.metadata?.cancelledShellReports;
+            if (part.tool === 'cancel' || part.tool === 'wait') {
+                const reports = part.tool === 'cancel' ? part.state.metadata?.cancelledShellReports : part.state.metadata?.shellReports;
                 if (Array.isArray(reports)) for (const report of reports) {
-                    if (isRecord(report) && !Array.isArray(report)) rememberJob(report.jobID, report.files, report.shellFilesTruncated);
+                    if (isRecord(report) && !Array.isArray(report)) rememberJob(report.jobID, report.files, report.shellFilesTruncated, report.wallTimeSeconds);
                 }
             }
             if (part.tool !== 'post_patch') continue;
@@ -56,7 +58,7 @@ const reportOwner = (part: Part): part is ToolPart =>
 const reportFor = (part: ToolPart, reports?: FileReportContext) => {
     if (part.state.status !== 'completed' && part.state.status !== 'error') return;
     const metadata = part.state.metadata;
-    const job = jobIDSchema.parse(metadata?.jobID ?? (part.tool === 'shell' ? metadata?.shellID : undefined));
+    const job = jobIDSchema.parse(metadata?.jobID ?? (part.tool === 'shell' ? metadata?.shellID : readBackgroundShellID(part)));
     const saved = job !== undefined ? reports?.jobs.get(job) : undefined;
     const files = (part.tool === 'shell' ? metadata?.files : metadata?.shellFiles)
         ?? (part.tool === 'shell' && part.state.status === 'error' ? metadata?.shellFiles : undefined);
@@ -86,7 +88,7 @@ const sameReports = (a?: FileReportContext, b?: FileReportContext) => a === b ||
     a.jobs.size === b.jobs.size && a.manual.size === b.manual.size &&
     [...a.jobs].every(([id, report]) => {
         const other = b.jobs.get(id);
-        return other?.files === report.files && other.truncated === report.truncated;
+        return other?.files === report.files && other.truncated === report.truncated && other.durationMs === report.durationMs;
     }) && [...a.manual].every((id) => b.manual.has(id)));
 
 const normalizedMessageBySource = new WeakMap<ChatMessageEntry, ChatMessageEntry>();
@@ -103,6 +105,9 @@ export const getNormalizedMessageForDisplay = (message: ChatMessageEntry, comple
         const entry = reportFor(part, reports);
         if (!entry) continue;
         const { report, end } = entry;
+        if (report.durationMs !== undefined && part.state.status === 'completed' && part.state.metadata?.shellDurationMs !== report.durationMs) {
+            parts[parts.length - 1] = { ...part, state: { ...part.state, metadata: { ...part.state.metadata, shellDurationMs: report.durationMs } } };
+        }
         const files = !reports?.manual.size ? report.files : report.files.filter((file) => {
             const id = baselineID(file);
             return !id || !reports.manual.has(id);

@@ -102,6 +102,7 @@ const rememberSettledInBackground = (shellID: string): void => {
 };
 
 const backgroundedShellID = (payload: SyncEvent): string | undefined => {
+  if (payload.type === 'shell.backgrounded') return payload.properties.shellID;
   if (payload.type !== 'message.tool.transition') return undefined;
   const { transition } = payload.properties;
   if (transition.kind !== 'success' || transition.metadata?.shellID === undefined) return undefined;
@@ -163,36 +164,9 @@ const sameShell = (left: TrackedShell | undefined, right: TrackedShell): boolean
   && left.title === right.title
 );
 
-type SettleOutcome = 'background' | 'ended';
-type SettleWaiter = { resolve: (outcome: SettleOutcome) => void; reject: (error: Error) => void };
-type ShellSettleWait = { settled: Promise<SettleOutcome>; cancel: () => void };
-const settleWaiters = new Map<string, SettleWaiter>();
-
-
-export const waitForShellSettle = (shellID: string, timeoutMs: number): ShellSettleWait => {
-  settleWaiters.get(shellID)?.reject(new Error('Replaced by a newer wait for the same command.'));
-  let cancel = (): void => {};
-  const settled = new Promise<SettleOutcome>((resolve, reject) => {
-    const finish = (settle: () => void) => {
-      clearTimeout(timer);
-      if (settleWaiters.get(shellID) === waiter) settleWaiters.delete(shellID);
-      settle();
-    };
-    const waiter: SettleWaiter = {
-      resolve: (outcome) => finish(() => resolve(outcome)),
-      reject: (error) => finish(() => reject(error)),
-    };
-    const timer = setTimeout(() => waiter.reject(new Error('The command did not move to the background in time.')), timeoutMs);
-    settleWaiters.set(shellID, waiter);
-    cancel = () => waiter.reject(new Error('Cancelled.'));
-  });
-  return { settled, cancel };
-};
-
 export const applyBackgroundShellEvents = (rawDirectory: string, payloads: readonly SyncEvent[]): void => {
   let draft: Map<string, TrackedShell> | null = null;
   const ended: EndedShell[] = [];
-  const settled: Array<[string, SettleOutcome]> = [];
   const current = (): ReadonlyMap<string, TrackedShell> => draft ?? useBackgroundShellsStore.getState().byId;
   for (const payload of payloads) {
     if (payload.type === 'shell.started') {
@@ -219,7 +193,6 @@ export const applyBackgroundShellEvents = (rawDirectory: string, payloads: reado
       const { shellID, end, endedAt } = payload.properties;
       touch(shellID);
       settledInBackground.delete(shellID);
-      if (settleWaiters.has(shellID)) settled.push([shellID, 'ended']);
       const tracked = current().get(shellID);
       if (!tracked) continue;
       draft ??= new Map(current());
@@ -255,7 +228,6 @@ export const applyBackgroundShellEvents = (rawDirectory: string, payloads: reado
     }
     const backgroundedID = backgroundedShellID(payload);
     if (backgroundedID === undefined) continue;
-    if (settleWaiters.has(backgroundedID)) settled.push([backgroundedID, 'background']);
     const tracked = current().get(backgroundedID);
     if (!tracked) {
       rememberSettledInBackground(backgroundedID);
@@ -266,10 +238,9 @@ export const applyBackgroundShellEvents = (rawDirectory: string, payloads: reado
     draft.set(backgroundedID, { ...tracked, background: true });
   }
   if (draft) publish(draft, ended.length > 0 ? withEnded(useBackgroundShellsStore.getState().ended, ended) : null);
-  for (const [shellID, outcome] of settled) settleWaiters.get(shellID)?.resolve(outcome);
 };
 
-export const replaceDirectoryShells = (rawDirectory: string, shells: readonly RunningShell[], since: number): void => {
+export const replaceDirectoryShells = (rawDirectory: string, shells: readonly RunningShell[], since: number, background?: ReadonlySet<string>): void => {
   const directory = normalizeDirectory(rawDirectory);
   const state = useBackgroundShellsStore.getState();
   let draft: Map<string, TrackedShell> | null = null;
@@ -290,7 +261,7 @@ export const replaceDirectoryShells = (rawDirectory: string, shells: readonly Ru
     const shell: TrackedShell = {
       ...listedShell,
       directory,
-      background: existing?.background ?? true,
+      background: existing?.background || settledInBackground.has(listedShell.id) || background?.has(listedShell.id) === true,
     };
     if (title) shell.title = title;
     if (sameShell(existing, shell)) continue;
@@ -298,20 +269,19 @@ export const replaceDirectoryShells = (rawDirectory: string, shells: readonly Ru
     draft.set(shell.id, shell);
   }
   if (draft) publish(draft, ended.length > 0 ? withEnded(state.ended, ended) : null);
-  for (const shell of ended) settleWaiters.get(shell.id)?.resolve('ended');
 };
 
 export const backgroundShellRevision = (): number => revision;
 
 export const refreshBackgroundShells = async (
   directory: string,
-  listRunningShells: (directory: string) => Promise<{ directory: string; shells: RunningShell[] }>,
+  listRunningShells: (directory: string) => Promise<{ directory: string; shells: RunningShell[]; background?: ReadonlySet<string> }>,
 ): Promise<void> => {
   const startedGeneration = generation;
   const since = revision;
   const listed = await listRunningShells(directory);
   if (startedGeneration !== generation) return;
-  replaceDirectoryShells(listed.directory, listed.shells, since);
+  replaceDirectoryShells(listed.directory, listed.shells, since, listed.background);
 };
 
 export const directoriesWithRunningShells = (): string[] => {
@@ -345,7 +315,6 @@ export const resetBackgroundShells = (): void => {
   settledInBackground.clear();
   titlesByCallID.clear();
   stopNoted.clear();
-  for (const waiter of [...settleWaiters.values()]) waiter.reject(new Error('The runtime changed.'));
   useBackgroundShellsStore.setState({ byId: new Map(), sessionIds: EMPTY_SESSION_IDS, ended: new Map() });
 };
 

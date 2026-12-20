@@ -154,6 +154,7 @@ Sections: Runtimes and backends, Platform scope, Localization, Composer, Chat, S
 
 ## Agent tools
 
+- A shell row shows elapsed time and offers Stop only once the command moves to the background. The timer marks that change without repeating a background label on every long command. When the command ends, the final duration stays and Stop disappears (local fork decision, 2026-12).
 - A shell command's observed file changes get their own Changes row beside the command, so folding the command group leaves the report visible. The session still records only the tool the model called (local fork decision, 2026-12).
 
 - Code Mode stays on for every model, with no setting to turn it off and no per-category toggles (#6608). Per-tool on and off settings stay. A model that struggles gets clearer session guidance.

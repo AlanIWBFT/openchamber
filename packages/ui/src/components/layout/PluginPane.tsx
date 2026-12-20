@@ -98,7 +98,6 @@ import { opencodeClient } from '@/lib/opencode/client';
 import { usePluginPaneActionBinding } from '@/hooks/usePluginPaneActionBinding';
 import { useGuestPaneSession } from '@/hooks/useGuestPaneSession';
 import { useGuestStatusSummary } from '@/hooks/useGuestStatusSummary';
-import { isForegroundShellStopping } from '@/components/chat/message/parts/foregroundShellStop';
 import { GuestPopover } from './GuestPopover';
 import { GuestPopoverSheet } from './GuestPopoverSheet';
 import { DockedPanelSurfaceContext } from '@/hooks/usePageColors';
@@ -592,7 +591,6 @@ export const PluginPane: React.FC<PluginPaneProps> = ({
           requireShells();
           const shell = useBackgroundShellsStore.getState().byId.get(shellId);
           if (!shell) throw new HostRequestError('NOT_FOUND', 'That shell is not running.');
-          if (isForegroundShellStopping(shellId)) throw new HostRequestError('HOST_REJECTED', 'That shell is already being stopped.');
           const session = useGlobalSessionsStore.getState().entityById.get(shell.sessionID);
           await opencodeClient.stopBackgroundShells({
             sessionID: shell.sessionID,

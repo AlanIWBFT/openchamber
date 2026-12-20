@@ -66,7 +66,7 @@ import {
 } from "./model"
 import { ascendingId } from "./ids"
 import { matchSkillMentions, type SkillAttachmentRef, type SkillMentions } from "./skill-mentions"
-import { runningShellFromWire, shellCancellationNote, type RunningShell, type ShellToStop } from "./background-shell"
+import { runningShellSnapshot, shellCancellationNote, type ShellToStop } from "./background-shell"
 import { runningMediaJobs, type RunningMediaJob } from "./background-image"
 import { uploadTempFiles, type TempFileResult, type TempFileSource, type TempFileOptions } from "./temp-files"
 import { subagentCancellationNote } from "./subagent-run"
@@ -1517,12 +1517,8 @@ class OpencodeService {
       .then(runningMediaJobs, error => isOpencodeNotFound(error) ? null : Promise.reject(error))
   }
 
-  async listRunningShells(directory: string): Promise<{ directory: string; shells: RunningShell[] }> {
-    const response = await call("shell.list", () => this.clientFor(directory).shell.list())
-    return {
-      directory: response.location.directory ?? directory,
-      shells: response.data.flatMap((info) => runningShellFromWire(info) ?? []),
-    }
+  async listRunningShells(directory: string) {
+    return call("shell.list", () => runningShellSnapshot(this.clientFor(directory), directory))
   }
 
   async readShellOutput(

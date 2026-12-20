@@ -6,7 +6,7 @@ import { Window as HappyWindow } from 'happy-dom';
 import { OpenCode } from '@opencode/client';
 import { I18nProvider, useI18n } from '@/lib/i18n';
 import { SyncProvider } from '@/sync/sync-context';
-import { useBackgroundShellsStore } from '@/sync/background-shells';
+import { applyBackgroundShellEvents, useBackgroundShellsStore } from '@/sync/background-shells';
 import type { Agent, ToolPart as ToolPartData, ToolInput, Metadata } from '@/lib/opencode/model';
 import { selectConfigAgentsForDirectory, useConfigStore } from '@/stores/useConfigStore';
 import { useGuestsStore } from '@/lib/guests/store';
@@ -379,6 +379,7 @@ test('native tool rows match React markup and keep tool interactions on their or
                                     expect(view.element.textContent).not.toContain('No output produced');
                                     if (isExpanded) expect(view.element.textContent).toContain('Check again.');
                                 }
+                                if (part.tool === 'shell') expect(view.element.querySelector('.tabular-nums')).toBeNull();
                                 if (part.tool === 'parity_catalog_list' && isExpanded) {
                                     expect(view.element.querySelector('.tool-input-surface code')?.textContent).toBe(catalogQuery);
                                     expect(view.element.querySelector('.tool-input-text')).toBeNull();
@@ -451,7 +452,7 @@ test('native tool rows match React markup and keep tool interactions on their or
             });
             try {
                 useBackgroundShellsStore.setState({ byId: new Map([[shellID, {
-                    id: shellID, sessionID: shell.sessionID, directory: '/repo', command: 'pwd', file: '', startedAt, background: true,
+                    id: shellID, sessionID: shell.sessionID, directory: '/repo', command: 'pwd', file: '', startedAt: startedAt + 4_000, background: true,
                 }]]) });
                 const context = await render(<ToolPart {...shellInput} isExpanded={false} onToggle={() => {}} isMobile />);
                 const view = createExpandableToolRow(shellInput, context);
@@ -459,14 +460,23 @@ test('native tool rows match React markup and keep tool interactions on their or
                     await attach(view.element);
                     expectParity(view.element, 'running background shell');
                     const duration = view.element.querySelector('.tabular-nums')?.firstChild;
-                    expect(duration?.textContent).toBe('10s');
+                    expect(duration?.textContent).toBe('6s');
+                    expect(view.element.textContent).not.toContain(context.i18n.t('chat.toolPart.background.label'));
                     expect(view.element.querySelector('button')?.getAttribute('aria-label')).toBe(context.i18n.t('chat.toolPart.background.stop'));
                     expect(tooltipLabels(view.element)).toEqual([context.i18n.t('chat.toolPart.background.stop')]);
                     expect(hub.getSnapshot()).toHaveLength(1);
                     now += 3_000;
                     await act(async () => { for (const tick of timers.values()) tick(); });
-                    expect(duration?.textContent).toBe('13s');
+                    expect(duration?.textContent).toBe('9s');
                     expectParity(view.element, 'running background shell after a clock tick');
+                    now += 400;
+                    await act(async () => applyBackgroundShellEvents('/repo', [{
+                        type: 'shell.ended', properties: { shellID, end: { kind: 'exited', status: 'exited', exit: 0 }, endedAt: now },
+                    }]));
+                    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+                    expectParity(view.element, 'exited before result delivery');
+                    expect(view.element.querySelector('.tabular-nums')?.textContent).toBe('9.4s');
+                    expect(timers.size).toBe(0);
                 } finally {
                     await unmount(view);
                     await render(null);

@@ -1,8 +1,10 @@
 
+import type { OpenCodeClient } from "@opencode/client"
 import { z } from "zod"
 
 import { unwrapBackgroundResult } from "./background-result"
 import type { Message, Metadata, ToolInput, ToolPart } from "./model"
+import { scriptCalls } from "./script-calls"
 
 export type RunningShell = {
   id: string
@@ -12,6 +14,22 @@ export type RunningShell = {
   startedAt: number
   callID?: string
   title?: string
+}
+
+export async function runningShellSnapshot(client: OpenCodeClient, directory: string) {
+  const response = await client.shell.list()
+  const background = new Set<string>()
+  const shells = response.data.flatMap((info) => {
+    const shell = runningShellFromWire(info)
+    if (!shell) return []
+    if (info.metadata.background === true) background.add(shell.id)
+    return shell
+  })
+  if (shells.length > background.size) {
+    const jobs = await client.experimental.job.list({ kind: "shell", status: "running" }).catch(() => undefined)
+    if (jobs) for (const job of jobs) if (job.kind === "shell") background.add(job.shellID)
+  }
+  return { directory: response.location.directory ?? directory, shells, background }
 }
 
 export type ShellEnd =
@@ -26,6 +44,7 @@ export type ShellCompletion = {
   timeout?: boolean
   output: string
   endedAt: number
+  durationMs?: number
 }
 
 const callMetadataSchema = z.object({
@@ -34,7 +53,14 @@ const callMetadataSchema = z.object({
 })
 
 export function readBackgroundShellID(part: ToolPart): string | undefined {
-  if (part.state.status !== "completed") return undefined
+  if (part.state.status === "pending") return undefined
+  if (part.tool === "execute") {
+    const rows = part.state.metadata?.toolCalls
+    if (!Array.isArray(rows) || rows.length !== 1) return undefined
+    const [call] = scriptCalls(part.state.metadata)
+    return call?.tool === "shell" && call.status === "completed" ? readBackgroundShellIDFromMetadata(call.metadata) : undefined
+  }
+  if (part.state.status !== "completed" || part.tool !== "shell") return undefined
   return readBackgroundShellIDFromMetadata(part.state.metadata)
 }
 
@@ -58,13 +84,14 @@ const completionMetadataSchema = z.object({
   exit: z.number().optional(),
   signal: z.string().optional(),
   timeout: z.boolean().optional(),
+  wallTimeSeconds: z.number().nonnegative().optional(),
 })
 
 export function readShellCompletion(message: Message): ShellCompletion | undefined {
   if (message.role !== "synthetic") return undefined
   const parsed = completionMetadataSchema.safeParse(message.metadata ?? {})
   if (!parsed.success) return undefined
-  return {
+  const completion: ShellCompletion = {
     shellID: parsed.data.shellID,
     state: parsed.data.state,
     exit: parsed.data.exit,
@@ -73,6 +100,8 @@ export function readShellCompletion(message: Message): ShellCompletion | undefin
     output: unwrapBackgroundResult(message.text, "shell") ?? message.text,
     endedAt: message.time.created,
   }
+  if (parsed.data.wallTimeSeconds !== undefined) completion.durationMs = Math.round(parsed.data.wallTimeSeconds * 1000)
+  return completion
 }
 
 export function findShellCompletion(messages: readonly Message[], shellID: string): ShellCompletion | undefined {

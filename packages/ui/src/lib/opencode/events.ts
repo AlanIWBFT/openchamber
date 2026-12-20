@@ -75,6 +75,7 @@ export type SyncEvent =
     }
   }
   | { type: "shell.started"; properties: { shell: RunningShell } }
+  | { type: "shell.backgrounded"; properties: { shellID: string } }
   | { type: "shell.ended"; properties: { shellID: string; end: ShellEnd; endedAt: number } }
   | { type: "media.job.updated"; properties: MediaJobUpdate }
   | { type: "session.images.changed"; properties: { sessionID: string } }
@@ -729,7 +730,9 @@ export function translateWireEvent(event: OpenCodeEvent): SyncEvent[] {
     case "session.asset.removed":
       return [{ type: "session.images.changed", properties: { sessionID: event.data.sessionID } }]
     case "experimental.job.updated": {
-      const update = mediaJobUpdate(event.data?.info)
+      const job = event.data?.info
+      if (job?.kind === "shell" && job.status === "running") return [{ type: "shell.backgrounded", properties: { shellID: job.shellID } }]
+      const update = mediaJobUpdate(job)
       return update ? [{ type: "media.job.updated", properties: update }] : []
     }
 

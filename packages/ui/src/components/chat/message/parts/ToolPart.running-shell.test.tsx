@@ -4,7 +4,6 @@ import { createRoot } from 'react-dom/client';
 import { Window } from 'happy-dom';
 import { OpenCode } from '@opencode/client';
 import type { ToolPart as ToolPartData } from '@/lib/opencode/model';
-import type { SyncEvent } from '@/lib/opencode/events';
 import { opencodeClient } from '@/lib/opencode/client';
 import { SyncProvider } from '@/sync/sync-context';
 import { applyBackgroundShellEvents, backgroundShellRevision, replaceDirectoryShells, resetBackgroundShells, useBackgroundShellsStore } from '@/sync/background-shells';
@@ -84,8 +83,6 @@ const withHarness = async (run: (render: Render, container: HTMLElement) => Prom
         </SyncProvider>,
       );
     });
-    // Let the read settle and the streaming throttle commit it.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
   };
 
   const previousDirectory = useDirectoryStore.getState().currentDirectory;
@@ -93,9 +90,9 @@ const withHarness = async (run: (render: Render, container: HTMLElement) => Prom
     useDirectoryStore.setState({ currentDirectory: '/workspace' });
     await run(render, container);
   } finally {
+    await act(async () => { root.unmount(); });
     useDirectoryStore.setState({ currentDirectory: previousDirectory });
     resetBackgroundShells();
-    await act(async () => { root.unmount(); });
     await happyWindow.happyDOM.abort();
     for (const [name, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -111,6 +108,14 @@ const running: ToolPartData = {
   state: { status: 'running', input: { command: 'ticks' }, metadata: { shellID: 'sh_ticks' }, time: { start: 1 } },
 };
 const tracked = { id: 'sh_ticks', sessionID: 'ses_ticks', command: 'ticks', file: '/tmp/sh_ticks', startedAt: 1 };
+const backgroundPart: ToolPartData = {
+  ...running,
+  state: {
+    status: 'completed', input: { command: 'ticks' }, output: 'Command moved to the background (shell ID: sh_ticks).',
+    metadata: { status: 'running', shellID: tracked.id }, time: { start: 1, end: 2 },
+  },
+};
+const stopButtons = (container: HTMLElement) => container.querySelectorAll<HTMLButtonElement>('button[aria-label="Stop command"]');
 
 test('an expanded shell call the turn waits for shows the command output while it runs', async () => {
   useBackgroundShellsStore.setState({ byId: new Map([['sh_ticks', { ...tracked, directory: '/repo', background: false }]]) });
@@ -119,135 +124,96 @@ test('an expanded shell call the turn waits for shows the command output while i
     await withHarness(async (render, container) => {
       // A collapsed row shows no output, so it reads nothing.
       await render(running, false);
+      expect(container.querySelector('.tabular-nums')).toBeNull();
+      expect(stopButtons(container).length).toBe(0);
       expect(read.mock.calls).toHaveLength(0);
 
       await render(running);
+      // The expanded body mounts on the second animation frame.
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
       expect(read.mock.calls[0]).toEqual(['sh_ticks', '/repo', undefined]);
       expect(container.textContent).toContain('tick 2 / 15');
+      expect(stopButtons(container).length).toBe(0);
 
       await render({
         ...running,
         state: { status: 'completed', input: { command: 'ticks' }, output: 'tick 1 / 15\ntick 2 / 15\ntick 3 / 15', metadata: { exit: 0 }, time: { start: 1, end: 3 } },
       });
       expect(container.textContent).toContain('tick 3 / 15');
+      expect(container.querySelector('.tabular-nums')).toBeNull();
+      expect(stopButtons(container).length).toBe(0);
     });
   } finally {
     read.mockRestore();
   }
 });
 
-// One command per test: a stop that went through keeps its command marked.
-const stoppable = (shellID: string) => {
-  const call: ToolPartData = {
-    ...running,
-    state: { status: 'running', input: { command: 'ticks' }, metadata: { shellID }, time: { start: 1 } },
-  };
-  // What OpenCode sends when `session.background` moved the call: it settles
-  // at once, still running, with the same command id.
-  const settledInBackground: SyncEvent = {
-    type: 'message.tool.transition',
-    properties: {
-      sessionID: 'ses_ticks', messageID: 'msg_ticks', partID: 'prt_ticks',
-      transition: { kind: 'success', output: '', metadata: { status: 'running', shellID }, executed: true, end: 2 },
-    },
-  };
-  const backgroundPart: ToolPartData = {
-    ...running,
-    state: {
-      status: 'completed', input: { command: 'ticks' }, output: `Command moved to the background (shell ID: ${shellID}).`,
-      metadata: { status: 'running', shellID }, time: { start: 1, end: 2 },
-    },
-  };
-  // A command first seen in a list reads as background while its call still waits.
-  replaceDirectoryShells('/repo', [{ ...tracked, id: shellID }], backgroundShellRevision());
-  return { call, settledInBackground, backgroundPart };
-};
-const stopButton = (container: HTMLElement) => container.querySelector('button[aria-label="Stop command"]');
+test('Stop appears with the timer at handoff, even if the command was already listed as background, and leaves on exit', async () => {
+  replaceDirectoryShells('/repo', [tracked], backgroundShellRevision());
+  await withHarness(async (render, container) => {
+    await render(running, false);
+    expect(container.querySelector('.tabular-nums')).toBeNull();
+    expect(stopButtons(container).length).toBe(0);
+
+    await render(backgroundPart, false);
+    expect(container.textContent).not.toContain('in background');
+    expect(container.querySelector('.tabular-nums')).not.toBeNull();
+    expect(stopButtons(container).length).toBe(1);
+
+    await act(async () => {
+      applyBackgroundShellEvents('/repo', [{ type: 'shell.ended', properties: { shellID: tracked.id, end: { kind: 'exited', status: 'exited', exit: 0 }, endedAt: 9401 } }]);
+    });
+    expect(stopButtons(container).length).toBe(0);
+    expect(container.querySelector('.tabular-nums')?.textContent).toBe('9.4s');
+  });
+});
 
 const clickStop = async (container: HTMLElement) => {
-  const button = stopButton(container);
-  if (!(button instanceof HTMLElement)) throw new Error('Stop action is missing');
+  const button = stopButtons(container)[0];
+  if (!button) throw new Error('Stop action is missing');
   await act(async () => { button.click(); });
 };
 
-test('a shell call the turn waits for stops through the background, also when a list read marked its command as background', async () => {
-  const { call, settledInBackground, backgroundPart } = stoppable('sh_stop');
-  const background = spyOn(opencodeClient, 'backgroundSessionWork').mockResolvedValue(undefined);
+test('Stop targets the running background command in its own directory and hides while stopping', async () => {
+  replaceDirectoryShells('/repo', [tracked], backgroundShellRevision());
   const stop = spyOn(opencodeClient, 'stopBackgroundShells').mockResolvedValue(undefined);
-  const read = spyOn(opencodeClient, 'readShellOutput').mockResolvedValue({ output: '', cursor: 0, skipped: false });
   try {
     await withHarness(async (render, container) => {
-      await render(call, false);
-      await clickStop(container);
-      expect(background.mock.calls).toEqual([['ses_ticks', '/workspace']]);
-      expect(stopButton(container)).toBeNull();
-      // Nothing is stopped before the call settled in the background.
-      expect(stop).not.toHaveBeenCalled();
-
-      // The call settles; the row becomes the background row.
-      await act(async () => { applyBackgroundShellEvents('/repo', [settledInBackground]); });
       await render(backgroundPart, false);
+      await clickStop(container);
       expect(stop.mock.calls).toEqual([[{
         sessionID: 'ses_ticks', sessionDirectory: '/workspace',
-        shells: [{ shellID: 'sh_stop', shellDirectory: '/repo', command: 'ticks' }],
+        shells: [{ shellID: tracked.id, shellDirectory: '/repo', command: 'ticks' }],
       }]]);
-      expect(container.textContent).toContain('in background');
-      expect(stopButton(container)).toBeNull();
+      expect(container.querySelector('.tabular-nums')).not.toBeNull();
+      expect(stopButtons(container).length).toBe(0);
     });
   } finally {
-    background.mockRestore();
     stop.mockRestore();
-    read.mockRestore();
   }
 });
 
 test('a failed stop says so and the background row offers its own Stop again', async () => {
-  const { call, settledInBackground, backgroundPart } = stoppable('sh_stop_fails');
-  const background = spyOn(opencodeClient, 'backgroundSessionWork').mockResolvedValue(undefined);
+  replaceDirectoryShells('/repo', [tracked], backgroundShellRevision());
   const stop = spyOn(opencodeClient, 'stopBackgroundShells').mockRejectedValue(new Error('offline'));
-  const read = spyOn(opencodeClient, 'readShellOutput').mockResolvedValue({ output: '', cursor: 0, skipped: false });
   const error = spyOn(toast, 'error');
   try {
     await withHarness(async (render, container) => {
-      await render(call, false);
-      await clickStop(container);
-      await act(async () => { applyBackgroundShellEvents('/repo', [settledInBackground]); });
       await render(backgroundPart, false);
+      await clickStop(container);
       expect(stop).toHaveBeenCalledTimes(1);
       expect(error.mock.calls).toEqual([["Couldn't stop the command"]]);
-      expect(stopButton(container)).not.toBeNull();
+      expect(stopButtons(container).length).toBe(1);
     });
   } finally {
-    background.mockRestore();
-    stop.mockRestore();
-    read.mockRestore();
-    error.mockRestore();
-  }
-});
-
-test('a failed move to the background stops nothing and brings the Stop back', async () => {
-  const { call } = stoppable('sh_move_fails');
-  const background = spyOn(opencodeClient, 'backgroundSessionWork').mockRejectedValue(new Error('offline'));
-  const stop = spyOn(opencodeClient, 'stopBackgroundShells').mockResolvedValue(undefined);
-  const error = spyOn(toast, 'error');
-  try {
-    await withHarness(async (render, container) => {
-      await render(call, false);
-      await clickStop(container);
-      expect(stop).not.toHaveBeenCalled();
-      expect(error).toHaveBeenCalledTimes(1);
-      expect(stopButton(container)).not.toBeNull();
-    });
-  } finally {
-    background.mockRestore();
     stop.mockRestore();
     error.mockRestore();
   }
 });
 
-test('a shell call whose command the index does not know offers no Stop', async () => {
+test('a background call whose command the index does not know offers no Stop', async () => {
   await withHarness(async (render, container) => {
-    await render(running, false);
-    expect(stopButton(container)).toBeNull();
+    await render(backgroundPart, false);
+    expect(stopButtons(container).length).toBe(0);
   });
 });

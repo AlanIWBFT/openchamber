@@ -18,7 +18,7 @@ const ToolPart: React.FC<ToolPartProps> = (incoming) => {
     const props = part === incoming.part ? incoming : { ...incoming, part, scriptSource: incoming.part };
     const toolName = normalizeToolName(props.part.tool) || 'tool';
     const displayName = toolDisplayName(toolName, t);
-    const backgroundShellID = isShellTool(toolName) ? readBackgroundShellID(props.part) : undefined;
+    const backgroundShellID = readBackgroundShellID(props.part);
 
     return (
         <ToolPartErrorBoundary

@@ -55,9 +55,9 @@ function toolRowParts(part: ToolPart, resolve: (name: string) => GuestToolRule |
 function controllerFor(part: ToolPart): ToolController | undefined {
     const tool = normalizeToolName(part.tool);
     if (isSubagentTool(tool)) return { kind: 'subagent' };
-    if (!isShellTool(tool)) return undefined;
     const shellID = readBackgroundShellID(part);
     if (shellID) return { kind: 'background', shellID };
+    if (!isShellTool(tool)) return undefined;
     if (readRunningShellID(part) || (part.state.status === 'error' && part.state.metadata?.interrupted === true)) return { kind: 'shell' };
     return undefined;
 }
@@ -84,6 +84,7 @@ function rowTiming() {
 
 function durationLabel() {
     const element = el('span', cn('flex-shrink-0 tabular-nums text-muted-foreground', TOOL_ROW_DESCRIPTION_CLASS));
+    element.dir = 'auto';
     const text = document.createTextNode('');
     element.append(text);
     let start: number | undefined;
@@ -285,9 +286,11 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
         const isFinal = status === 'completed' || status === 'error' || status === 'aborted' || status === 'failed' || status === 'timeout' || status === 'cancelled';
         const isError = status === 'error' || status === 'failed';
         const isActive = !isFinal;
-        const { start, end } = timing(part.id, state.time, isFinal);
-        multi = showsPatchFileList(tool, metadata);
+        const multi = showsPatchFileList(tool, metadata);
         const script = scriptPresentation(part, directory, t, nextContext.agents);
+        const time = ((script && !isShellTool(script.single?.tool ?? '')) || isTaskTool || part.tool === 'openchamber_image' || part.tool === 'generate_video') && !header?.durationUnknown
+            ? timing(part.id, state.time, isFinal)
+            : header?.shellTime;
         const rowTool = script?.tool ?? (tool || part.tool);
         const normalized = tool === part.tool ? part : { ...part, tool };
         const descriptionPath = script ? null : getToolDescriptionPath(normalized, state, directory);
@@ -354,8 +357,7 @@ export function createExpandableToolRow(input: ExpandableToolRowInput, context: 
             syncAttribute(subtask, 'data-row-tooltip', subtaskLabel);
             if (subtaskSession && subtask.parentElement !== titles) titles.append(subtask);
             else if (!subtaskSession) subtask.remove();
-            const showDuration = (script || isShellTool(tool) || isTaskTool || part.tool === 'openchamber_image' || part.tool === 'generate_video') && !header?.durationUnknown;
-            const durationNode = duration.update(showDuration ? start : undefined, end, isActive && !nextContext.toolRows?.clockPaused);
+            const durationNode = duration.update(time?.start, time?.end, time?.end === undefined && (isActive || !!header?.shellTime) && !nextContext.toolRows?.clockPaused);
             const labelText = header?.label === 'stopped' ? t('chat.toolPart.background.stoppedLabel') : t('chat.toolPart.background.label');
             if (header?.label) label.sync(labelText, cn('flex-shrink-0 text-muted-foreground', TOOL_ROW_DESCRIPTION_CLASS));
             syncChildren(leading, [iconOuter, titles, ...(durationNode ? [durationNode] : []), ...(header?.label ? [label.node] : [])]);

@@ -31,18 +31,29 @@ const completion = (overrides: Partial<ShellCompletion> = {}): ShellCompletion =
 });
 
 describe('toBackgroundShellPart', () => {
-    test('a running command runs from the call start with its live output', () => {
-        expect(toBackgroundShellPart(call, { kind: 'running', output: 'tick\n' }).state).toEqual({
+    test('a running command counts from process launch, not the earlier tool call', () => {
+        expect(toBackgroundShellPart(call, { kind: 'running', output: 'tick\n', startedAt: 1080 }).state).toEqual({
             status: 'running',
             input: { command: 'sleep 300', background: true },
             metadata: { output: 'tick\n' },
-            time: { start: 1000 },
+            time: { start: 1080 },
         });
     });
 
-    test('a finished command ends when OpenCode reported it, with its real output', () => {
+    test('old history without process timing falls back to the completion message', () => {
         const state = toBackgroundShellPart(call, { kind: 'finished', completion: completion() }).state;
         expect(state).toMatchObject({ status: 'completed', output: '5 minutes elapsed', time: { start: 1000, end: 301_000 } });
+    });
+
+    test('delayed delivery does not extend the duration, even after reloading history', () => {
+        const exit = { startedAt: 1080, endedAt: 6480 };
+        const phase = { kind: 'finished', completion: completion({ durationMs: 5400 }) } as const;
+        expect(toBackgroundShellPart(call, { kind: 'finished', completion: completion() }, exit).state)
+            .toMatchObject({ time: { start: 1080, end: 6480 } });
+        for (const knownExit of [exit, undefined]) {
+            const { state } = toBackgroundShellPart(call, phase, knownExit);
+            expect(state.status === 'completed' && state.time.end - state.time.start).toBe(5400);
+        }
     });
 
     test('a failed command reads as a failed tool call', () => {
@@ -76,7 +87,14 @@ describe('toBackgroundShellPart', () => {
     });
 
     test('a command the user stopped reads as stopped, not failed', () => {
-        const state = toBackgroundShellPart(call, { kind: 'stopped', endedAt: 20_000, notice: 'Stopped by you.' }).state;
+        const stopped = { kind: 'stopped', endedAt: 20_000, notice: 'Stopped by you.' } as const;
+        const state = toBackgroundShellPart(call, stopped).state;
         expect(state).toMatchObject({ status: 'completed', output: 'Stopped by you.', time: { start: 1000, end: 20_000 } });
+        const saved = { ...stopped, durationMs: 6100 };
+        const exit = { startedAt: 1080, endedAt: 7300 };
+        for (const knownExit of [exit, undefined]) {
+            const { state } = toBackgroundShellPart(call, saved, knownExit);
+            expect(state.status === 'completed' && state.time.end - state.time.start).toBe(6100);
+        }
     });
 });

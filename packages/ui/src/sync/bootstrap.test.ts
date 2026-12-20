@@ -35,7 +35,7 @@ const spies = [location, config, statuses, vcs, forms, permissions]
 beforeEach(() => {
   resetRecoverableQuestions()
   for (const spy of [...spies, commands, mcp, shells]) spy.mockReset()
-  shells.mockImplementation(async (directory) => ({ directory, shells: [] }))
+  shells.mockImplementation(async (directory) => ({ directory, shells: [], background: new Set<string>() }))
   location.mockImplementation(async (directory) => ({
     directory: directory ?? "/repo",
     project: { id: "project-a", directory: directory ?? "/repo", canonical: directory ?? "/repo" },

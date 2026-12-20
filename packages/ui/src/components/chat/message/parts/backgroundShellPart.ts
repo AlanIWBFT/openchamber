@@ -2,11 +2,12 @@
 import { z } from 'zod';
 import { shellCompletionFailed, type ShellCompletion } from '@/lib/opencode/background-shell';
 import type { ToolPart } from '@/lib/opencode/model';
+import type { EndedShell } from '@/sync/background-shells';
 
 export type BackgroundShellPhase =
-    | { kind: 'running'; output: string }
+    | { kind: 'running'; output: string; startedAt: number }
     | { kind: 'finished'; completion: ShellCompletion }
-    | { kind: 'stopped'; endedAt: number; notice: string }
+    | { kind: 'stopped'; endedAt: number; durationMs?: number; notice: string }
     | { kind: 'unknown' };
 
 const MODEL_INSTRUCTION_START = '\n\nYou will be notified automatically';
@@ -23,27 +24,31 @@ const failureReason = (completion: ShellCompletion): string => {
     return `exited (${completion.exit ?? 'unknown'})`;
 };
 
-export const toBackgroundShellPart = (part: ToolPart, phase: BackgroundShellPhase): ToolPart => {
+export const toBackgroundShellPart = (part: ToolPart, phase: BackgroundShellPhase, ended?: Pick<EndedShell, 'startedAt' | 'endedAt'>): ToolPart => {
     const state = part.state;
     if (state.status !== 'completed') return part;
     const { input } = state;
-    const start = state.time.start;
+    const start = ended?.startedAt ?? state.time.start;
+    const finish = (fallback: number, durationMs?: number) => ({
+        start,
+        end: durationMs !== undefined ? start + durationMs : Math.max(start, ended?.endedAt ?? fallback),
+    });
 
     switch (phase.kind) {
         case 'running':
-            return { ...part, state: { status: 'running', input, metadata: { output: phase.output }, time: { start } } };
+            return { ...part, state: { status: 'running', input, metadata: { output: phase.output }, time: { start: phase.startedAt } } };
         case 'finished': {
             const { completion } = phase;
-            const time = { start, end: Math.max(start, completion.endedAt) };
+            const time = finish(completion.endedAt, completion.durationMs);
             if (shellCompletionFailed(completion)) {
                 return { ...part, state: { status: 'error', input, error: failureReason(completion), output: completion.output, time } };
             }
             return { ...part, state: { ...state, output: completion.output, time } };
         }
         case 'stopped':
-            return { ...part, state: { ...state, output: phase.notice, time: { start, end: Math.max(start, phase.endedAt) } } };
+            return { ...part, state: { ...state, output: phase.notice, time: finish(phase.endedAt, phase.durationMs) } };
         case 'unknown':
-            return { ...part, state: { ...state, output: withoutModelInstruction(state.output) } };
+            return { ...part, state: { ...state, output: withoutModelInstruction(state.output), time: finish(state.time.end) } };
     }
 };
 

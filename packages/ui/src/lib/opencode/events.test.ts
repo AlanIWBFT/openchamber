@@ -521,7 +521,9 @@ describe("background jobs", () => {
     // A running record without its file, or a status OpenCode does not send, ends nothing.
     expect(translateWireEvent({ ...base, type: "experimental.job.updated", data: { info: { ...image, path: "" } } })).toEqual([])
     expect(translateWireEvent({ ...base, type: "experimental.job.updated", data: { info: { ...image, status: "paused" } } } as never)).toEqual([])
-    expect(translateWireEvent({ ...base, type: "experimental.job.updated", data: { info: { kind: "shell", id: "sh_1", sessionID: "ses_1", status: "running", title: "x", shellID: "sh_1", command: "x", time: { started: 1 } } } })).toEqual([])
+    expect(translateWireEvent({ ...base, type: "experimental.job.updated", data: { info: { kind: "shell", id: "sh_1", sessionID: "ses_1", status: "running", title: "x", shellID: "sh_1", command: "x", time: { started: 1 } } } })).toEqual([
+      { type: "shell.backgrounded", properties: { shellID: "sh_1" } },
+    ])
   })
 })
 

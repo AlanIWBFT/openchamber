@@ -18,7 +18,6 @@ import {
   useBackgroundShellsStore,
   type TrackedShell,
 } from '@/sync/background-shells';
-import { isForegroundShellStopping, useForegroundShellStopping, useForegroundShellStoppingIds } from './message/parts/foregroundShellStop';
 import { renderTerminalOutput } from './message/parts/toolOutput';
 import { ShellCallLabel } from './message/parts/toolRow/ShellCallLabel';
 import { ToolScrollableSection } from './message/parts/toolRow/ToolScrollableSection';
@@ -74,7 +73,7 @@ const useStopShells = (rootSessionId: string, rootDirectory: string | undefined)
   const [stoppingIds, setStoppingIds] = React.useState<ReadonlySet<string>>(() => new Set());
 
   const stop = React.useCallback((shells: readonly TrackedShell[]) => {
-    const pending = shells.filter((shell) => !stoppingIds.has(shell.id) && !isForegroundShellStopping(shell.id));
+    const pending = shells.filter((shell) => !stoppingIds.has(shell.id));
     if (pending.length === 0) return;
     setStoppingIds((current) => new Set([...current, ...pending.map((shell) => shell.id)]));
     const bySession = new Map<string, [TrackedShell, ...TrackedShell[]]>();
@@ -115,7 +114,6 @@ const ShellRow: React.FC<{
   onStop: (shell: TrackedShell) => void;
 }> = ({ shell, fromSubagent, expanded, onToggle, stopping, onStop }) => {
   const { t } = useI18n();
-  const stoppingFromRow = useForegroundShellStopping(shell.id);
   const outputId = React.useId();
   const liveOutput = useShellOutput(shell.id, shell.directory, expanded);
   const output = React.useMemo(() => renderTerminalOutput(liveOutput).trimEnd(), [liveOutput]);
@@ -182,14 +180,14 @@ const ShellRow: React.FC<{
                 type="button"
                 variant="destructive"
                 size="sm"
-                disabled={stopping || stoppingFromRow}
-                aria-busy={stopping || stoppingFromRow}
+                disabled={stopping}
+                aria-busy={stopping}
                 onClick={() => onStop(shell)}
                 onMouseDown={(event) => event.preventDefault()}
                 aria-label={t('chat.backgroundShells.stopAria', { command: shell.command })}
                 className={STOP_BUTTON_CLASS}
               >
-                <ButtonFeedback state={stopping || stoppingFromRow ? 'pending' : null}>{t('chat.backgroundShells.stop')}</ButtonFeedback>
+                <ButtonFeedback state={stopping ? 'pending' : null}>{t('chat.backgroundShells.stop')}</ButtonFeedback>
               </Button>
             </span>
           </TooltipTrigger>
@@ -282,9 +280,8 @@ export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React
       return next;
     });
   }, []);
-  const foregroundStoppingIds = useForegroundShellStoppingIds();
 
-  const stoppingAll = shells.length > 0 && shells.every((shell) => stoppingIds.has(shell.id) || foregroundStoppingIds.has(shell.id));
+  const stoppingAll = shells.length > 0 && shells.every((shell) => stoppingIds.has(shell.id));
   const count = shells.length + images.length;
   if (!sessionId || count === 0) return null;
 

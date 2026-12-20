@@ -115,6 +115,7 @@ export const attachSyntheticContext = (messages: ChatMessageEntry[]): ChatMessag
 
     for (const [index, message] of messages.entries()) {
         const role = message.info.role;
+        if (role === 'synthetic' && message.info.metadata?.source === 'shell' && message.info.metadata.quiet === true) continue;
         const noticeIndex = splitAtNotice(message.info, index);
 
         const reportFold = reportFoldOf(run, message.info);

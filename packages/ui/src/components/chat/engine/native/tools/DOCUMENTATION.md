@@ -43,6 +43,12 @@ the row is collapsed. The same React controllers publish those values to the
 native header, so both transcripts follow the same live state. The body and
 its output remain unmounted until expansion.
 
+Short foreground commands only need a running indicator. Show elapsed time
+and Stop together once the command can be stopped independently, so stopping
+one check leaves the rest of the turn alone. Count from launch so the reader
+sees the full wait. Pause the ticker while the transcript is hidden and
+resume from the original start time when the reader returns.
+
 ### Why scripts keep their summary when a named tool has its own view
 
 The first nested call is only a partial list while the script runs. Use its

@@ -162,7 +162,9 @@ export const ToolPartContent: React.FC<ToolPartProps & { header?: ToolRowHeader;
         shouldRenderExpandedContent || (presentation !== null && guestToolHeaderReadsOutput(presentation)),
         storeDirectory ?? undefined,
     );
-    const showsDuration = script || isShellTool(normalizedPartTool) || isTaskTool || part.tool === 'openchamber_image' || part.tool === 'generate_video';
+    const duration = ((script && !isShellTool(script.single?.tool ?? '')) || isTaskTool || part.tool === 'openchamber_image' || part.tool === 'generate_video') && !header?.durationUnknown
+        ? { start: effectiveTimeStart, end: effectiveTimeEnd }
+        : header?.shellTime;
 
     if (!shouldTreatAsFinalized && !isActive && !isTaskTool) {
         return null;
@@ -274,12 +276,12 @@ export const ToolPartContent: React.FC<ToolPartProps & { header?: ToolRowHeader;
                                     <OpenSubtaskButton sessionId={taskSessionId} agent={subagentAgent(input)} isMobile={isMobile} />
                                 ) : null}
                             </div>
-                            {showsDuration && effectiveTimeStart !== undefined && !header?.durationUnknown ? (
-                                <span className={cn('flex-shrink-0 tabular-nums text-muted-foreground', TOOL_ROW_DESCRIPTION_CLASS)}>
+                            {duration?.start !== undefined ? (
+                                <span dir="auto" className={cn('flex-shrink-0 tabular-nums text-muted-foreground', TOOL_ROW_DESCRIPTION_CLASS)}>
                                     <LiveDuration
-                                        start={effectiveTimeStart}
-                                        end={effectiveTimeEnd}
-                                        active={isActive && effectiveTimeEnd === undefined}
+                                        start={duration.start}
+                                        end={duration.end}
+                                        active={(isActive || !!header?.shellTime) && duration.end === undefined}
                                     />
                                 </span>
                             ) : null}

@@ -128,6 +128,18 @@ describe('buildTimelineRows', () => {
         expect(live.message.parts).toEqual(ended.parts);
         expect(getNormalizedMessageForDisplay(ended).parts).toEqual(ended.parts);
     });
+    test('wait attaches a consumed shell result and its measured time to the original command', () => {
+        const files = [{ file: 'a.txt', status: 'modified', additions: 2 }];
+        const command = assistant('cmd', [{ ...readPart, tool: 'shell', state: {
+            status: 'completed', input: {}, output: '', metadata: { shellID: 'sh_1', status: 'running' }, time: { start: 1, end: 2 },
+        } }], 'tool-calls');
+        const waited = assistant('wait', [{ ...readPart, tool: 'wait', state: {
+            status: 'completed', input: {}, output: '', metadata: { shellReports: [{ jobID: 'sh_1', files, wallTimeSeconds: 1.5 }] }, time: { start: 2, end: 3000 },
+        } }], 'tool-calls');
+        const view = getNormalizedMessageForDisplay(command, completedFileReports([command, waited]));
+        expect(view.parts[0]).toMatchObject({ state: { metadata: { shellDurationMs: 1500 } } });
+        expect(view.parts[1]).toMatchObject({ tool: 'shell-file-report', state: { metadata: { files } } });
+    });
     test('quiet cancellation attaches each report to its original command in history and in live parts', () => {
         const call = (id: string, tool: string, metadata: Metadata): ToolPart => ({ ...readPart, id, callID: id, tool,
             state: { status: 'completed', input: {}, metadata, output: '', time: { start: 1, end: 2 } } });

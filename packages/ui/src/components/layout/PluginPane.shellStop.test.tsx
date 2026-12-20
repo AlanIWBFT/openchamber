@@ -13,15 +13,9 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useGuestsStore } from '@/lib/guests/store';
 import type { InstalledGuest } from '@/lib/guests/types';
 import { SyncProvider } from '@/sync/sync-context';
-import { opencodeClient } from '@/lib/opencode/client';
-import { applyBackgroundShellEvents, resetBackgroundShells } from '@/sync/background-shells';
-import { stopForegroundShell } from '@/components/chat/message/parts/foregroundShellStop';
 import { PluginPane } from './PluginPane';
 
-// The command's chat row is stopping a command the turn waits for. An
-// extension that stops the same command meanwhile is refused, so only the
-// row's stop posts the note to the agent and removes the command.
-test('an extension cannot stop a command its chat row is already stopping', async () => {
+test('shell access does not grant knowledge or workflow access', async () => {
   const dom = new Window({ url: 'http://guest.test', settings: { disableIframePageLoading: true } });
   const originals = new Map<string, PropertyDescriptor | undefined>();
   for (const [key, value] of Object.entries({ window: dom, document: dom.document, navigator: dom.navigator,
@@ -93,22 +87,6 @@ test('an extension cannot stop a command its chat row is already stopping', asyn
     await send({ channel: 'openchamber.sdk', v: 1, type: 'hello' });
     return { received, send };
   };
-  const settle = async () => {
-    for (let attempt = 0; attempt < 5; attempt++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  };
-  resetBackgroundShells();
-  let finishBackground: (() => void) | undefined;
-  const background = spyOn(opencodeClient, 'backgroundSessionWork').mockImplementation(() => {
-    applyBackgroundShellEvents('/visible', [{
-      type: 'message.tool.transition',
-      properties: {
-        sessionID: 'ses_root', messageID: 'msg_1', partID: 'call_sh_waited',
-        transition: { kind: 'success', output: '', metadata: { status: 'running', shellID: 'sh_waited' }, executed: true, end: 2 },
-      },
-    }]);
-    return new Promise<void>((resolve) => { finishBackground = resolve; });
-  });
-  const stop = spyOn(opencodeClient, 'stopBackgroundShells').mockResolvedValue(undefined);
   try {
     const panel = await openPanel();
     await panel.send({ channel: 'openchamber.sdk', v: 1, type: 'knowledge-list', id: 'knowledge-list-unapproved', payload: { projectId: 'project' } });
@@ -125,32 +103,7 @@ test('an extension cannot stop a command its chat row is already stopping', asyn
     expect(panel.received.filter((message) => message.type === 'result' && message.id.startsWith('workflow-'))).toMatchObject(
       ['list', 'subscribe', 'open'].map((method) => ({ id: `workflow-${method}-unapproved`, ok: false, code: 'NOT_GRANTED' })),
     );
-    applyBackgroundShellEvents('/visible', [{ type: 'shell.started', properties: { shell: {
-      id: 'sh_waited', sessionID: 'ses_root', command: 'bun run test', file: '/tmp/sh_waited.out', startedAt: 1,
-    } } }]);
-    const rowStop = stopForegroundShell({
-      sessionID: 'ses_root',
-      sessionDirectory: '/visible',
-      shell: { shellID: 'sh_waited', shellDirectory: '/visible', command: 'bun run test' },
-    });
-
-    await panel.send({ channel: 'openchamber.sdk', v: 1, type: 'shell-stop', id: 'oc-1', payload: { shellId: 'sh_waited' } });
-    await settle();
-    expect(panel.received.find((message) => message.type === 'result' && message.id === 'oc-1')).toMatchObject({ ok: false, code: 'HOST_REJECTED' });
-    expect(stop).not.toHaveBeenCalled();
-
-    finishBackground?.();
-    await act(async () => { await rowStop; });
-    expect(stop.mock.calls).toEqual([[{
-      sessionID: 'ses_root',
-      sessionDirectory: '/visible',
-      shells: [{ shellID: 'sh_waited', shellDirectory: '/visible', command: 'bun run test' }],
-    }]]);
   } finally {
-    finishBackground?.();
-    background.mockRestore();
-    stop.mockRestore();
-    resetBackgroundShells();
     await act(async () => root.unmount());
     for (const restore of restores) restore();
     fetch.mockRestore();
