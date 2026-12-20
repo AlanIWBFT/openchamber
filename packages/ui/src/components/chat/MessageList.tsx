@@ -16,6 +16,7 @@ import { useTimelineRows } from './timeline/useTimelineRows';
 import { useApprovalFooter } from './timeline/useApprovalFooter';
 import { useUserSendAnimation } from './timeline/useUserSendAnimation';
 import { useTimelineRowIndexes } from './timeline/useTimelineRowIndexes';
+import { usePublishShellRows } from '@/hooks/useShellTimeline';
 import { useFoldMotion } from '@/hooks/useFoldMotion';
 import { useScrollHoverPause } from '@/hooks/useScrollHoverPause';
 import { useUnattendedTitles } from '@/hooks/useUnattendedTitles';
@@ -133,6 +134,7 @@ const MessageList = React.forwardRef<MessageListHandle, MessageListProps>(({
     const motionRef = React.useRef<((intent: RowsMotionIntent) => void) | null>(null);
     const { shouldAnimateUserMessage, onUserAnimationConsumed } = useUserSendAnimation(sessionKey, messages);
 
+    usePublishShellRows(sessionKey, indexes);
     const expandedTurnsRef = React.useRef(expandedTurns);
     expandedTurnsRef.current = expandedTurns;
     const handle = useMessageListHandle(ref, {

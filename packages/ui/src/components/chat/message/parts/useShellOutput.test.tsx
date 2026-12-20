@@ -50,6 +50,38 @@ afterEach(() => {
   originals.clear();
 });
 
+test('the transcript and composer share a cursor until the last reader closes', async () => {
+  const read = spyOn(opencodeClient, 'readShellOutput').mockImplementation(async (_id, _directory, cursor) => (
+    { output: cursor ? 'next' : 'cut\nready ', cursor: (cursor ?? 0) + 10, skipped: cursor === undefined }
+  ));
+  const container = document.createElement('div');
+  root = createRoot(container);
+  function Reader() {
+    return <pre>{useShellOutput('shell_1', '/repo', true)}</pre>;
+  }
+  const render = async (ids: string[]) => {
+    await act(async () => root?.render(ids.map((id) => <Reader key={id} />)));
+    await flush();
+  };
+  try {
+    await render(['transcript']);
+    await render(['transcript', 'composer']);
+    expect(container.textContent).toBe('ready ready ');
+    expect(read).toHaveBeenCalledTimes(1);
+    await render(['composer']);
+    await advance(1000);
+    expect(container.textContent).toBe('ready next');
+    expect(read.mock.calls[1]).toEqual(['shell_1', '/repo', 10]);
+    await render([]);
+    await advance(5000);
+    expect(read).toHaveBeenCalledTimes(2);
+    await render(['composer']);
+    expect(read.mock.calls[2]).toEqual(['shell_1', '/repo', undefined]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test('reads a quiet command less and less often, up to every 4 s, and every second again once output arrives', async () => {
   const pages = ['ready\n', '', '', '', '', '', 'request\n', ''];
   const readAt: number[] = [];

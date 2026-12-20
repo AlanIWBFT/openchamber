@@ -131,7 +131,10 @@ test('background commands strip', { skip: !chrome && 'Set OPENCHAMBER_TEST_CHROM
         await evaluate(`document.querySelector('#host button[aria-expanded]').click()`);
         await until(`document.querySelectorAll('#host button[aria-expanded]').length === 6`, 'the list opens');
         await evaluate(`[...document.querySelectorAll('#host button[aria-expanded]')].slice(1).forEach((row) => row.click())`);
-        await until(`document.querySelectorAll('#host .tool-output-surface').length === 5`, 'every output shows');
+        await until(`${OUTPUT}`, 'the last output shows');
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('#host button[aria-expanded]')].slice(1).map(row => row.ariaExpanded)`),
+          ['false', 'false', 'false', 'false', 'true']);
+        assert.equal(await evaluate(`document.querySelectorAll('#host .tool-output-surface').length`), 1);
         const layout = await evaluate(`(() => {
           const composer = document.getElementById('composer').getBoundingClientRect();
           const host = document.getElementById('host').getBoundingClientRect();

@@ -23,6 +23,7 @@ import { WorkStatusPanel } from './work-status/WorkStatusPanel';
 import { TimelineDialog } from './TimelineDialog';
 import { FormDockModeContext, resolveFormDockMode, resolveFormsInChat } from './formsInChat';
 import { ChatColumnProviders } from './column/ChatColumnProviders';
+import { ShellTimelineProvider } from './shellTimeline';
 import { ChatViewport } from './column/ChatViewport';
 import { ComposerSlot } from './column/ComposerSlot';
 import { ReturnToParentButton } from './column/ReturnToParentButton';
@@ -481,6 +482,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
                             onReveal={revealPinnedMessage}
                         />
                     ) : null}
+                    <ShellTimelineProvider sessionId={currentSessionId} reveal={timelineController.scrollToMessage}>
                     <LivePartsVisible.Provider value={visible}>
                         <PauseClock paused={!onScreen}>{sessionSurface}</PauseClock>
                     </LivePartsVisible.Provider>
@@ -526,6 +528,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
                     />
                     </ConversationProvider>
                     </FormDockModeContext.Provider>
+                    </ShellTimelineProvider>
 
                     {workStatusOverlayMountable ? (
                         <WorkStatusPanel

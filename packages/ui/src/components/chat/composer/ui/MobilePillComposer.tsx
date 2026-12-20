@@ -4,6 +4,7 @@ import { useChatActionUnavailable } from '@/components/connection/connectionReco
 import { mobileSendTarget } from './ComposerActionButtons';
 import type { SourceControlProvider } from '@/lib/api/types';
 import { Icon } from '@/components/icon/Icon';
+import { ShellCountSlot } from '@/components/chat/shellTimeline';
 import { StopIcon } from '@/components/icons/StopIcon';
 import { useI18n } from '@/lib/i18n';
 import { useUIStore } from '@/stores/useUIStore';
@@ -134,6 +135,7 @@ export function MobilePillComposer(props: MobilePillComposerProps) {
                     </span>
                 </button>
                 <div className="flex flex-shrink-0 items-center gap-x-1">
+                <ShellCountSlot />
                 {offline && (canPrimaryAction || canAbort) ? <span className="max-w-24 typography-micro text-muted-foreground">{canPrimaryAction ? sendLabel : t('connection.unavailable.reconnectToStop')}</span> : null}
                 {showDictation ? (
                     <Tooltip>

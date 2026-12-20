@@ -810,12 +810,11 @@ could otherwise simplify that back into the bug (#6806).
 
 ### Why a running shell row reads its output only while expanded
 
-OpenCode has no output event, so every running row that shows output costs one
-read a second. A collapsed row shows no output, so it reads nothing; foreground
-and background rows and the composer strip's expanded command rows follow the
-same rule through `useShellOutput`. Reading the whole output on every progress
-update is not an option: OpenCode sends one update, with the `shellID`, when the
-command starts.
+OpenCode has no output event. `useShellOutput` shares one cursor, bounded tail
+and polling schedule per runtime, directory and shell ID. The transcript,
+composer and reply command can read that tail together. Opening the first
+viewer starts reading; closing the last cancels the next read and releases
+the tail. A count, elapsed time or collapsed list needs no output.
 
 ### Why a running script stays closed
 

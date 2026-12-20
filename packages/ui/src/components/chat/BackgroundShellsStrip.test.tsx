@@ -4,14 +4,22 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { I18nProvider } from '@/lib/i18n';
+import { KeepAlive } from '@/components/ui/KeepAlive';
 import type { RunningShell } from '@/lib/opencode/background-shell';
 import { opencodeClient } from '@/lib/opencode/client';
 import type { SyncEvent } from '@/lib/opencode/events';
 import type { Session } from '@/lib/opencode/model';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
-import { applyBackgroundShellEvents, resetBackgroundShells } from '@/sync/background-shells';
+import { applyBackgroundShellEvents, backgroundShellRevision, replaceDirectoryShells, resetBackgroundShells } from '@/sync/background-shells';
 import { applyBackgroundImageEvents, resetBackgroundImages } from '@/sync/background-images';
 import { BackgroundShellsStrip } from './BackgroundShellsStrip';
+import { usePublishShellRows } from '@/hooks/useShellTimeline';
+import { ShellCountSlot, ShellTimelineProvider } from './shellTimeline';
+import { useTimelineRowIndexes } from './timeline/useTimelineRowIndexes';
+import { buildTimelineRows, groupAllKey } from './lib/turns/timelineRows';
+import { projectTurnRecords } from './lib/turns/projectTurnRecords';
+import type { ChatMessageEntry } from './lib/turns/types';
+import type { TimelineEntry } from './lib/turns/timelineEntries';
 
 const session = (id: string, parentID?: string): Session => ({
   id, parentID, projectID: 'project', directory: '/repo', title: id, cost: 0,
@@ -36,6 +44,34 @@ const calledShell = (sessionID: string, callID: string, input: { command: string
 });
 
 const shellOutput = (output: string, cursor: number) => ({ output, cursor, skipped: false });
+const shellGroup = 'group:call_sh_1';
+const entries = (length: number, { current = true, parallel = false } = {}): TimelineEntry[] => {
+  const sessionID = 'ses_root';
+  const messages: ChatMessageEntry[] = [{
+    info: { id: 'u', sessionID, role: 'user', time: { created: 1 } },
+    parts: [{ type: 'text', id: 'prompt', messageID: 'u', sessionID, text: 'Go' }],
+  }];
+  for (let i = 1; i <= length; i++) {
+    const messageID = `msg_${parallel ? 1 : i}`;
+    if (!parallel || i === 1) messages.push({
+      info: { id: messageID, sessionID, role: 'assistant', finish: 'tool-calls', time: { created: 2, completed: 3 },
+        agent: 'build', providerID: 'p', modelID: 'm', cost: 0, tokens: session(sessionID).tokens },
+      parts: [],
+    });
+    messages[messages.length - 1].parts.push({
+      type: 'tool', id: `call_sh_${i}`, messageID, sessionID, tool: 'shell', callID: `c_${i}`,
+      state: { status: 'completed', input: { command: `run ${i}` }, output: '', time: { start: 1, end: 2 }, metadata: { status: 'running', shellID: `sh_${i}` } },
+    });
+  }
+  const [turn] = projectTurnRecords(messages).turns;
+  return [{ kind: 'turn', key: 'turn:u', turn, isLastTurn: current }];
+};
+
+const Timeline = ({ data, expandedTurns }: { data: TimelineEntry[]; expandedTurns: Map<string, boolean> }) => {
+  const rows = buildTimelineRows(data, { working: true, showReasoningTraces: true, expandedTurns }, []);
+  usePublishShellRows('ses_root', useTimelineRowIndexes(rows, data));
+  return null;
+};
 
 /** Starts commands whose calls went to the background. */
 const start = (...shells: RunningShell[]) => act(async () => {
@@ -79,6 +115,11 @@ describe('BackgroundShellsStrip', () => {
       HTMLElement: windowInstance.HTMLElement,
       Element: windowInstance.Element,
       Node: windowInstance.Node,
+      ResizeObserver: windowInstance.ResizeObserver,
+      MutationObserver: windowInstance.MutationObserver,
+      requestAnimationFrame: windowInstance.requestAnimationFrame.bind(windowInstance),
+      cancelAnimationFrame: windowInstance.cancelAnimationFrame.bind(windowInstance),
+      getComputedStyle: windowInstance.getComputedStyle.bind(windowInstance),
       IS_REACT_ACT_ENVIRONMENT: true,
     });
     resetBackgroundShells();
@@ -104,6 +145,7 @@ describe('BackgroundShellsStrip', () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    Object.assign(globalThis, { ResizeObserver: windowInstance.ResizeObserver });
     await windowInstance.happyDOM.close();
     resetBackgroundShells();
     resetBackgroundImages();
@@ -111,6 +153,21 @@ describe('BackgroundShellsStrip', () => {
 
   const buttons = () => [...host.querySelectorAll('button')];
   const button = (label: string) => buttons().find((item) => item.textContent === label || item.getAttribute('aria-label') === label);
+  const jumps: string[] = [];
+  const reveal = (id: string) => jumps.push(id);
+  const renderColumn = (data: TimelineEntry[] | null, expandedTurns = new Map<string, boolean>(), sessionId = 'ses_root') => act(async () => {
+    root.render(
+      <I18nProvider>
+        <ShellTimelineProvider sessionId={sessionId} reveal={reveal}>
+          <KeepAlive cacheKey={data ? sessionId : null} capacity={2}>
+            <Timeline data={data ?? []} expandedTurns={expandedTurns} />
+          </KeepAlive>
+          <BackgroundShellsStrip key={sessionId} sessionId={sessionId} directory="/repo" compact />
+          <footer><ShellCountSlot /></footer>
+        </ShellTimelineProvider>
+      </I18nProvider>,
+    );
+  });
 
   test('renders nothing while no command of the session runs', async () => {
     await start(shell('sh_other', 'ses_other', 'bun run dev'));
@@ -307,12 +364,105 @@ describe('BackgroundShellsStrip', () => {
     }
   });
 
-  test('several commands collapse into a count that expands in place', async () => {
-    await start(shell('sh_1', 'ses_root', 'bun run dev'), shell('sh_2', 'ses_child', 'python -m http.server'));
-    expect(host.textContent).toContain('Background commands: 2');
-    expect(host.textContent).not.toContain('bun run dev');
+  test('folding the command group alone promotes its three parallel shells until they finish', async () => {
+    const data = entries(3, { parallel: true });
+    await renderColumn(data);
+    await start(...[1, 2, 3].map((i) => shell(`sh_${i}`, 'ses_root', `run ${i}`, i)));
+    expect(host.querySelector('footer button')?.textContent).toBe('3');
+    await renderColumn(data, new Map([[shellGroup, false]]));
+    expect(host.querySelector('footer button')).toBeNull();
+    expect(host.textContent).toContain('run 1');
+    expect(host.textContent).toContain('+2');
+    await renderColumn(data, new Map([[shellGroup, true]]));
+    expect(host.textContent).toContain('run 1');
+    await act(async () => button('Background commands: 3')?.click());
+    expect(buttons().filter((item) => item.textContent === 'Stop')).toHaveLength(3);
+    await act(async () => replaceDirectoryShells('/repo', [], backgroundShellRevision()));
+    expect(buttons()).toHaveLength(0);
+  });
 
-    const header = buttons().find((item) => item.textContent === 'Background commands: 2');
+  test('a command leaving the rolling group preview stays promoted after reveal, then leaves on exit', async () => {
+    await renderColumn(entries(2));
+    await start({ ...shell('sh_1', 'ses_root', 'run 1'), callID: 'c_1' });
+    expect(host.querySelector('footer button')?.textContent).toBe('1');
+    expect(host.textContent).not.toContain('run 1');
+    await renderColumn(entries(10));
+    expect(host.querySelector('footer button')).toBeNull();
+    expect(host.textContent).toContain('run 1');
+    await act(async () => button('Go to message')?.click());
+    expect(jumps).toEqual(['msg_1']);
+    await renderColumn(entries(10), new Map([[groupAllKey(shellGroup), true]]));
+    await act(async () => applyBackgroundShellEvents('/repo', [calledShell('ses_root', 'c_1', { command: 'run 1', description: 'Run checks' })]));
+    expect(host.textContent).toContain('Run checks');
+    expect(host.textContent).toContain('run 1');
+    await act(async () => replaceDirectoryShells('/repo', [], backgroundShellRevision()));
+    expect(buttons()).toHaveLength(0);
+  });
+
+  test('expanding the desktop editor hides the transcript without folding its commands', async () => {
+    const data = entries(2);
+    await renderColumn(data);
+    await start(shell('sh_1', 'ses_root', 'run 1'));
+    await renderColumn(null);
+    expect(host.querySelector('footer button')?.textContent).toBe('1');
+    await renderColumn(data);
+    expect(host.querySelector('footer button')?.textContent).toBe('1');
+    await renderColumn(null);
+    await renderColumn(entries(10));
+    expect(host.textContent).toContain('run 1');
+  });
+
+  test('a folded slice promotes its command even when a different call in that message is shown', async () => {
+    const data = entries(8, { parallel: true });
+    await renderColumn(data, new Map([[groupAllKey(shellGroup), true]]));
+    await start(shell('sh_1', 'ses_root', 'hidden', 2000), shell('sh_2', 'ses_root', 'still shown', 1000));
+    expect(host.querySelector('footer button')?.textContent).toBe('2');
+    await renderColumn(data);
+    expect(host.textContent).toContain('hidden');
+    expect(host.textContent).not.toContain('still shown');
+    expect(host.textContent).toContain('+1');
+  });
+
+  test('a past turn, subagent or missing restored source uses the strip, even with current commands visible', async () => {
+    await renderColumn(entries(1), new Map([['u', true]]));
+    await start(shell('sh_1', 'ses_root', 'run 1', 1000), shell('child', 'ses_child', 'watch', 2000));
+    expect(host.textContent).toContain('watch');
+    await renderColumn(entries(1, { current: false }), new Map([['u', true]]));
+    expect(host.textContent).toContain('run 1');
+    await renderColumn([], undefined, 'ses_other');
+    expect(buttons()).toHaveLength(0);
+    await act(async () => replaceDirectoryShells('/repo', [shell('sh_2', 'ses_root', 'restored')], backgroundShellRevision(), new Set(['sh_2'])));
+    await renderColumn([]);
+    expect(host.textContent).toContain('restored');
+    expect(button('Go to message')).toBeUndefined();
+    await renderColumn(entries(2));
+    expect(host.textContent).toContain('restored');
+  });
+
+  test('the compact control reads output on demand and keeps the output open across promotion', async () => {
+    const read = spyOn(opencodeClient, 'readShellOutput').mockResolvedValue({ output: 'build 1\rbuild 2\n', cursor: 16, skipped: false });
+    try {
+      await renderColumn(entries(2));
+      await start(shell('sh_1', 'ses_root', 'run 1'));
+      expect(read).not.toHaveBeenCalled();
+      await act(async () => button('Background commands: 1')?.click());
+      expect(host.querySelector('[role="region"]')?.textContent).toContain('build 2');
+      await renderColumn(entries(10));
+      expect(host.querySelector('[role="region"]')?.textContent).toContain('build 2');
+      expect(read.mock.calls).toEqual([['sh_1', '/repo', undefined]]);
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.click());
+      expect(host.querySelector('pre')).toBeNull();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  test('several commands show the oldest promoted command and expand in place', async () => {
+    await start(shell('sh_1', 'ses_root', 'bun run dev'), shell('sh_2', 'ses_child', 'python -m http.server'));
+    expect(host.textContent).toContain('bun run dev');
+    expect(host.textContent).toContain('+1');
+
+    const header = button('Background commands: 2');
     expect(header?.getAttribute('aria-expanded')).toBe('false');
     await act(async () => header?.click());
     expect(header?.getAttribute('aria-expanded')).toBe('true');
@@ -320,6 +470,109 @@ describe('BackgroundShellsStrip', () => {
     expect(host.textContent).toContain('python -m http.server');
     expect(host.textContent).toContain('subagent');
     expect(buttons().filter((item) => item.textContent === 'Stop')).toHaveLength(2);
+  });
+
+  const openInLongList = async (index: number, top: number) => {
+    const observers = new Set<(target: Element) => void>();
+    const resize = (target: Element) => observers.forEach((notify) => notify(target));
+    globalThis.ResizeObserver = class implements ResizeObserver {
+      private targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.add((target) => { if (this.targets.has(target)) callback([], this); });
+      }
+      observe(target: Element) { this.targets.add(target); }
+      unobserve(target: Element) { this.targets.delete(target); }
+      disconnect() { this.targets.clear(); }
+    };
+    const read = spyOn(opencodeClient, 'readShellOutput').mockResolvedValue({ output: 'starting', cursor: 8, skipped: false });
+    try {
+      await start(...Array.from({ length: 7 }, (_, i) => shell(`sh_${i}`, 'ses_root', `job ${i}`, i + 1)));
+      await act(async () => button('Background commands: 7')?.click());
+      await act(async () => buttons().find((item) => item.textContent?.includes(`job ${index}`))?.click());
+      const list = host.querySelector<HTMLElement>('[role="group"] .overlay-scrollbar-container');
+      const row = host.querySelector('[role="region"]')?.parentElement;
+      const content = row?.parentElement;
+      if (!list || !row || !content) throw new Error('Expected an expanded command');
+      let above = index * 32;
+      const below = (6 - index) * 32;
+      let height = 68;
+      Object.defineProperties(list, { clientHeight: { value: 200 }, scrollHeight: { get: () => above + height + below } });
+      list.getBoundingClientRect = () => new windowInstance.DOMRect(0, 0, 360, 200);
+      row.getBoundingClientRect = () => new windowInstance.DOMRect(0, above - list.scrollTop, 360, height);
+      list.scrollTop = top;
+      resize(row);
+
+      const scroll = (position: number) => {
+        list.scrollTop = position;
+        list.dispatchEvent(new window.Event('scroll'));
+      };
+      const endFirst = async () => {
+        await act(async () => applyBackgroundShellEvents('/repo', [
+          { type: 'shell.ended', properties: { shellID: 'sh_0', end: { kind: 'removed' }, endedAt: 2000 } },
+        ]));
+        above -= 32;
+        scroll(27);
+        resize(content);
+      };
+      const grow = () => {
+        height += 48;
+        resize(row);
+      };
+      return { list, scroll, endFirst, grow, resize };
+    } finally {
+      read.mockRestore();
+    }
+  };
+
+  test('output stays in view after another command ends, but a one-pixel scroll up releases it', async () => {
+    const { list, scroll, endFirst, grow } = await openInLongList(6, 60);
+    await endFirst();
+    grow();
+    expect(list.scrollTop).toBe(76);
+    scroll(list.scrollTop - 1);
+    grow();
+    expect(list.scrollTop).toBe(75);
+  });
+
+  test('scrolling down to other commands releases the open row before the list shrinks', async () => {
+    const { list, scroll, endFirst } = await openInLongList(1, 32);
+    scroll(60);
+    await endFirst();
+    expect(list.scrollTop).toBe(27);
+  });
+
+  test('switching closes the previous output before the new read finishes, and only the open row moves the list', async () => {
+    const { list, grow, resize } = await openInLongList(6, 60);
+    let finish!: (page: ReturnType<typeof shellOutput>) => void;
+    const page = new Promise<ReturnType<typeof shellOutput>>((resolve) => { finish = resolve; });
+    const read = spyOn(opencodeClient, 'readShellOutput').mockReturnValue(page);
+    try {
+      const first = button('job 0');
+      await act(async () => {
+        button('job 3')?.click();
+        first?.click();
+      });
+      expect(button('job 6')?.getAttribute('aria-expanded')).toBe('false');
+      expect(button('job 3')?.getAttribute('aria-expanded')).toBe('false');
+      expect(host.querySelectorAll('[role="region"]')).toHaveLength(1);
+      const target = host.querySelector('[aria-label="job 0"][role="region"]')?.parentElement;
+      if (!target) throw new Error('Expected the last command clicked to be open');
+      expect(target.querySelector('pre')?.textContent).toBe('job 0');
+      await act(async () => finish(shellOutput('ready', 5)));
+      expect(target.textContent).toContain('ready');
+      target.getBoundingClientRect = () => new windowInstance.DOMRect(0, -list.scrollTop, 360, 68);
+      resize(target);
+      expect(list.scrollTop).toBe(0);
+      grow();
+      expect(list.scrollTop).toBe(0);
+      await act(async () => first?.click());
+      expect(host.querySelector('[role="region"]')).toBeNull();
+      expect(button('Background commands: 7')?.getAttribute('aria-expanded')).toBe('true');
+      grow();
+      expect(list.scrollTop).toBe(0);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   test('stop goes through the shared stop flow, addressed to the session that owns the command', async () => {
@@ -431,7 +684,8 @@ describe('BackgroundShellsStrip', () => {
     const stop = spyOn(opencodeClient, 'stopBackgroundShells').mockResolvedValue(undefined);
     await start(shell('sh_1', 'ses_root', 'bun run dev'));
     await startImage('image_1', 'ses_child', '/tmp/images/image_1');
-    expect(host.textContent).toContain('In the background: 2');
+    await act(async () => button('In the background: 2')?.click());
+    expect(host.textContent).toContain('image_1');
 
     await act(async () => button('Stop all')?.click());
     expect(stop.mock.calls.map(([input]) => input.shells.map((item) => item.shellID))).toEqual([['sh_1']]);
@@ -443,7 +697,7 @@ describe('BackgroundShellsStrip', () => {
     try {
       await start(shell('sh_1', 'ses_root', 'bun run dev'));
       await startImage('image_1', 'ses_child', '/tmp/images/hero');
-      const header = buttons().find((item) => item.textContent === 'In the background: 2');
+      const header = button('In the background: 2');
       await act(async () => header?.click());
       expect(header?.getAttribute('aria-expanded')).toBe('true');
       expect(host.textContent).toContain('Generating an image');

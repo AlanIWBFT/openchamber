@@ -9,6 +9,7 @@ import { normalizeProjectPath } from '@/lib/projectResolution';
 export type TrackedShell = RunningShell & {
   directory: string;
   background: boolean;
+  restored?: true;
 };
 
 export type EndedShellStatus = 'exited' | 'timeout' | 'killed' | 'stopped' | 'unknown';
@@ -263,6 +264,7 @@ export const replaceDirectoryShells = (rawDirectory: string, shells: readonly Ru
       directory,
       background: existing?.background || settledInBackground.has(listedShell.id) || background?.has(listedShell.id) === true,
     };
+    if (!existing || existing.restored) shell.restored = true;
     if (title) shell.title = title;
     if (sameShell(existing, shell)) continue;
     draft ??= new Map(state.byId);

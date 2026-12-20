@@ -1,6 +1,8 @@
 import React from 'react';
 
 import type { Part } from '@/lib/opencode/model';
+import { readBackgroundShellID, readRunningShellID } from '@/lib/opencode/background-shell';
+import { isShellTool } from '@/lib/opencode/tools';
 import { readSessionReportPart } from '@/lib/opencode/session-notices';
 import { AFTER_LAST_PART, groupAllKey, lineKey, type MessageSlice } from '../lib/turns/timelineRows';
 import type { RenderEntry, RenderRow } from './types';
@@ -27,6 +29,8 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
         const all = new Map<string, string>();
         const foldIndexes = new Map<string, number>();
         const stepRows = new Map<string, Array<{ index: number; slice: MessageSlice | null }>>();
+        const shellMessages = new Map<string, string>();
+        const visibleShells = new Set<string>();
         rows.forEach((row, index) => {
             rowIndexes.set(row.key, index);
             if (row.kind === 'turn-message' && row.slice?.from) rowIndexes.set(`step:${row.messageId}:${row.slice.from.partId}:${row.slice.from.offset}`, index);
@@ -91,6 +95,15 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
                 const hiddenTail = !ownRow && foldIndexes.has(turnId);
                 if (assistantIndex < assistantMessages.length - 1 || hiddenTail) addFoldKey(messageId, turnId);
                 message.parts.forEach((part, partIndex) => {
+                    if (part.type === 'tool' && (part.tool === 'execute' || isShellTool(part.tool))) {
+                        const id = readBackgroundShellID(part) ?? (isShellTool(part.tool) ? readRunningShellID(part) : undefined);
+                        if (id) {
+                            shellMessages.set(id, messageId);
+                            const shown = stepRows.get(messageId)?.some(({ slice }) => sliceHolds(message.parts, slice, partIndex));
+                            if (entry.isLastTurn && shown) visibleShells.add(id);
+                            if (!shown && foldIndexes.has(turnId) && !foldKeys.get(messageId)?.includes(turnId)) addFoldKey(messageId, turnId);
+                        }
+                    }
                     const report = readSessionReportPart(part);
                     if (!report) return;
                     const row = (stepRows.get(messageId) ?? []).find(({ slice }) => sliceHolds(message.parts, slice, partIndex));
@@ -107,6 +120,8 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
             });
         }
         return {
+            shellMessages,
+            visibleShells,
             messageIndexMap: messageIndexes,
             turnIndexMap: turnIndexes,
             rowIndexByKey: rowIndexes,

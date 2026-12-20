@@ -1,4 +1,8 @@
 import React from 'react';
+import { useRevealWhileOpen } from '@/hooks/useRevealWhileOpen';
+import { cn } from '@/lib/utils';
+import { ShellCallLabel } from './message/parts/toolRow/ShellCallLabel';
+import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Icon } from '@/components/icon/Icon';
 import { Button, ButtonFeedback } from '@/components/ui/button';
@@ -6,9 +10,7 @@ import { toast } from '@/components/ui';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatSessionActivityDuration } from '@/components/session/sessionActivityDurationFormat';
 import { useDurationTickerNow } from '@/hooks/useDurationTicker';
-import { useRevealWhileOpen } from '@/hooks/useRevealWhileOpen';
 import { useI18n } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
 import { opencodeClient } from '@/lib/opencode/client';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
@@ -18,16 +20,18 @@ import {
   useBackgroundShellsStore,
   type TrackedShell,
 } from '@/sync/background-shells';
-import { renderTerminalOutput } from './message/parts/toolOutput';
-import { ShellCallLabel } from './message/parts/toolRow/ShellCallLabel';
-import { ToolScrollableSection } from './message/parts/toolRow/ToolScrollableSection';
-import { useShellOutput } from './message/parts/useShellOutput';
 import { backgroundImagesOfSessions, useBackgroundImagesStore } from '@/sync/background-images';
 import type { RunningMediaJob } from '@/lib/opencode/background-image';
+import { useShellTimeline } from '@/hooks/useShellTimeline';
+import { useShellOutput } from './message/parts/useShellOutput';
+import { renderTerminalOutput } from './message/parts/toolOutput';
+import { formatDuration } from './message/parts/toolRow/formatDuration';
+import { ToolScrollableSection } from './message/parts/toolRow/ToolScrollableSection';
 
 interface BackgroundShellsStripProps {
   sessionId: string | null;
   directory?: string;
+  compact?: boolean;
 }
 
 const COMMAND_TOOLTIP_DELAY_MS = 500;
@@ -55,18 +59,19 @@ const useSessionTreeImages = (sessionId: string): RunningMediaJob[] => {
   ), [treeIds])));
 };
 
-const ShellElapsed: React.FC<{ startedAt: number }> = ({ startedAt }) => {
+const ShellElapsed: React.FC<{ startedAt: number; image?: boolean }> = ({ startedAt, image }) => {
   const { t } = useI18n();
   const now = useDurationTickerNow(true);
-  const label = formatSessionActivityDuration(now - startedAt, t);
+  const label = image ? formatSessionActivityDuration(now - startedAt, t) : formatDuration(startedAt, undefined, now);
   return (
-    <span className="shrink-0 typography-meta tabular-nums text-muted-foreground" title={t('chat.backgroundShells.elapsed', { duration: label })}>
+    <span dir="auto" className="shrink-0 typography-meta tabular-nums text-muted-foreground" title={t('chat.backgroundShells.elapsed', { duration: label })}>
       {label}
     </span>
   );
 };
 
-const STOP_BUTTON_CLASS = 'typography-meta shrink-0';
+const STOP_BUTTON_CLASS = 'typography-meta shrink-0 text-status-error/80 hover:bg-transparent hover:text-status-error';
+const DISCLOSURE_CLASS = 'typography-meta min-w-0 flex-1 shrink justify-start gap-2 px-0 font-normal normal-case text-muted-foreground hover:!bg-transparent hover:text-foreground has-[>svg]:px-0';
 
 const useStopShells = (rootSessionId: string, rootDirectory: string | undefined) => {
   const { t } = useI18n();
@@ -105,22 +110,50 @@ const useStopShells = (rootSessionId: string, rootDirectory: string | undefined)
   return { stoppingIds, stop };
 };
 
+const ShellLabel = ({ shell, fromSubagent, expanded = false }: { shell: TrackedShell; fromSubagent: boolean; expanded?: boolean }) => {
+  const { t } = useI18n();
+  const title = shell.title?.trim() || undefined;
+  return (
+    <>
+      <Icon name="terminal-box" className="size-3.5 shrink-0" aria-hidden="true" />
+      {title ? (
+        <ShellCallLabel
+          title={title}
+          command={shell.command}
+          open={expanded}
+          className="flex-1 typography-meta"
+          titleClassName="text-foreground"
+          commandClassName="font-mono typography-code text-muted-foreground"
+        />
+      ) : (
+        <span dir="ltr" className="min-w-0 flex-1 truncate oc-ui-start-align font-mono typography-code text-foreground">
+          {shell.command}
+        </span>
+      )}
+      {fromSubagent ? (
+        <span className="shrink-0 typography-meta text-muted-foreground">{t('chat.backgroundShells.subagent')}</span>
+      ) : null}
+    </>
+  );
+};
+
 const ShellRow: React.FC<{
   shell: TrackedShell;
   fromSubagent: boolean;
   expanded: boolean;
   onToggle: (shellID: string) => void;
+  onReveal?: () => void;
   stopping: boolean;
   onStop: (shell: TrackedShell) => void;
-}> = ({ shell, fromSubagent, expanded, onToggle, stopping, onStop }) => {
+}> = ({ shell, fromSubagent, expanded, onToggle, onReveal, stopping, onStop }) => {
   const { t } = useI18n();
+  const rowRef = useRevealWhileOpen(expanded);
   const outputId = React.useId();
   const liveOutput = useShellOutput(shell.id, shell.directory, expanded);
   const output = React.useMemo(() => renderTerminalOutput(liveOutput).trimEnd(), [liveOutput]);
   const title = shell.title?.trim() || undefined;
   const wrapsTitle = title !== undefined && expanded;
   const hasOutput = output.length > 0;
-  const rowRef = useRevealWhileOpen<HTMLDivElement>(expanded, hasOutput);
 
   return (
     <div ref={rowRef}>
@@ -136,28 +169,11 @@ const ShellRow: React.FC<{
               aria-expanded={expanded}
               aria-controls={expanded ? outputId : undefined}
               className={cn(
-                'typography-meta min-w-0 flex-1 shrink justify-start gap-2 px-0 font-normal normal-case has-[>svg]:px-0',
+                DISCLOSURE_CLASS,
                 wrapsTitle && 'h-auto min-h-8 whitespace-normal',
               )}
             >
-              <Icon name="terminal-box" className="size-3.5 shrink-0" aria-hidden="true" />
-              {title ? (
-                <ShellCallLabel
-                  title={title}
-                  command={shell.command}
-                  open={expanded}
-                  className="flex-1 typography-meta"
-                  titleClassName="text-foreground"
-                  commandClassName="font-mono typography-code text-muted-foreground"
-                />
-              ) : (
-                <span dir="ltr" className="min-w-0 flex-1 truncate oc-ui-start-align font-mono typography-code text-foreground">
-                  {shell.command}
-                </span>
-              )}
-              {fromSubagent ? (
-                <span className="shrink-0 typography-meta text-muted-foreground">{t('chat.backgroundShells.subagent')}</span>
-              ) : null}
+              <ShellLabel shell={shell} fromSubagent={fromSubagent} expanded={expanded} />
               <Icon name={expanded ? 'arrow-up-s' : 'arrow-down-s'} className="size-4 shrink-0" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
@@ -173,6 +189,16 @@ const ShellRow: React.FC<{
           </TooltipContent>
         </Tooltip>
         <ShellElapsed startedAt={shell.startedAt} />
+        {onReveal ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button type="button" variant="ghost" size="sm" className="shrink-0 px-1 text-muted-foreground" aria-label={t('chat.workStatus.pinned.reveal')} onClick={onReveal}>
+                <Icon name="arrow-go-back" className="size-3.5" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{t('chat.workStatus.pinned.reveal')}</TooltipContent>
+          </Tooltip>
+        ) : null}
         <Tooltip>
           <TooltipTrigger asChild>
             <span className="inline-flex shrink-0">
@@ -195,7 +221,7 @@ const ShellRow: React.FC<{
         </Tooltip>
       </div>
       {expanded ? (
-        <div id={outputId} className="space-y-1.5 ps-8 pe-3 pb-2">
+        <div id={outputId} role="region" aria-label={shell.command} className="space-y-1.5 ps-8 pe-3 pb-2">
           <ScrollableOverlay
             as="pre"
             dir="ltr"
@@ -252,7 +278,7 @@ const MediaRow: React.FC<{ job: RunningMediaJob; fromSubagent: boolean; director
       {fromSubagent ? (
         <span className="shrink-0 typography-meta text-muted-foreground">{t('chat.backgroundShells.subagent')}</span>
       ) : null}
-      <ShellElapsed startedAt={job.startedAt} />
+      <ShellElapsed startedAt={job.startedAt} image />
       {video && (
         <Button type="button" variant="destructive" size="sm" className={STOP_BUTTON_CLASS} disabled={stopping} aria-busy={stopping}
           aria-label={t('chat.backgroundShells.stopAria', { command: imageName(job.path) })} onClick={() => void stop()}>
@@ -263,59 +289,72 @@ const MediaRow: React.FC<{ job: RunningMediaJob; fromSubagent: boolean; director
   );
 };
 
-export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React.memo(({ sessionId, directory }) => {
+const BackgroundWork = ({ sessionId, directory, compact, shells, images }: Omit<BackgroundShellsStripProps, 'sessionId'> & {
+  sessionId: string;
+  shells: TrackedShell[];
+  images: RunningMediaJob[];
+}) => {
   const { t } = useI18n();
-  const shells = useSessionTreeShells(sessionId ?? '');
-  const images = useSessionTreeImages(sessionId ?? '');
-  const [expanded, setExpanded] = React.useState(false);
-  const [expandedShellIds, setExpandedShellIds] = React.useState<ReadonlySet<string>>(() => new Set());
-  const listId = React.useId();
-  const { stoppingIds, stop } = useStopShells(sessionId ?? '', directory);
-  const stopOne = React.useCallback((shell: TrackedShell) => stop([shell]), [stop]);
-  const toggleShell = React.useCallback((shellID: string) => {
-    setExpandedShellIds((current) => {
-      const next = new Set(current);
-      if (next.has(shellID)) next.delete(shellID);
-      else next.add(shellID);
-      return next;
-    });
-  }, []);
-
-  const stoppingAll = shells.length > 0 && shells.every((shell) => stoppingIds.has(shell.id));
+  const { primary, slot, shellMessages, reveal } = useShellTimeline(sessionId, shells);
   const count = shells.length + images.length;
-  if (!sessionId || count === 0) return null;
+  const [panel, setPanel] = React.useState<{ shellId?: string } | null>(null);
+  const toggleShell = (id: string) => setPanel((current) => {
+    if (current?.shellId !== id) return { shellId: id };
+    return count > 1 ? {} : null;
+  });
+  const close = () => setPanel(null);
+  const listId = React.useId();
+  const { stoppingIds, stop } = useStopShells(sessionId, directory);
+  const stoppingAll = shells.length > 0 && shells.every((shell) => stoppingIds.has(shell.id));
+  const mediaIcon = images.some((job) => job.kind === 'video') ? 'file-video' : 'image';
+  const stopOne = React.useCallback((shell: TrackedShell) => stop([shell]), [stop]);
 
-  const listHeight = shells.some((shell) => expandedShellIds.has(shell.id))
-    ? 'max-h-[min(24rem,45dvh)]'
-    : 'max-h-[min(12rem,25dvh)]';
+  const single = count === 1;
+  const singleShell = single ? shells[0] : undefined;
+  const expanded = singleShell ? panel?.shellId === singleShell.id : panel !== null;
+  const toggle = () => {
+    if (expanded) close();
+    else if (singleShell) toggleShell(singleShell.id);
+    else setPanel({});
+  };
   const ariaLabel = images.length === 0 ? t('chat.backgroundShells.aria') : t('chat.backgroundWork.aria');
-  const rows = [
-    ...shells.map((shell) => (
-      <ShellRow
-        key={shell.id}
-        shell={shell}
-        fromSubagent={shell.sessionID !== sessionId}
-        expanded={expandedShellIds.has(shell.id)}
-        onToggle={toggleShell}
-        stopping={stoppingIds.has(shell.id)}
-        onStop={stopOne}
-      />
-    )),
-    ...images.map((job) => <MediaRow key={job.id} job={job} directory={directory} fromSubagent={job.sessionID !== sessionId} />),
-  ];
+  const label = images.length === 0 ? t('chat.backgroundShells.count', { count }) : t('chat.backgroundWork.count', { count });
+  const trigger = compact && slot && !primary && images.length === 0 ? createPortal(
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" aria-label={label} aria-expanded={expanded}
+          aria-controls={expanded ? listId : undefined} onClick={toggle} onMouseDown={(event) => event.preventDefault()}
+          className="shrink-0 gap-1 px-1 typography-meta tabular-nums text-muted-foreground has-[>svg]:px-1">
+          <Icon name="terminal-box" className="size-4" aria-hidden="true" />
+          {count}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top">{label}</TooltipContent>
+    </Tooltip>, slot,
+  ) : null;
+  if (trigger && !expanded) return trigger;
 
-  if (count === 1) {
-    return (
-      <div role="group" className="@container/jobs border-b border-edge" aria-label={ariaLabel}>
-        <ScrollableOverlay outerClassName={listHeight} disableHorizontal preventOverscroll>
-          {rows}
-        </ScrollableOverlay>
-      </div>
-    );
-  }
+  const rows = (
+    <div>
+      {shells.map((shell) => {
+        const messageId = shellMessages.get(shell.id);
+        return (
+          <ShellRow key={shell.id} shell={shell} fromSubagent={shell.sessionID !== sessionId}
+            stopping={stoppingIds.has(shell.id)} onStop={stopOne}
+            expanded={panel?.shellId === shell.id}
+            onToggle={toggleShell}
+            onReveal={messageId && reveal ? () => {
+              close();
+              reveal(messageId);
+            } : undefined}
+          />
+        );
+      })}
+      {images.map((job) => <MediaRow directory={directory} key={job.id} job={job} fromSubagent={job.sessionID !== sessionId} />)}
+    </div>
+  );
 
-  return (
-    <div role="group" className="@container/jobs border-b border-edge" aria-label={ariaLabel}>
+  const header = single ? null : (
       <div className="flex oc-composer-row items-center gap-2 ps-3 pe-1.5">
         <Tooltip>
           <TooltipTrigger asChild>
@@ -323,18 +362,25 @@ export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setExpanded((value) => !value)}
+              onClick={toggle}
               onMouseDown={(event) => event.preventDefault()}
               aria-expanded={expanded}
               aria-controls={expanded ? listId : undefined}
-              className="min-w-0 flex-1 shrink justify-start gap-2 px-0 typography-meta font-normal normal-case has-[>svg]:px-0"
+              aria-label={label}
+              className={DISCLOSURE_CLASS}
             >
-              <Icon name={shells.length ? 'terminal-box' : images.some((job) => job.kind === 'video') ? 'file-video' : 'image'} className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate text-start">
-                {images.length === 0
-                  ? t('chat.backgroundShells.count', { count })
-                  : t('chat.backgroundWork.count', { count })}
-              </span>
+              {primary && !expanded ? (
+                <>
+                  <ShellLabel shell={primary} fromSubagent={primary.sessionID !== sessionId} />
+                  {images.length > 0 ? <Icon name={mediaIcon} className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+                  <span dir="ltr" className="shrink-0 typography-meta tabular-nums">+{count - 1}</span>
+                </>
+              ) : (
+                <>
+                  <Icon name={shells.length === 0 ? mediaIcon : 'terminal-box'} className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-start">{label}</span>
+                </>
+              )}
               <Icon name={expanded ? 'arrow-up-s' : 'arrow-down-s'} className="size-4 shrink-0" aria-hidden="true" />
             </Button>
           </TooltipTrigger>
@@ -362,13 +408,29 @@ export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React
           </Tooltip>
         ) : null}
       </div>
-      {expanded ? (
-        <ScrollableOverlay id={listId} outerClassName={listHeight} disableHorizontal preventOverscroll>
-          {rows}
-        </ScrollableOverlay>
-      ) : null}
-    </div>
   );
+
+  return (
+    <>
+      {trigger}
+      <div role="group" className="@container/jobs border-b border-edge" aria-label={ariaLabel}>
+        {header}
+        {single || expanded ? (
+          <ScrollableOverlay id={listId} disableHorizontal preventOverscroll className="[overflow-anchor:none]"
+            outerClassName={shells.some((shell) => shell.id === panel?.shellId) ? 'max-h-[min(24rem,45dvh)]' : 'max-h-[min(12rem,25dvh)]'}>
+            {rows}
+          </ScrollableOverlay>
+        ) : null}
+      </div>
+    </>
+  );
+};
+
+export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React.memo((props) => {
+  const shells = useSessionTreeShells(props.sessionId ?? '');
+  const images = useSessionTreeImages(props.sessionId ?? '');
+  if (!props.sessionId || shells.length + images.length === 0) return null;
+  return <BackgroundWork {...props} sessionId={props.sessionId} shells={shells} images={images} />;
 });
 
 BackgroundShellsStrip.displayName = 'BackgroundShellsStrip';

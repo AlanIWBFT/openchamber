@@ -54,8 +54,10 @@ height estimates.
   sample.
 - A turn's work is drawn one way (`unifiedRows` in `timelineRows.ts`): its
   parts in order, with runs of calls of one phase (`activityGroups.ts`) behind
-  one line. Text, notices, subagents, questions, background commands and what is
-  shown in place stand alone. A group's key is its first part, so it stays open
+  one line. Shell calls keep their place in the command group when they move
+  to the background so a batch of checks stays under one fold control as
+  each command hands off. Text, notices, subagents, questions and what is shown
+  in place stand alone. A group's key is its first part, so it stays open
   while it grows. While the turn runs, the last phase draws its latest 7 rows
   below its line (cut inside a message when needed: whole messages made its
   height jump), and the last piece of the last message always draws, because

@@ -563,14 +563,38 @@ description, the full command and the live output, read through `useShellOutput`
 from the owning shell's directory, so subagent commands open their own output
 too. The output scrolls in a `ToolScrollableSection`: it opens at the newest
 line, follows it, and stays put for a reader who scrolled up. The list scrolls
-inside a share of the window height, taller while a row is open, so any number
-of open rows leaves the composer in view and every Stop reachable; opening a row
+inside a share of the window height, taller while a row is open, so the
+composer stays in view and every Stop remains reachable. Opening a row
 brings it into view. `scripts/perf/background-shells-strip.browser.test.mjs`
 checks this in a real browser. Stop is a sibling button and leaves the row open.
 Each command is one row with its elapsed time and Stop through
 `opencodeClient.stopBackgroundShells`, the same flow as the command's row in
-the chat. Several collapse into a count that expands in place, collapsed again
-on a session switch, and the count row carries Stop all. Stop all sends one
+the chat. When every command still has a shown
+row in the latest turn, the footer (or the phone's collapsed pill) shows a
+terminal and a count. A row above the input on every automatic handoff would
+repeat the command just a few seconds after it appeared in the transcript.
+
+Parallel checks stay in their command group as they move to the background.
+This keeps the transcript steady and lets the reader put the checks away in
+one click while leaving the surrounding work open. Folding the group, leaving
+its seven-row preview or moving to another turn puts the oldest hidden command
+and the number of other jobs above the input. In a long turn the reader can
+then check output or stop a job without scrolling back. Keep that access
+until the job ends, even when Go to message or a manual unfold reveals the
+source again, so inspecting the original call leaves the controls in place.
+
+A child command, a missing source, images and read-only views also use
+the strip. A list snapshot can restore a command before its message loads;
+`restored` distinguishes that case from a fresh handoff whose row is still
+catching up. Only a loaded source in this column offers Go to message.
+
+The strip shows one command's output at a time so a long log leaves the other
+commands and their Stop buttons easy to find. Switching rows immediately
+closes the old log and shows the new command so readers can tell which job
+they selected even when its output takes time to load.
+The open row adjusts the outer list on resize until the reader scrolls it.
+Closing the row leaves the other commands listed. A session switch closes the list.
+The count row carries Stop all. Stop all sends one
 call per owning session, so each agent gets one note for all of its commands
 and their completions arrive together; a stopping row stays disabled until
 OpenCode reports its command ended, and a failed call makes its commands
@@ -578,8 +602,8 @@ stoppable again. Stop all itself is disabled while every listed command is being
 and comes back when such a stop fails. It shows whether the session runs or
 idles, and hides in BTW and new-session drafts. The elapsed text is a leaf on
 the shared one-second ticker, and the tree is compared as a string, so neither
-the tick nor session-list updates re-render the composer. Titles and live
-output are not read for a collapsed row or a hidden list. Images the session
+the tick nor session-list updates re-render the composer. The strip reads live
+output only for the open row. Images the session
 and its subagents generate in the background (`sync/background-images.ts`)
 join the same strip as plain, non-expandable rows with the image's name, its
 full path and model in a tooltip, and the elapsed time, but no Stop: OpenCode
@@ -643,6 +667,13 @@ and the tail spacer kept a blank gap. Keeping the mounted panels in mount
 order makes the newest one the only publisher; older entries keep their last
 measured values so removing the newest can restore the remaining panel, and
 the last removal withdraws the offset and marker.
+
+### Why the command list watches its contents as well as the open row
+
+When another job ends, the browser can move the list to its new bottom
+without resizing the open row. Allow a pixel for rounding only when that
+limit falls. Even a small scroll away stops following immediately, before a
+shorter list can hide the difference between the two positions.
 
 ## Floating composer
 

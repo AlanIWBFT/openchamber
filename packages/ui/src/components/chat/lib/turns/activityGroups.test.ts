@@ -41,9 +41,27 @@ test('look-ups after the last work join it once the turn ends', () => {
     expect(lines(parts)).toEqual(['edit:1', 'run:3']);
 });
 
-test('notes, subagents, questions and background commands stand alone and split the work around them', () => {
-    expect(lines([...reads(2), text('Found it'), ...reads(2), tool('subagent'), tool('shell', { status: 'running', shellID: 'sh_1' }), ...reads(2)]))
+test('notes, subagents and questions stand alone and split the work around them', () => {
+    expect(lines([...reads(2), text('Found it'), ...reads(2), tool('subagent'), tool('question'), ...reads(2)]))
         .toEqual(['explore:2', 'alone:1', 'explore:2', 'alone:1', 'alone:1', 'explore:2']);
+});
+
+test('a shell keeps its command group as each parallel call moves to the background', () => {
+    const calls = [tool('shell'), tool('shell'), tool('shell')];
+    const message = step(calls);
+    const key = `group:${calls[0].id}`;
+    for (let moved = 0; moved <= calls.length; moved++) {
+        const parts = calls.map((part, index): Part => {
+            if (part.type !== 'tool') throw new Error('Expected a shell call');
+            const metadata = { shellID: `sh_${index}` };
+            return index < moved
+                ? { ...part, state: { status: 'completed', input: {}, output: '', metadata: { ...metadata, status: 'running' }, time: { start: 1, end: 2 } } }
+                : { ...part, state: { status: 'running', input: {}, metadata, time: { start: 1 } } };
+        });
+        const groups = segmentActivity([{ ...message, parts }], false, true);
+        expect(groups).toMatchObject([{ key, phase: 'run', grouped: true }]);
+        expect(countActivityGroup(groups[0].parts).commands).toBe(3);
+    }
 });
 
 test('a report row after a live group leaves that group the live one', () => {

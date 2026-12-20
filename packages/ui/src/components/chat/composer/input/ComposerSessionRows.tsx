@@ -72,7 +72,7 @@ export function ComposerSessionRows({ folderMissing, busy, agentStatus, agentSet
                     <ChatColumnSessionContext.Provider value={sessionContext}><AutoReviewStrip /></ChatColumnSessionContext.Provider>
                     <PullRequestWatchStrip key={`pr-watch:${sessionId ?? ''}`} sessionId={sessionId} />
                     <ExtensionWaitStrip sessionId={sessionId} />
-                    <BackgroundShellsStrip key={sessionId ?? ''} sessionId={sessionId} directory={directory} />
+                    <BackgroundShellsStrip compact key={sessionId ?? ''} sessionId={sessionId} directory={directory} />
                     <RevertedMessagesStrip sessionId={sessionId} directory={directory} />
                     <div inert={early}>
                         <QueuedMessagesStrip target={queueTarget} composerAgentName={composerAgentName} onEditMessage={onEditQueued} onSendMessage={onSendQueued} />
