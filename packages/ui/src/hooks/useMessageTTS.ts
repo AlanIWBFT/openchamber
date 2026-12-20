@@ -1,5 +1,6 @@
 
 import { useCallback, useEffect, useId, useRef } from 'react';
+import { useEffectiveDirectory } from './useEffectiveDirectory';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { toast } from '@/components/ui';
 import { formatMessage, useI18nStore } from '@/lib/i18n';
@@ -74,7 +75,9 @@ export function useMessageTTS(readingKey?: string): UseMessageTTSReturn {
     return { isPlaying, play, stop };
 }
 
-export function usePlayMessageTTS() {
+export function usePlayMessageTTS(target?: string | null) {
+    const selectedDirectory = useEffectiveDirectory();
+    const directory = target === undefined ? selectedDirectory : target ?? undefined;
     const ownTokenRef = useRef<symbol | null>(null);
 
     const voiceProvider = useConfigStore((state) => state.voiceProvider);
@@ -175,6 +178,7 @@ export function usePlayMessageTTS() {
             if (voiceProvider === 'opencode') {
                 await speakServerTTS(textToSpeak, {
                     opencodeModel: opencodeTtsModel,
+                    directory,
                     voice: opencodeTtsVoice,
                     speed: speechRate,
                     pitch: speechPitch,
@@ -266,6 +270,7 @@ export function usePlayMessageTTS() {
         browserVoice,
         openaiVoice,
         opencodeTtsModel,
+        directory,
         opencodeTtsVoice,
         openaiCompatibleVoice,
         openaiCompatibleUrl,

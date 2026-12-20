@@ -8,7 +8,7 @@ import { formatMessage, useI18nStore } from '@/lib/i18n';
 
 export interface DictationStartOptions {
     provider?: 'local' | 'openai-compatible' | 'opencode';
-    opencode?: { model: string; prompt?: string };
+    opencode?: { model: string; prompt?: string; directory?: string };
     language?: string;
     localModel?: string;
     localVocabulary?: string;

@@ -78,6 +78,7 @@ interface SpeakOptions {
   modelId?: string;
   threshold?: number;
   opencodeModel?: string;
+  directory?: string;
   baseURL?: string;
   endpointPath?: string;
   keyProvider?: string;
@@ -194,7 +195,7 @@ async function fetchTTSAudioChunk(
     },
     body: JSON.stringify(opencodeModel === undefined
       ? buildTTSRequestBody(text, options, config)
-      : { text, model: opencodeModel, voice: options?.voice || undefined }),
+      : { text, model: opencodeModel, voice: options?.voice || undefined, directory: options?.directory }),
     signal,
   });
 

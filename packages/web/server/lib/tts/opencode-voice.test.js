@@ -37,7 +37,10 @@ describe('OpenCode voice models', () => {
       const json = (body, status = 200) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
       if (pathname === '/api/info') return json({ version: state.version });
       if (pathname === '/api/plugin') return json({ data: [{ id: 'one' }] });
-      if (pathname === '/api/model') return json({ data: state.models });
+      if (pathname === '/api/model') {
+        state.catalogDirectory = req.headers['x-opencode-directory'];
+        return json({ data: state.models });
+      }
       if (pathname === '/api/provider') return json({ data: [{ id: 'openai', name: 'OpenAI' }, { id: 'eleven', name: 'ElevenLabs' }] });
       const body = JSON.parse(Buffer.concat(chunks).toString());
       state.requests.push({ pathname, body, directory: req.headers['x-opencode-directory'] });
@@ -80,6 +83,13 @@ describe('OpenCode voice models', () => {
     expect((await request(app).get('/api/voice/opencode/models')).body).toEqual({ status: 'unsupported' });
     configureOpenCodeRuntimeProviders(null);
     expect((await request(app).get('/api/voice/opencode/models')).status).toBe(503);
+  });
+
+  it('uses the same project for the catalog and speech instead of the default workspace or base config', async () => {
+    await request(app).get('/api/voice/opencode/models').query({ directory: '/voice project' }).expect(200);
+    await speak({ directory: '/voice project' }).expect(200);
+    expect(state.catalogDirectory).toBe('%2Fvoice%20project');
+    expect(state.requests[0].directory).toBe(state.catalogDirectory);
   });
 
   it('speaks with the chosen model and voice from the catalog location', async () => {
@@ -140,13 +150,14 @@ describe('OpenCode voice models', () => {
     state.generate = (_path, _body, _res, json) => json({ data: { text: ' привіт ' } });
     const service = createDictationService({ modelsDir: '/tmp/oc-voice-test-models' });
     const { session } = await service.createSttSession({
-      provider: 'opencode', language: 'uk', opencode: { model: 'openai/gpt-4o-transcribe', prompt: 'OpenChamber' },
+      provider: 'opencode', language: 'uk', opencode: { model: 'openai/gpt-4o-transcribe', prompt: 'OpenChamber', directory: '/voice project' },
     });
     const transcript = once(session, 'transcript');
     session.appendPcm16(Buffer.alloc(3200, 1));
     session.commit();
     expect((await transcript)[0]).toMatchObject({ transcript: 'привіт', isFinal: true });
     const [{ pathname, body }] = state.requests;
+    expect(state.requests[0].directory).toBe('%2Fvoice%20project');
     expect(pathname).toBe('/api/experimental/generate/transcription');
     expect(body).toMatchObject({ model: { providerID: 'openai', id: 'gpt-4o-transcribe' }, language: 'uk', prompt: 'OpenChamber', audio: { mime: 'audio/wav' } });
     expect(Buffer.from(body.audio.data, 'base64').toString('latin1', 0, 4)).toBe('RIFF');

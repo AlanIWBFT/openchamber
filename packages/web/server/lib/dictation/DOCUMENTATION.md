@@ -116,8 +116,8 @@ interpret the unknown provider as local dictation.
 `options` in `start` carries the client-selected provider config:
 `{ provider: 'local' | 'openai-compatible' | 'opencode', language?, localModel?,
 openaiCompatible?: { baseUrl, model, apiKey, endpointPath, keyProvider, prompt },
-opencode?: { model, prompt }, correct? }`. OpenCode resume identity includes
-the selected provider/model and prompt. Enterprise mode refuses the OpenCode
+opencode?: { model, prompt, directory }, correct? }`. OpenCode resume identity includes
+the selected provider/model, project directory and prompt. Enterprise mode refuses the OpenCode
 source at start and on each commit. With
 `correct: true` the final text goes through the correction pass first, and
 `finish_accepted.timeoutMs` includes its budget (`CORRECTION_TIMEOUT_MS`).

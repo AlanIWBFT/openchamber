@@ -1,5 +1,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useChatColumnSession } from '@/components/chat/chatColumnSession';
+import { resolveEffectiveDirectory } from './useEffectiveDirectory';
 
 import { dictationClient, type DictationClient, type DictationStartOptions } from '@/lib/dictation/dictation-client';
 import { DictationStreamSender } from '@/lib/dictation/dictation-stream-sender';
@@ -42,15 +44,14 @@ const DURATION_TICK_MS = 1000;
 const toError = (value: unknown): Error =>
     value instanceof Error ? value : new Error(String(value));
 
-export const getDictationStartOptions = (): DictationStartOptions => {
+export const getDictationStartOptions = (directory?: string): DictationStartOptions => {
     const state = useConfigStore.getState();
     const language = state.sttLanguage?.trim();
     const correct = state.sttCorrectTranscript ? { correct: true } : {};
     const prompt = readTranscriptionPrompt().trim();
     if (state.sttProvider === 'opencode') {
-        const options: DictationStartOptions = { provider: 'opencode', opencode: { model: state.sttOpencodeModel }, ...correct };
+        const options: DictationStartOptions = { provider: 'opencode', opencode: { model: state.sttOpencodeModel, directory, prompt: prompt || undefined }, ...correct };
         if (language) options.language = language;
-        if (prompt) options.opencode = { model: state.sttOpencodeModel, prompt };
         return options;
     }
     if (state.sttProvider === 'openai-compatible') {
@@ -108,12 +109,14 @@ export function useDictation(options: UseDictationOptions = {}, client: Dictatio
     }, [onTranscript, onError]);
 
     const sentModelRef = useRef<string | undefined>(undefined);
+    const directory = useChatColumnSession()?.directory;
+    const recordingDirectory = useRef<string | undefined>(undefined);
     const senderRef = useRef<DictationStreamSender | null>(null);
     if (!senderRef.current) {
         senderRef.current = new DictationStreamSender({
             client,
             getStartOptions: () => {
-                const startOptions = getDictationStartOptions();
+                const startOptions = getDictationStartOptions(recordingDirectory.current);
                 sentModelRef.current = startOptions.opencode?.model;
                 return startOptions;
             },
@@ -282,6 +285,7 @@ export function useDictation(options: UseDictationOptions = {}, client: Dictatio
         }
 
         gate.starting = true;
+        recordingDirectory.current = directory ?? resolveEffectiveDirectory();
         clearError();
         setPartialTranscript('');
         setDuration(0);
@@ -306,7 +310,7 @@ export function useDictation(options: UseDictationOptions = {}, client: Dictatio
         } finally {
             gate.starting = false;
         }
-    }, [audio, canStart, clearError, clearStreamingState, reportError, startDurationTracking, stopDurationTracking]);
+    }, [audio, canStart, clearError, clearStreamingState, directory, reportError, startDurationTracking, stopDurationTracking]);
 
     const cancelDictation = useCallback(async () => {
         const gate = actionGateRef.current;

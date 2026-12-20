@@ -85,6 +85,7 @@ interface OpenAICompatibleWireConfig {
 }
 
 const openCodeWireConfig = z.object({
+  directory: z.string().trim().optional(),
   model: z.string().catch(''),
   prompt: z.string().trim().optional().catch(undefined),
 }).catch({ model: '' });
@@ -164,8 +165,9 @@ export function createDictationService({ modelsDir }: { modelsDir: string }) {
     const provider = options.provider === 'openai-compatible' ? 'openai-compatible' : 'local';
 
     if (options.provider === 'opencode') {
-      const { model, prompt } = openCodeWireConfig.parse(options.opencode);
+      const { model, prompt, directory } = openCodeWireConfig.parse(options.opencode);
       const session = new OpenCodeTranscriptionSession({
+        directory,
         model,
         prompt,
         language: z.string().trim().safeParse(options.language).data,

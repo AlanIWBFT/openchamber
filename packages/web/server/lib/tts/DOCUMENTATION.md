@@ -138,13 +138,11 @@ The server-side TTS approach bypasses mobile Safari's audio context restrictions
 The `/api/voice/opencode/models` catalog and `/api/voice/opencode/speech`
 generation route use the running host OpenCode's SDK, configuration and
 credentials. The catalog requires OpenCode 2.6 and lists enabled speech and
-transcription models separately. The catalog and generation use the managed
-process's base configuration directory. Voice settings are instance-wide,
-so a project-specific override cannot change the destination of a recording
-or reading. An external OpenCode server does not report its configuration
-directory, and an unpatched 2.6 server always generates in that directory
-regardless of a request's directory header. OpenChamber declines the voice
-source when it cannot establish the catalog for that location.
+transcription models separately. Voice settings are instance-wide, but the fork
+resolves the selected model in the request's project. The catalog, preview,
+reading and dictation pass that directory to the SDK. Without a project they
+use the managed process's base configuration directory. A background conversation
+keeps its own target even when the user changes projects.
 
 Settings stores the provider and catalog
 model IDs together; the upstream model name can differ when the model is

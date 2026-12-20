@@ -10,6 +10,7 @@ const RESUME_OPTION_FIELDS = [
   'openaiKeyProvider',
   'openaiPrompt',
   'opencodeModel',
+  'opencodeDirectory',
   'opencodePrompt',
   'language',
   'correct',
@@ -17,6 +18,7 @@ const RESUME_OPTION_FIELDS = [
 
 function hasCompatibleResumeFields(value: unknown): value is {
   model?: unknown;
+  directory?: unknown;
   baseUrl?: unknown;
   endpointPath?: unknown;
   keyProvider?: unknown;
@@ -39,6 +41,7 @@ export function resumeOptionsOf(startOptions: DictationStartOptions) {
     openaiKeyProvider: compatible?.keyProvider ?? null,
     openaiPrompt: String(compatible?.prompt ?? '').trim() || null,
     opencodeModel: opencode?.model ?? null,
+    opencodeDirectory: opencode?.directory ?? null,
     opencodePrompt: String(opencode?.prompt ?? '').trim() || null,
     language: startOptions.language ?? null,
     correct: startOptions.correct === true,

@@ -239,7 +239,7 @@ export class Conversation {
                 if (!valid()) return;
                 if (state === 'ended') this.finish();
                 else this.pause();
-            });
+            }, this.target);
             this.audio = audio;
             const mobile = isCapacitorApp();
             const { chunks, stream } = takeRecording?.(!mobile) ?? { chunks: [] };
@@ -307,7 +307,7 @@ export class Conversation {
 
     private enqueue(samples: Int16Array, final: boolean) {
         if (!this.recording) {
-            const options = getDictationStartOptions();
+            const options = getDictationStartOptions(this.target.directory ?? undefined);
             delete options.correct;
             if (options.provider === 'local') options.localVocabulary = this.vocabulary;
             this.recording = new DictationStreamSender({ client: dictationClient, getStartOptions: () => options });

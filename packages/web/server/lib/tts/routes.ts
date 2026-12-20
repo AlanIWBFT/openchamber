@@ -29,6 +29,7 @@ const speakBodySchema = z.object({
 }).catch({});
 
 const openCodeSpeechBodySchema = z.object({
+  directory: optionalText,
   text: optionalText,
   model: optionalText,
   voice: optionalText,
@@ -105,9 +106,9 @@ export function registerTtsRoutes(app: Application, { sayTTSCapability }: { sayT
     }
   });
 
-  app.get('/api/voice/opencode/models', async (_req, res) => {
+  app.get('/api/voice/opencode/models', async (req, res) => {
     try {
-      res.json(await readOpenCodeVoiceModels());
+      res.json(await readOpenCodeVoiceModels(optionalText.parse(req.query.directory)));
     } catch (error) {
       console.warn('[voice] OpenCode voice models are unreadable:', error instanceof Error ? error.message : error);
       res.status(503).json({ error: 'The OpenCode voice models could not be read' });
@@ -118,12 +119,12 @@ export function registerTtsRoutes(app: Application, { sayTTSCapability }: { sayT
     if (!req.is('application/json')) {
       return res.status(415).json({ error: 'Send the speech request as JSON' });
     }
-    const { text, model, voice } = openCodeSpeechBodySchema.parse(bodyOf(req.body));
+    const { text, model, voice, directory } = openCodeSpeechBodySchema.parse(bodyOf(req.body));
     if (!text?.trim()) return res.status(400).json({ error: 'Text is required' });
     const left = new AbortController();
     res.once('close', () => left.abort());
     try {
-      const { buffer, contentType } = await generateOpenCodeSpeech({ model, text: text.trim(), voice, signal: left.signal });
+      const { buffer, contentType } = await generateOpenCodeSpeech({ model, text: text.trim(), voice, directory, signal: left.signal });
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Content-Length', buffer.length);

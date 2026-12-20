@@ -75,9 +75,9 @@ const generationDirectory = () => {
   return configRoot ? path.join(configRoot, 'opencode') : null;
 };
 
-export const readOpenCodeVoiceModels = async (): Promise<OpenCodeVoiceModels> => {
+export const readOpenCodeVoiceModels = async (project?: string): Promise<OpenCodeVoiceModels> => {
   if (isEnterpriseMode()) return { status: 'enterprise' };
-  const directory = generationDirectory();
+  const directory = project?.trim() || generationDirectory();
   const signal = AbortSignal.timeout(CATALOG_TIMEOUT_MS);
   const client = getSmallModelClient(directory, { signal, timeoutMs: CATALOG_TIMEOUT_MS });
   if (!client) throw new Error('OpenCode is not running');
@@ -147,12 +147,13 @@ const toVoiceError = async (cause: unknown, model: string, client: VoiceClient) 
 const withVoiceClient = async <T>(
   model: string,
   signal: AbortSignal,
+  directory: string | undefined,
   run: (client: VoiceClient, signal: AbortSignal) => Promise<T>,
 ): Promise<T> => {
   assertOpenCodeVoiceAllowed();
   const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const bounded = AbortSignal.any([signal, deadline]);
-  const client = getSmallModelClient(requireGenerationDirectory(), { signal: bounded, timeoutMs: REQUEST_TIMEOUT_MS });
+  const client = getSmallModelClient(directory?.trim() || requireGenerationDirectory(), { signal: bounded, timeoutMs: REQUEST_TIMEOUT_MS });
   if (!client) throw new OpenCodeVoiceError('OpenCode is not running', 503);
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -181,19 +182,20 @@ const sniffAudio = (bytes: Buffer) => {
 };
 
 export interface OpenCodeSpeechOptions {
+  directory?: string | undefined;
   model: string | undefined;
   text: string;
   voice?: string | undefined;
   signal: AbortSignal;
 }
 
-export const generateOpenCodeSpeech = async ({ model, text, voice, signal }: OpenCodeSpeechOptions) => {
+export const generateOpenCodeSpeech = async ({ model, text, voice, signal, directory }: OpenCodeSpeechOptions) => {
   const ref = parseOpenCodeVoiceModel(model);
   const name = `${ref.providerID}/${ref.id}`;
   const plain: SpeechRequest = { model: ref, text };
   if (voice?.trim()) plain.voice = voice.trim();
   const preferred: SpeechRequest = { ...plain, format: 'mp3' };
-  const { audio, headerless } = await withVoiceClient(name, signal, async (client, bounded) => {
+  const { audio, headerless } = await withVoiceClient(name, signal, directory, async (client, bounded) => {
     const speak = async (request: SpeechRequest, headerless: boolean) => ({
       audio: await client.experimental.generate.speech(request, { signal: bounded }),
       headerless,
@@ -220,6 +222,7 @@ export const generateOpenCodeSpeech = async ({ model, text, voice, signal }: Ope
 };
 
 export interface OpenCodeTranscriptionOptions {
+  directory?: string | undefined;
   model: string | undefined;
   wav: Buffer;
   language?: string | undefined;
@@ -227,7 +230,7 @@ export interface OpenCodeTranscriptionOptions {
   signal: AbortSignal;
 }
 
-export const transcribeWithOpenCode = async ({ model, wav, language, prompt, signal }: OpenCodeTranscriptionOptions) => {
+export const transcribeWithOpenCode = async ({ model, wav, language, prompt, signal, directory }: OpenCodeTranscriptionOptions) => {
   const ref = parseOpenCodeVoiceModel(model);
   const request: TranscriptionRequest = {
     model: ref,
@@ -235,7 +238,7 @@ export const transcribeWithOpenCode = async ({ model, wav, language, prompt, sig
   };
   if (language) request.language = language;
   if (prompt) request.prompt = prompt;
-  const result = await withVoiceClient(`${ref.providerID}/${ref.id}`, signal, (client, bounded) => (
+  const result = await withVoiceClient(`${ref.providerID}/${ref.id}`, signal, directory, (client, bounded) => (
     client.experimental.generate.transcription(request, { signal: bounded })
   ));
   return result.text;

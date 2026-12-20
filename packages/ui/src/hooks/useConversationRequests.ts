@@ -14,7 +14,7 @@ export function useConversationRequests(conversation: Conversation, sessionId: s
     const directory = conversation.target.directory ?? undefined;
     const permissions = useScopedBlockingPermissions(sessionId, directory);
     const forms = useScopedBlockingForms(sessionId, directory);
-    const play = usePlayMessageTTS();
+    const play = usePlayMessageTTS(conversation.target.directory);
     const { t } = useI18n();
     React.useLayoutEffect(() => {
         const keys = [...permissions, ...forms].map(item => `${item.sessionID}:${item.id}`);

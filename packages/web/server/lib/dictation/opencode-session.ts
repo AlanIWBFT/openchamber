@@ -2,6 +2,7 @@ import { assertOpenCodeVoiceAllowed, parseOpenCodeVoiceModel, transcribeWithOpen
 import { BufferedTranscriptionSession } from './buffered-session.js';
 
 export interface OpenCodeSessionConfig {
+  directory?: string | undefined;
   model: string;
   language?: string | undefined;
   prompt?: string | undefined;

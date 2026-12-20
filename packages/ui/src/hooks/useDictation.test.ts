@@ -3,6 +3,7 @@ import { Window } from 'happy-dom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+import { ChatColumnSessionContext } from '@/components/chat/chatColumnSession';
 import { DictationClient, type DictationClientMessage, type DictationServerMessage } from '@/lib/dictation/dictation-client';
 import type { RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -282,7 +283,7 @@ describe('useDictation stream errors', () => {
 
         socket = new FakeSocket();
         client = new DictationClient(async () => {
-            queueMicrotask(() => queueMicrotask(() => socket.emit({ type: 'ready' })));
+            queueMicrotask(() => queueMicrotask(() => socket.emit({ type: 'ready', opencodeVoice: true })));
             return socket;
         });
         await client.ensureConnected();
@@ -498,6 +499,26 @@ describe('useDictation stream errors', () => {
         root = null;
         expect(started()).toHaveLength(4);
         expect(cancelled()).toEqual(started());
+    });
+
+    test('a reopened OpenCode stream keeps the project where recording started', async () => {
+        const { sttProvider } = useConfigStore.getState();
+        const select = (directory: string) => act(async () => root?.render(React.createElement(
+            ChatColumnSessionContext.Provider, { value: { directory, sessionId: directory } }, React.createElement(Probe),
+        )));
+        try {
+            useConfigStore.setState({ sttProvider: 'opencode' });
+            await select('/first');
+            await act(async () => latest?.startDictation());
+            await select('/second');
+            await act(async () => {
+                socket.emit({ type: 'error', dictationId: started()[0], error: 'released', retryable: true, reasonCode: 'stream_released' });
+                speakOneSecond();
+            });
+            expect(socket.sent.filter((m) => m.type === 'start').map((m) => m.options.opencode?.directory)).toEqual(['/first', '/first']);
+        } finally {
+            useConfigStore.setState({ sttProvider });
+        }
     });
 
     test('a recording whose stream the server released replays on the next audio', async () => {

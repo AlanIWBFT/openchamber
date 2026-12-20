@@ -31,7 +31,7 @@ function encodeAudio(data: ArrayBuffer) {
     return btoa(binary);
 }
 
-async function synthesize(text: string, signal: AbortSignal) {
+async function requestSpeech(text: string, signal: AbortSignal, directory?: string) {
     const config = useConfigStore.getState();
     const { voiceProvider, speechRate: speed } = config;
     const language = config.ttsFollowTextLanguage ? 'auto' : undefined;
@@ -39,7 +39,7 @@ async function synthesize(text: string, signal: AbortSignal) {
     const [path, body] = voiceProvider === 'local'
         ? ['/api/dictation/tts/speak', { text, model: config.localTtsModelId, speakerId: config.localTtsVoiceId, speed, pitch: config.speechPitch, language, ...languageVoiceRequest('local', language) }]
         : voiceProvider === 'opencode'
-            ? ['/api/voice/opencode/speech', { text, model: config.opencodeTtsModel, voice: config.opencodeTtsVoice || undefined }]
+            ? ['/api/voice/opencode/speech', { text, directory, model: config.opencodeTtsModel, voice: config.opencodeTtsVoice || undefined }]
             : voiceProvider === 'say'
                 ? ['/api/tts/say/speak', { text, voice: config.sayVoice, rate: Math.round(speed * 200), language, ...languageVoiceRequest('say', language) }]
                 : ['/api/tts/speak', buildTTSRequestBody(text, custom ? {
@@ -62,7 +62,8 @@ const cleanText = (text: string) => {
     return sanitizeForTTS(text.replace(/```[\s\S]*?(?:```|$)/g, ''), config.voiceProvider === 'local' ? config.localTtsModelId : undefined);
 };
 
-export function conversationAudio(onFrame: (frame: Int16Array) => void, onState: (state: 'ended' | 'paused') => void) {
+export function conversationAudio(onFrame: (frame: Int16Array) => void, onState: (state: 'ended' | 'paused') => void, target: { directory: string | null }) {
+    const synthesize = (text: string, signal: AbortSignal) => requestSpeech(text, signal, target.directory ?? undefined);
     const id = crypto.randomUUID();
     const mobile = isCapacitorApp();
     const listeners: PluginListenerHandle[] = [];

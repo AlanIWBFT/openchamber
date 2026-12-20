@@ -77,7 +77,7 @@ const OPENAI_VOICE_OPTIONS = [
     { value: 'cedar', label: 'Cedar' },
 ];
 
-export const VoiceSettings: React.FC = () => {
+export const VoiceSettings: React.FC<{ directory?: string }> = ({ directory }) => {
     const { isMobile } = useDeviceInfo();
     const { t, locale } = useI18n();
     const voiceProvider = useConfigStore((state) => state.voiceProvider);
@@ -189,7 +189,7 @@ export const VoiceSettings: React.FC = () => {
     const sttUrlInputRef = useRef<HTMLInputElement>(null);
     const { committedUrl: committedSttUrl, commitUrl: setCommittedSttUrl } = useCustomServerAddress(sttServerUrl, sttUrlInputRef);
 
-    const { catalog: openCodeModels, reload: reloadOpenCodeModels } = useOpenCodeVoiceModels();
+    const { catalog: openCodeModels, reload: reloadOpenCodeModels } = useOpenCodeVoiceModels(directory);
     const [isOpenCodePreviewPlaying, setIsOpenCodePreviewPlaying] = useState(false);
     const [openCodePreviewError, setOpenCodePreviewError] = useState<string | null>(null);
 
@@ -425,7 +425,7 @@ export const VoiceSettings: React.FC = () => {
         setOpenCodePreviewError(null);
         void playAudioPreview('/api/voice/opencode/speech', {
             text: t('settings.voice.opencode.previewLine'),
-            model: opencodeTtsModel,
+            directory, model: opencodeTtsModel,
             voice: opencodeTtsVoice || undefined,
         }, setIsOpenCodePreviewPlaying, setOpenCodePreviewError, speechRate);
     };

@@ -9,6 +9,7 @@ import { AppLinkSecuritySettings } from './AppLinkSecuritySettings';
 import { DefaultsSettings, SessionContextSettings } from './DefaultsSettings';
 import { NotificationSettings } from './NotificationSettings';
 import { VoiceSettings } from './VoiceSettings';
+import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { TunnelSettings } from './TunnelSettings';
 import { OpenCodeCliSettings } from './OpenCodeCliSettings';
 import { OutboundProxySettings } from './OutboundProxySettings';
@@ -154,10 +155,11 @@ const SessionsSectionContent: React.FC<{ runtimeEndpointEpoch: number }> = ({ ru
 };
 
 const VoiceSectionContent: React.FC = () => {
+    const directory = useEffectiveDirectory();
     if (isVSCodeRuntime()) {
         return null;
     }
-    return <VoiceSettings />;
+    return <VoiceSettings directory={directory} />;
 };
 
 const SpacesSectionContent: React.FC = () => {

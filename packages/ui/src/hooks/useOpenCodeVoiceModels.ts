@@ -16,26 +16,27 @@ export type OpenCodeVoiceCatalog = z.infer<typeof answerSchema> | { status: 'loa
 
 const LOADING = { status: 'loading' } satisfies OpenCodeVoiceCatalog;
 
-const fetchCatalog = async (signal: AbortSignal): Promise<OpenCodeVoiceCatalog> => {
-  const response = await runtimeFetch('/api/voice/opencode/models', { headers: { Accept: 'application/json' }, signal });
+const fetchCatalog = async (signal: AbortSignal, directory?: string): Promise<OpenCodeVoiceCatalog> => {
+  const scope = directory ? `?directory=${encodeURIComponent(directory)}` : '';
+  const response = await runtimeFetch(`/api/voice/opencode/models${scope}`, { headers: { Accept: 'application/json' }, signal });
   if (response.status === 404) return { status: 'unsupported' };
   if (!response.ok) return { status: 'failed' };
   return answerSchema.parse(await response.json());
 };
 
-export function useOpenCodeVoiceModels() {
+export function useOpenCodeVoiceModels(directory?: string) {
   const runtimeKey = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeKey, getRuntimeKey);
-  const [answer, setAnswer] = React.useState<{ runtimeKey: string; catalog: OpenCodeVoiceCatalog } | null>(null);
+  const [answer, setAnswer] = React.useState<{ runtimeKey: string; directory?: string; catalog: OpenCodeVoiceCatalog } | null>(null);
   const [revision, reload] = React.useReducer((count: number) => count + 1, 0);
 
   React.useEffect(() => {
     const controller = new AbortController();
-    void fetchCatalog(controller.signal)
+    void fetchCatalog(controller.signal, directory)
       .catch((): OpenCodeVoiceCatalog => ({ status: 'failed' }))
-      .then((catalog) => { if (!controller.signal.aborted) setAnswer({ runtimeKey, catalog }); });
+      .then((catalog) => { if (!controller.signal.aborted) setAnswer({ runtimeKey, directory, catalog }); });
     return () => controller.abort();
-  }, [runtimeKey, revision]);
+  }, [runtimeKey, revision, directory]);
 
-  const catalog: OpenCodeVoiceCatalog = answer?.runtimeKey === runtimeKey ? answer.catalog : LOADING;
+  const catalog: OpenCodeVoiceCatalog = answer?.runtimeKey === runtimeKey && answer.directory === directory ? answer.catalog : LOADING;
   return { catalog, reload };
 }
