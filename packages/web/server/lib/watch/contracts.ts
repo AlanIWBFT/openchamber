@@ -32,10 +32,13 @@ const retiredConfig = reports.extend({ mode: z.enum(['intervention', 'overview']
 export const storedConfigSchema = z.union([config, retiredConfig]);
 export const selector = z.object({ watchId: watchId.optional() });
 export const page = selector.extend({
+  batchId: z.string().trim().min(1).optional(),
+  reportId: z.string().trim().min(1).optional(),
+  compact: z.boolean().optional(),
   cursor: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative().safe()).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(10),
 });
-export type WatchQuery = Query | Pick<ControlInput, 'watchId' | 'cursor' | 'limit'>;
+export type WatchQuery = Query | Pick<ControlInput, 'watchId' | 'batchId' | 'reportId' | 'compact' | 'cursor' | 'limit'>;
 export const parseInput = <T>(result: z.ZodSafeParseResult<T>) => {
   if (!result.success) throw new OpenChamberControlError(result.error.message, 400);
   return result.data;

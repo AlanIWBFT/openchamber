@@ -9,6 +9,14 @@ newest first; no client reads it today. The agent reads oldest first. A cursor
 continues in that direction, exclusive of the last returned sequence. `hasMore` covers both
 the record limit and the page text budget. A single large report remains whole.
 
+`watch.read` and the HTTP route combine optional `watchId`, `batchId` and
+`reportId` filters within the owner before pagination. Keep the same filters
+when continuing. Reports are full by default. With `compact: true`, a routine
+completion with a saved summary returns the summary as `text` and the stored
+body length as `fullChars` (UTF-16 code units). The 64,000 character page
+budget counts the returned text. Use an event's `id` or the `reportId` from
+`lead.digest` as `reportId` alone for the full stored body.
+
 Web, desktop, hosted mobile and Capacitor share the server. A standalone VS Code
 host has no Watch service. Watch handles OpenChamber dispatch reports, not
 OpenCode's native subagent inbox, user messages, PR and extension waits,
@@ -48,7 +56,8 @@ workflow triggers or squad notifications.
 - A batch shares 8,000 characters across its newest 30 reports. For a routine
   completion the sender can mark a standalone summary with `summaryChars`.
   The batch shows that summary and flags omitted reports. Its `watch.read`
-  cursor reaches the original bodies, including after restart.
+  hint pairs `batchId` with the cursor before the first report. The same
+  selection survives restart and excludes later batches and direct replies.
 - Rows stored with the retired modes `overview` and `intervention` are read as
   `batch`; their events and queued deliveries stay readable. An unreadable
   subscription releases its reports once it is due and loses its due time, so

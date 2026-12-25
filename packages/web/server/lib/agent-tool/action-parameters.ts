@@ -45,7 +45,7 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'wait.list': [],
   'watch.start': ['watchId', 'mode', 'childIds', 'minutes', 'providerId', 'window', 'remainingPercent', 'reset'],
   'watch.list': [],
-  'watch.read': ['watchId', 'cursor', 'limit'],
+  'watch.read': ['watchId', 'batchId', 'reportId', 'compact', 'cursor', 'limit'],
   'watch.stop': ['watchId'],
   'wait.start': ['source', 'args'],
   'wait.stop': ['waitId', 'url'],

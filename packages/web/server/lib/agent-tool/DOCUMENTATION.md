@@ -4,6 +4,9 @@
 
 `watch.*` controls the current tool session's incoming reports. The owner is
 the actual invoking session, even if the call carries another context session.
+`watch.read` accepts the `batchId` in a Watch message. Use `compact: true` to
+scan routine summaries, then pass a returned event's `id` as `reportId` alone
+to read that report in full.
 
 This module exposes OpenChamber to agents as typed OpenCode custom tools. There
 are two, because controlling sessions and driving a page are separate intents

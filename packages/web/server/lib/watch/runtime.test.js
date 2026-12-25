@@ -111,7 +111,78 @@ it('batches summaries across restart while keeping the original evidence and a c
   expect(sent[0].text).not.toContain('Trace line');
   expect(sent[0].text).toContain('1 earlier report');
   expect(sent[0].text).toContain('cursor "0"');
+  const { batchId } = sent[0].metadata;
+  expect(sent[0].text).toContain(`batchId "${batchId}"`);
+  await runtime.reports.accept(owner, 'later', report('done', 'New batch'), true);
+  await runtime.execute(owner, 'watch.stop', {});
+  await drained();
+  expect(sent).toHaveLength(2);
+  runtime.stop();
+  runtime = start();
+  const first = await runtime.execute(owner, 'watch.read', { batchId, compact: true, limit: 1 });
+  expect(first).toMatchObject({ events: [{ id: 'r0', text: header, fullChars: full.length }], hasMore: true });
+  const rest = runtime.read(owner, { batchId, compact: true, limit: 100, cursor: first.cursor });
+  expect(rest.events).toHaveLength(30);
+  expect(rest.hasMore).toBe(false);
+  expect(rest.events.at(-1).id).toBe('r30');
+  expect(runtime.read(owner, { batchId, reportId: 'later' }).events).toEqual([]);
+  expect(runtime.read(owner, { reportId: 'r30' }).events).toMatchObject([{ id: 'r30', text: full }]);
   expect(runtime.read(owner, { cursor: '0' }).events[0]).toMatchObject({ id: 'r0', text: full });
+});
+
+it('charges the text budget for the returned summaries and keeps the evidence scoped to its owner', async () => {
+  const { watchId } = await runtime.execute(owner, 'watch.start', { mode: 'batch', minutes: 1 });
+  const header = 'Status: done\nSee log:11';
+  const full = `${header}\n\n${'x'.repeat(48_000)}`;
+  const message = report('done', full);
+  message.metadata.summaryChars = header.length;
+  for (const id of ['a', 'b']) await runtime.reports.accept(owner, id, message, true);
+  await runtime.execute('ses_other', 'watch.start', { watchId, mode: 'immediate' });
+  await runtime.reports.accept('ses_other', 'b', report('done', 'Private'), true);
+  expect(runtime.read(owner, {})).toMatchObject({ events: [{ id: 'a', text: full }], hasMore: true });
+  const compact = runtime.read(owner, { watchId, compact: true });
+  expect(compact.events.map((e) => [e.id, e.text])).toEqual([['a', header], ['b', header]]);
+  expect(compact.hasMore).toBe(false);
+  expect(runtime.read(owner, { reportId: 'b' }).events.map((e) => e.text)).toEqual([full]);
+  expect(runtime.read(owner, { reportId: 'b', watchId: 'other' }).events).toEqual([]);
+  expect(runtime.read('ses_other', { reportId: 'a' }).events).toEqual([]);
+  expect(runtime.read('ses_other', { reportId: 'b' }).events.map((e) => e.text)).toEqual(['Private']);
+});
+
+it('keeps decisions, failures, direct answers and unmarked results whole in compact reads', async () => {
+  await runtime.execute(owner, 'watch.start', { mode: 'immediate' });
+  const text = 'Summary\n\nDetails';
+  for (const status of ['needs-decision', 'failed', 'done']) {
+    const message = report(status, text);
+    message.metadata.summaryChars = 7;
+    if (status === 'done') message.metadata.wakesLead = true;
+    await runtime.reports.accept(owner, status, message, true);
+  }
+  await runtime.reports.accept(owner, 'unmarked', report('done', text), true);
+  const events = runtime.read(owner, { compact: true }).events;
+  expect(events.map((event) => event.text)).toEqual([text, text, text, text]);
+  for (const event of events) expect(event).not.toHaveProperty('fullChars');
+});
+
+it('validates report selectors before any watch has started', async () => {
+  for (const input of [{ batchId: ' ' }, { reportId: [] }, { compact: 'false' }]) {
+    await expect(runtime.execute(owner, 'watch.read', input)).rejects.toMatchObject({ statusCode: 400 });
+  }
+});
+
+it('reads the same filtered reports newest first over HTTP', async () => {
+  await runtime.execute(owner, 'watch.start', { mode: 'immediate' });
+  const message = report('done', 'Result\n\nEvidence');
+  message.metadata.summaryChars = 6;
+  for (const id of ['a', 'b']) await runtime.reports.accept(owner, id, message, true);
+  const app = { get: vi.fn() };
+  runtime.registerRoutes(app);
+  const read = app.get.mock.calls[0][1];
+  const res = { setHeader: vi.fn(), json: vi.fn(), status: vi.fn().mockReturnThis() };
+  read({ params: { sessionId: owner }, query: { compact: 'true', limit: '1' } }, res);
+  expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ events: [expect.objectContaining({ id: 'b', text: 'Result' })], hasMore: true }));
+  read({ params: { sessionId: owner }, query: { compact: 'false', reportId: 'a' } }, res);
+  expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ events: [expect.objectContaining({ id: 'a', text: 'Result\n\nEvidence' })], hasMore: false }));
 });
 
 it('keeps remote waiting notes out of the session and passes interventions through immediately', async () => {

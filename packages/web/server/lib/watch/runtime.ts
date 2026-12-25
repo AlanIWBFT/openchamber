@@ -4,7 +4,7 @@ import type { ControlInput } from '../openchamber-control/contracts.js';
 import { createMessageId, type DispatchResultMessage } from '../dispatch-results/message.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import { controlErrorFields, OpenChamberControlError } from '../openchamber-control/error.js';
-import { configSchema, parseInput, selector, type Batch, type QuotaConfig, type WatchQuery, type WatchReports } from './contracts.js';
+import { configSchema, page, parseInput, selector, type Batch, type QuotaConfig, type WatchQuery, type WatchReports } from './contracts.js';
 import { openWatchStore, OPENING_LIMIT, type Subscription } from './store.js';
 import { describeTeam, type ReadTeam } from '../dispatch-results/team-standing.js';
 import { quotaNews, readSample, type ProviderReading } from './quota.js';
@@ -159,8 +159,10 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
   };
   const subscriptions = (owner: string) => existing()?.subscriptions(owner) ?? [];
   const readQuota = (owner: string, afterSeq: number) => existing()?.readQuota(owner, afterSeq) ?? [];
-  const read = (owner: string, input: WatchQuery, descending = false) => existing()?.read(owner, input, descending)
-    ?? { subscriptions: [], events: [], cursor: null, hasMore: false };
+  const read = (owner: string, input: WatchQuery, descending = false) => {
+    const query = parseInput(page.safeParse(input));
+    return existing()?.read(owner, query, descending) ?? { subscriptions: [], events: [], cursor: null, hasMore: false };
+  };
   const execute = async (owner: string, action: string, input: ControlInput & { action?: string }) => {
     if (action === 'watch.read') return read(owner, input);
     if (action === 'watch.list') return { subscriptions: subscriptions(owner) };
@@ -179,7 +181,8 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
       try {
         const owner = req.params.sessionId;
         if (!owner) return res.status(400).json({ error: 'Missing session id' });
-        res.json(read(owner, req.query, true));
+        const { compact, ...query } = req.query;
+        res.json(read(owner, { ...query, compact: compact === 'true' ? true : compact === 'false' ? false : compact }, true));
       } catch (error) {
         if (error instanceof OpenChamberControlError) return res.status(Number(error.statusCode)).json({ error: error.message });
         return res.status(503).json({ error: 'Could not read watch activity' });

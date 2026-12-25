@@ -136,6 +136,7 @@ describe('agent tool action allowlist', () => {
     ['session.fork', { sessionId: 'ses_1', messageId: 'msg_1' }],
     ['session.fork', { ownWork: true, prompt: 'Check the evidence' }],
     ['lead.team', { compact: true }],
+    ['watch.read', { batchId: 'msg_batch', reportId: 'msg_report', compact: true, cursor: '7', limit: 1 }],
     ['session.status', { sessionId: 'ses_1' }],
     ['session.messages', { sessionId: 'ses_1', limit: 1 }],
     ['session.markDone', { sessionId: 'ses_1' }],
@@ -472,6 +473,15 @@ describe('managed agent tool runtime', () => {
     expect(executeAction).toHaveBeenLastCalledWith(action, input, undefined, expect.anything());
   });
 
+
+  it('offers batch and individual report lookup on the managed tool', async () => {
+    const { runtime, dataDir } = await createRuntime();
+    await runtime.materializePlugin({});
+    const { openchamber } = await loadTools(dataDir, 'watch-read');
+    expect(openchamber.input.properties.parameters.properties).toMatchObject({
+      batchId: { type: 'string' }, reportId: { type: 'string' }, compact: { type: 'boolean' },
+    });
+  });
 
   it('introduces the worktree move and leaves the choice to the user', async () => {
     const { runtime, dataDir } = await createRuntime();

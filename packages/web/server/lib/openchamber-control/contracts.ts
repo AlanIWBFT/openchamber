@@ -213,6 +213,8 @@ export interface ControlInput {
   url?: unknown;
   waitId?: unknown;
   watchId?: unknown;
+  batchId?: unknown;
+  reportId?: unknown;
   mode?: unknown;
   childIds?: unknown;
   cursor?: unknown;

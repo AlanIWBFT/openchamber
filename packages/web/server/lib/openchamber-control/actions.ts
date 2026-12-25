@@ -3,7 +3,7 @@ import { squadActions } from '../pools/actions.js';
 export const OPENCHAMBER_CONTROL_ACTION_DEFINITIONS = Object.freeze([
   { action: 'watch.start', title: 'Watch reports or usage', description: 'For this session’s dispatch reports, set childIds for a group or omit for all. Specific beats general, newest match wins. Reuse watchId to replace. Decisions, failures, cancellations and escalations bypass deferral. Mode immediate delivers each result, batch groups them every minutes. A lead starts with batch every 20 minutes over all its sessions. Waiting notes are only in watch.read. Mode quota watches providerId and window from usage.read for a drop to remainingPercent or a reset, without switching models.' },
   { action: 'watch.list', title: 'List watches', description: 'Subscriptions of this session, including the next check and latest usage reading' },
-  { action: 'watch.read', title: 'Read watch activity', description: 'Full reports for this session, oldest first. Optional watchId and limit, at most 100. Pass the returned cursor to continue.' },
+  { action: 'watch.read', title: 'Read watch activity', description: 'Full reports for this session, oldest first. Filter by watchId, batchId or reportId. compact:true shows routine summaries where available. Keep filters with the returned cursor to continue. Limit 100.' },
   { action: 'watch.stop', title: 'Stop watching', description: 'Stop watchId or all watches in this session. Pending scheduled results arrive together. History remains readable.' },
   ...squadActions,
   { action: 'projects.list', title: 'List session destinations', description: 'Projects and Chats on the target machine, by default the one running this agent' },
@@ -201,6 +201,8 @@ export const WORKFLOW_ANSWER_TOOL = 'openchamber_workflow_answer';
 export const CONTROL_ONLY_PARAMETER_PROPERTIES = Object.freeze({
   compact: { type: 'boolean' },
   watchId: { type: 'string', description: 'A subscription in this session' },
+  batchId: { type: 'string', description: 'watch.read: the batch named in a Watch message' },
+  reportId: { type: 'string', description: 'watch.read: an event id or a reportId from lead.digest' },
   mode: { type: 'string', enum: ['immediate', 'batch', 'quota'], description: 'Default batch' },
   childIds: { type: 'array', items: { type: 'string' }, description: 'IDs of sessions returning reports here' },
   minutes: { type: 'integer', minimum: 1, maximum: 1440, description: 'Required for batch. Quota defaults to 5.' },

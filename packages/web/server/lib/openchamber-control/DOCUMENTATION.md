@@ -4,6 +4,9 @@
 
 The `watch.*` actions operate on the calling session only. `../watch` owns
 the report policy, cursor reads, scheduled delivery and usage subscriptions.
+`watch.read` accepts `watchId`, `batchId` and `reportId` together or separately.
+Reports are full by default. `compact: true` uses the sender's summary for
+routine completions that have one.
 
 This module owns the typed control contract shared by the OpenChamber CLI and
 the managed OpenCode `openchamber` tool. Both adapters delegate to
