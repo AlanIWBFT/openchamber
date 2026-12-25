@@ -86,11 +86,20 @@ const findPackagedAppContentProblems = (files, target) => {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const problems = [];
   const { platform, arch } = packageTarget(target);
+  const unpacked = new Set(requiredUnpackedFiles(target));
+  let strayWebFiles = 0;
   for (const file of files) {
     if (file.path.endsWith('/conpty.node') && (platform !== 'win32' || file.path !== conptyPath(arch))) {
       problems.push(`Unexpected ConPTY binding: ${file.path}`);
     }
+    if (platform !== 'win32') continue;
+    if (/\.(node|dll|exe)$/i.test(file.path)) unpacked.add(file.path);
+    if (file.unpacked && file.path.startsWith(`${WEB_PACKAGE}/build/`) && !unpacked.has(file.path)
+      && !file.path.startsWith(`${WEB_PACKAGE}/build/server/built-in-extensions/`)) {
+      strayWebFiles++;
+    }
   }
+  if (strayWebFiles) problems.push(`${strayWebFiles} unexpected unpacked files in ${WEB_PACKAGE}/build`);
   const strayAppFiles = files.filter((file) => !file.path.startsWith('node_modules/') && !APP_FILES.includes(file.path));
   if (strayAppFiles.length > 0) {
     const examples = strayAppFiles.slice(0, 5).map((file) => file.path).join(', ');
@@ -114,7 +123,7 @@ const findPackagedAppContentProblems = (files, target) => {
   for (const required of REQUIRED_FILES) {
     if (!byPath.has(required)) problems.push(`${required} is missing`);
   }
-  for (const required of requiredUnpackedFiles(target)) {
+  for (const required of unpacked) {
     const file = byPath.get(required);
     if (!file) problems.push(`${required} is missing`);
     else if (!file.unpacked) problems.push(`${required} must be unpacked from the asar`);

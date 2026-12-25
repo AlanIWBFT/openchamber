@@ -63,6 +63,23 @@ test('Windows packages require the patched ConPTY binding and reject stock copie
   ]);
 });
 
+test('Windows keeps server code and maps in ASAR alongside unpacked helpers and native binaries', () => {
+  for (const arch of ['x64', 'arm64']) {
+    const target = { platform: 'win32', arch };
+    const files = completeApp(target);
+    const dll = `node_modules/sherpa-onnx-win-${arch}/onnxruntime.dll`;
+    files.push({ path: dll, unpacked: true });
+    assert.deepEqual(findPackagedAppContentProblems(files, target), []);
+    const stray = [`${web}/build/server/lib/terminal/runtime.js`, `${web}/build/server/lib/terminal/runtime.js.map`];
+    files.push(...stray.map(path => ({ path, unpacked: true })));
+    files.find(file => file.path === dll).unpacked = false;
+    assert.deepEqual(findPackagedAppContentProblems(files, target), [
+      `2 unexpected unpacked files in ${web}/build`,
+      `${dll} must be unpacked from the asar`,
+    ]);
+  }
+});
+
 test('ConPTY rejects stock binaries, swapped architectures and other node-pty versions', async () => {
   const { readPeArchitecture } = await import('./windows-executable.mjs');
   const version = require('../../web/package.json').dependencies['node-pty'];

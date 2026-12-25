@@ -68,7 +68,6 @@
     "productName": "OpenChamber",
     "asarUnpack": [
       "node_modules/7zip-bin/win/**/*",
-      "node_modules/@openchamber/web/build/server/lib/terminal/conpty/**/*.node",
       "node_modules/@openchamber/web/build/server/built-in-extensions/**/*",
       "node_modules/@openchamber/web/build/server/lib/git/credential-helper.js",
       "node_modules/@openchamber/web/build/server/lib/git/credential-helper-runtime.js",
@@ -184,6 +183,12 @@
     },
     "win": {
       "icon": "resources/icons/icon.ico",
+      "asar": {
+        "smartUnpack": false
+      },
+      "asarUnpack": [
+        "node_modules/**/*.{node,dll,exe}"
+      ],
       "extraResources": [
         {
           "from": "native/windows-shell/build/Release/openchamber_shell.node",

@@ -55,6 +55,10 @@ These scripts own desktop asset staging, Electron bundling and native-module rep
 
 ## Decisions
 
+### Why Windows selects unpacked files explicitly
+
+Electron Builder's `smartUnpack` puts all of `@openchamber/web` on disk when it finds `conpty.node`. That adds thousands of files to each NSIS extraction, size check and cleanup. Windows unpacks native binaries alongside the shared Git helpers, built-in extensions and speech data. Server JavaScript and source maps stay in ASAR.
+
 ### Why local macOS builds prefer Apple Development
 
 macOS can tie privacy grants to the exact bytes of an ad-hoc build. Local builds select a valid Apple Development identity by fingerprint so changed builds satisfy the same signing requirement. Without one they use ad-hoc signing. Neither needs notarization. CI and explicit signing settings keep their own selection.

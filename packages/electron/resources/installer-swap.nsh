@@ -1,5 +1,4 @@
-# Puts an unpacked version in place of the installed one in a single step, so
-# an install interrupted at any moment leaves the old version or the new one.
+# Swap the staged and installed versions atomically if setup is interrupted.
 # packages/electron/DOCUMENTATION.md, "Why the Windows installer swaps versions
 # in a transaction", has the reasons.
 
@@ -21,7 +20,6 @@ Var ownsInstallDir
 Var swapTransaction
 # Windows error code of the last swap, 0 when it succeeded.
 Var swapError
-Var flushStatus
 
 # The old version is still whole here. After a manual Restart to Update the
 # person expects the app to come back, so it starts again.
@@ -35,30 +33,6 @@ Function abandonInstall
   ${endIf}
   SetErrorLevel 2
   Quit
-FunctionEnd
-
-# $R9 is the file, from ${Locate}. NtFlushBuffersFileEx with flag 2 hands the
-# file to the drive without making the drive empty its own cache every time.
-Function flushStagedFile
-  System::Call 'kernel32::CreateFileW(w R9, i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R0'
-  ${if} $R0 != -1
-    System::Call 'ntdll::NtFlushBuffersFileEx(p R0, i 2, p 0, i 0, p $flushStatus) i .R1'
-    System::Call 'kernel32::CloseHandle(p R0)'
-  ${endIf}
-  Push $R0
-FunctionEnd
-
-# Without this a power loss right after the swap can leave new files whose
-# contents never reached the drive.
-Function flushStagedVersion
-  System::Alloc 16
-  Pop $flushStatus
-  ${Locate} "${STAGED_DIR}" "/L=F /G=1" "flushStagedFile"
-  System::Free $flushStatus
-  # One full flush covers the drive's cache and the folder entries.
-  System::Call 'kernel32::CreateFileW(w "${STAGED_DIR}\${UNINSTALL_FILENAME}", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R0'
-  System::Call 'kernel32::FlushFileBuffers(p R0)'
-  System::Call 'kernel32::CloseHandle(p R0)'
 FunctionEnd
 
 # Moves what is directly in $R0 to $R1. A folder moves whole, so this is one
@@ -108,8 +82,7 @@ Function placeNewVersion
   Call moveEntries
 FunctionEnd
 
-# Windows keeps all the moves or none, whatever happens to this process or to
-# the computer.
+# TxF commits the moves together. Windows handles writeback of file contents.
 Function swapInTransaction
   System::Call 'ktmw32::CreateTransaction(p 0, p 0, i 0, i 0, i 0, i 0, w "${PRODUCT_NAME}") p .R7'
   ${if} $R7 == -1

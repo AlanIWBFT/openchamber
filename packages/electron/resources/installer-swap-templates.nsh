@@ -78,7 +78,6 @@
   !insertmacro linkProcessNames "${STAGED_DIR}"
   # Windows refuses to move a folder that is some process's current one.
   SetOutPath $TEMP
-  Call flushStagedVersion
 
   StrCpy $R9 0
   trySwap:
