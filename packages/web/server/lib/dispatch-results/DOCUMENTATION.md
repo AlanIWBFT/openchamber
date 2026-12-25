@@ -17,7 +17,9 @@ terminal has no session to deliver into.
 ## Files
 
 - `runtime.ts` — `createDispatchResultsRuntime(...)`: pending entries,
-  persistence, the delivery loop, event handling. `turns.ts` holds the pure
+  persistence, the delivery loop, event handling. `requests.ts` reads through
+  the pending prompts and follower cursor, matches replies to requests and
+  assigns delivery IDs before the runtime saves and sends them. `turns.ts` holds the pure
   `readDispatchOutcome` and the turns after a cursor. `message.ts` holds `buildDispatchResultMessage`, the
   one builder of the `<openchamber-session>` block for a local child and for a
   machine's (`machine="<name>"` and `metadata.origin` when a hub delivers it),
@@ -58,8 +60,8 @@ out of results.
   put off by a poll.
 - `parent-delivery.ts` — sends one minted result to its owner: the outbox, Watch
   or the parent session, with the 409 rules (*Delivery*).
-- `result-text.ts`, `own-work.ts`, `store.ts` — message bodies, what a session
-  still runs, and the locked file store.
+- `result-text.ts`, `own-work.ts`, `entries.ts`, `store.ts` — message bodies, what a session
+  still runs, persisted entry validation and recovery, and the locked file store.
 - `bound-wait.ts` — what a waiting report is bound to: binding the ids a child
   names to what it runs, and what became of an item that ended (*Bound
   waits*).
@@ -89,8 +91,9 @@ comes from the agent tool (`contextSessionId`).
 ### Why requests receive a response schema
 
 Each HTTP read parses its response before returning it to the delivery loop.
-Synthetic delivery ignores the response body, so its schema accepts any value
-and discards it; HTTP failures still determine retry and acknowledgement.
+Synthetic delivery normally uses the HTTP status. When recovering a legacy
+one-answer delivery, inspect the admitted payload too: the same id returns
+the original synthetic message even if the new body differs.
 
 ### Why exception properties use guards
 
@@ -108,7 +111,7 @@ its optional runtime behavior; passing `undefined` preserves the existing timeou
 
 ## Entry and persistence
 
-`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, inheritedThrough?, messageId?, reportId?, requiresOwner?, follow?, awaitingTurn?, targetIdleId?, held?, watching?, outgoing?, reportAt?, silent?, waiting?, episode?, interim?, promptedAt?, checkIn?, reminded?, unreported?, statusNote? }` in
+`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, requestId?, verifyDelivery?, inheritedThrough?, messageId?, reportId?, requiresOwner?, follow?, followFrom?, awaitingTurn?, targetIdleId?, held?, watching?, outgoing?, reportAt?, silent?, waiting?, episode?, interim?, promptedAt?, checkIn?, reminded?, unreported?, statusNote? }` in
 `<data-dir>/dispatch-results.json`, written atomically through a serialized
 write chain, owner-readable only. A file lock serializes writers across server
 processes. Each write updates only the entries changed by that operation and
@@ -176,9 +179,10 @@ a malformed record all leave the entry waiting.
    `idle` record with `outcome` (`succeeded`, `failed`, `interrupted`) when a
    run ends. Both dispatch and child status lookup use `type: idle` in descending
    record order so long turns keep their preceding idle. The dispatch route reads the newest one before the prompt goes
-   out (`afterIdleId`, null when the session has none); a newer idle record
-   ends the dispatched turn, and the answer is the newest assistant reply
-   between the two. Matching by record order keeps OpenChamber's clock out of
+   out (`afterIdleId`, null when the session has none). For a one-answer
+   `session.send` with a prompt id, use the first idle after that prompt
+   (*One result per run and parent*). Without a prompt id, use the newest
+   idle after the baseline. Matching by record order keeps OpenChamber's clock out of
    it, so a remote OpenCode whose clock lags still matches; only an entry
    stored without the baseline compares `time.created` with `dispatchedAt`.
    For a supervised session with a known baseline, follow older pages back
@@ -336,17 +340,21 @@ handovers register with `requiresOwner`. A fresh child starts with
 It drops an entry that requires a missing link, including a saved fork
 identified by `inheritedThrough`. For a matching link, the tick chooses the
 entry that carries the cursor before setting `follow` and clearing
-`requiresOwner`. Marking a handover as a follower at registration would
-give its newer cursor priority over a pending answer to the same lead.
+`requiresOwner`. A handover can coincide with an earlier one-off request
+from the same lead. A peer receipt keeps its own delivery id and never
+supplies the follower's cursor. `followFrom` keeps the starting boundary
+when known, while `afterIdleId` advances. Fold an unsent receipt into
+the follower only when its turn falls within that supervision period,
+including when registration arrives after the answer was sent.
 
 The session's status determines how each turn is delivered (*Delivery by
 status*). One follower per parent and session carries the cursor (`afterIdleId`); other
-entries of the pair fold into it. The tick delivers every turn that ended
+supervised entries of the pair fold into it. The tick delivers every turn that ended
 after the cursor: turns that ended before one read go out together in one
 message, each with its own body, so a failed turn still says it failed, and the message's state is `error` when any of them failed. Before posting, the follower persists the minted `messageId` with the
 idle record it covers (`targetIdleId`); a retry after a crash resends exactly
 those turns under that id, so OpenCode's idempotent 200 acknowledges them, and newer
-turns follow under a new id in the same tick. An idle record whose records since the previous idle record hold a `compaction` and no `assistant`, `user` or `synthetic` record, whatever its outcome, is OpenCode compacting the idle session, not a turn of the child: it is not delivered, gets no status check-in and is no turn after the cursor. A compaction that also started a reply or took in input is a turn as any other, so a failed or stopped turn that took in input is still reported. An idle record with no older idle record in view is never treated as compaction-only. When the page of 50 ends before it shows what its oldest idle record ended, and an entry's cursor is not on that page, one older page is read and joined to it, so neither the compaction nor an answer behind it is misread; a failed read of that page retries the tick. Workflow steps and auto-review do the same with their own baseline (`withOlderRecords`). A compaction-only idle record stands for the newest idle record before it that is a turn (`realIdleId` in `turns.ts`): a report's `afterIdleId`, the newest idle record and a saved cursor are resolved that way where they are compared (the raw cursor still bounds history and retries), since the report tool records the compaction's id when a compaction came just before its turn. `readDispatchOutcome` looks past such records too, down to the caller's baseline, so a compaction neither uses up a one-answer entry nor ends a workflow or auto-review step, and an answer it followed is still found. When the link goes (the user
+turns follow under a new id in the same tick. An idle record whose records since the previous idle record hold a `compaction` and no `assistant`, `user` or `synthetic` record, whatever its outcome, is OpenCode compacting the idle session, not a turn of the child: it is not delivered, gets no status check-in and is no turn after the cursor. A compaction that also started a reply or took in input is a turn as any other, so a failed or stopped turn that took in input is still reported. An idle record with no older idle record in view is never treated as compaction-only. With a known dispatch boundary the reader follows as many cursors as needed to cover it, including earlier turns beyond a full page of assistant steps. A failed page read retries the tick. Without a boundary, `withOlderRecords` adds one older page if the oldest visible idle lacks enough context. Workflows and auto-review also use this helper. A compaction-only idle record stands for the newest idle record before it that is a turn (`realIdleId` in `turns.ts`): a report's `afterIdleId`, the newest idle record and a saved cursor are resolved that way where they are compared (the raw cursor still bounds history and retries), since the report tool records the compaction's id when a compaction came just before its turn. `readDispatchOutcome` looks past such records too, down to the caller's baseline, so a compaction neither uses up a one-answer entry nor ends a workflow or auto-review step, and an answer it followed is still found. When the link goes (the user
 took the session over), the follower is dropped without sending what came
 after. An idle session sends no further status event, so its `session.archived`
 event ticks it at once. An archived session can still run again: after OpenCode
@@ -370,7 +378,7 @@ still reports that it stopped. A session record that does
 not parse is a failed read and retries, never a lost link. A hand-over
 registers the session whether or not it is running, without a baseline when
 the last idle record could not be read (then the time taken before the hand-over
-began is the baseline). A registration for a pair that already has a follower
+began is the baseline). A supervised registration for a pair that already has a follower
 folds into it, marks it `awaitingTurn` again and takes no new place, so it is
 accepted at 200 too. An entry stored before
 `targetIdleId` existed settles its delivery and keeps following from the newest
@@ -387,8 +395,9 @@ The same data directory can be opened by two servers during development or a
 service replacement. Writing one server's full in-memory snapshot can move an
 unrelated follower's cursor backward or forget an outgoing message ID that the
 parent already accepted. Registration also uses that snapshot, and
-a server that finds an existing follower uses its cursor. When concurrent
-registrations are promoted, the oldest pending registration wins unless a
+a server that finds an existing follower uses its cursor for supervised
+work. Peer receipts stay separate until a turn matches. When concurrent
+supervised registrations are promoted, the oldest pending registration wins unless a
 registration is already following or has an in-flight message. The lock
 covers the local read, compare and atomic write only. Requests to OpenCode
 stay outside it: a full file's registration reads what runs before it joins
@@ -846,12 +855,38 @@ so the parent does not wait for more.
 
 ## One result per run and parent
 
-Every entry ready in a tick reads the same newest run, so entries of one
-parent that are still without an id share one minted id and one delivery,
-then all go. A parent that sends several prompts into a running session hears
-back once, with the run that took them all. Another parent watching the same
-session gets its own result. An entry that already holds an id from an earlier
-attempt keeps it and delivers alone.
+In the local fork a one-answer `session.send` keeps the admitted prompt id
+as `requestId`. For older entries the first `asked` id identifies the
+request only when no later note set `promptedAt`. A send from a confirmed
+owner registers with `requiresOwner` and restores supervision even if
+the old follower gave up its place. Ownership comes from the metadata
+read before the send. A later handover cannot turn an earlier question
+into a subscription to all intervening turns. Commands without a receipt
+keep the baseline rule.
+
+Read back through the pending requests and the owner's cursor in one pass.
+The first idle after each prompt determines its outcome. Without a baseline,
+read through the preceding idle so a second prompt on an older page
+prevents attributing all the turn's usage to one request.
+Only assistant records after the prompt can supply its text. Group new
+deliveries by recipient and that idle id. Several prompts from one caller
+in the same run share one result; separate runs reach it separately, even
+when a restart or a retry delays the read. An earlier attempt keeps its id.
+Older servers gave all pending turns for a caller one id and sent the
+latest answer. On upgrade, keep that id on the latest matching turn and
+persist new ids for the earlier turns before posting any of them. The
+legacy id might already refer to unrelated work. `verifyDelivery` checks
+the original Watch event or OpenCode's returned synthetic payload before
+acknowledging it. A mismatch gets a fresh persisted id.
+
+### Why the inbox is read before the transcript
+
+OpenCode moves a prompt from the inbox to history under the same id.
+Reading in the opposite order could miss it in both places. A pending
+prompt stays pending through unrelated turns. A request already registered
+before both reads that is absent from both has been withdrawn. It gets a
+cancellation without another turn's text or usage. A failed read retries.
+An inbox cancellation schedules a check even if no execution ends.
 
 ### Why one shared result and not one receipt per send
 

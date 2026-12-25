@@ -37,6 +37,7 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
   };
   const existing = () => store ?? (hasOrchestrator(dataDir, 'watch') ? open() : undefined);
   const reports: WatchReports = {
+    previous: (owner, reportId) => read(owner, { reportId, limit: 1 }).events[0],
     accept: async (owner, id, message, wake) => {
       const isLead = await lead.check(owner);
       await recordReport(owner, id, message);

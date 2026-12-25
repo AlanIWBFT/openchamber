@@ -46,6 +46,7 @@ export const parseInput = <T>(result: z.ZodSafeParseResult<T>) => {
 export type Config = z.infer<typeof config>;
 export type QuotaConfig = Extract<Config, { mode: 'quota' }>;
 export type WatchReports = {
+  previous: (owner: string, id: string) => WatchEvent | undefined;
   accept: (owner: string, id: string, message: DispatchResultMessage, wake: boolean) => Promise<boolean>;
   matches: (owner: string, child: string) => boolean;
   pendingChildren: (owner: string) => string[];

@@ -36,7 +36,7 @@ import { assertOpenCodeDirectoryTrusted, createOpenCodeClient as defaultCreateOp
 import { createSessionMetadataStore, createOpenCodeSessionMetadata, isSessionNotFound, type SessionMetadata, type MetadataDecider } from './session-metadata-store.js';
 import { compareAndSetSessionMetadata, registerConditionalMetadataRoute, setSessionMetadata } from './session-metadata-route.js';
 import { createSession, OPERATOR_CHILD_RULES, operatorChildNote, type CreateSessionOptions } from './create-session.js';
-import { dispatchInitialPrompt, promptReceipt, readPromptBaseline, type InitialPromptResult } from './initial-prompt.js';
+import { checkSendOwner, dispatchInitialPrompt, promptReceipt, readPromptBaseline, type InitialPromptResult } from './initial-prompt.js';
 import { mayBeReloading, readCatalogListing } from './catalog-reload.js';
 import { findCatalogModel, isMissingFromCatalog, isModelHidden, requireListedDefault, resolveFallbackModel } from './catalog-models.js';
 import type { ModelSelection } from './catalog-models.js';
@@ -217,6 +217,7 @@ export interface ExistingResult extends CreateResult {
   baselineIdleRecordId?: string | null;
   inheritedThrough?: string;
   resumedOwnWork?: true;
+  ownedBySender?: true;
   model: ModelSelection;
 }
 type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & { beforePrompt?: (sessionId: string) => Promise<void> };
@@ -1245,9 +1246,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       await validateRequestedSelection({ directory, requestedModel, requestedAgent: asNonEmptyString(payload.agent), requestedVariant: asNonEmptyString(payload.variant) });
 
       const client = clientFor(directory);
-      if (action === 'send' && pendingForkOwner(await sessionMetadataStore.get(targetSessionID, { directory }))) {
-        throw new OpenChamberControlError('This supervised fork has not finished setup. If setup failed, start a new fork from the parent session.', 409);
-      }
+      const ownership = action === 'send' ? checkSendOwner(await sessionMetadataStore.get(targetSessionID, { directory }), senderSessionId) : undefined;
       if (action === 'fork') {
         targetSession = await forkSession({
           client,
@@ -1293,6 +1292,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         action,
         sessionId: targetSessionID,
         directory,
+        ...ownership,
         ...promptReceipt(dispatch),
         model: dispatch.model,
       };

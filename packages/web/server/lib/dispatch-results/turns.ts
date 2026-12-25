@@ -121,6 +121,17 @@ export const latestIdleId = (records: unknown[], idleId: string) => {
   return idleRecords(records).find(({ id }) => realIdleId(records, id) === real)?.id ?? idleId;
 };
 
+export const requestedTurn = (records: unknown[], promptId: string): FollowedTurn | 'missing' | null => {
+  const prompt = records.findIndex((record) => parsedData(recordIdSchema.safeParse(record))?.id === promptId);
+  if (prompt === -1) return 'missing';
+  const newer = records.slice(0, prompt);
+  const end = newer.findLastIndex((record) => parsedData(recordTypeSchema.safeParse(record))?.type === 'idle');
+  if (end === -1) return null;
+  const idle = parsedData(idleRecordSchema.safeParse(newer[end]));
+  const outcome = idle && readDispatchOutcome(newer.slice(end), 0, null);
+  return outcome ? { idleId: idle.id, outcome } : null;
+};
+
 export const turnsAfter = (records: unknown[], entry: Pick<DispatchEntry, 'afterIdleId' | 'dispatchedAt'>, upTo?: string): FollowedTurn[] => {
   const idles = idleRecords(records);
   if (entry.afterIdleId === undefined) {

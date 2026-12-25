@@ -10,6 +10,7 @@ import {
 import { ARCHIVED_NOTICE } from './result-text.js';
 import { readDispatchOutcome } from './turns.js';
 import { createResultReturns } from '../openchamber-control/result-returns.js';
+import { translateWireEvent } from '../event-stream/translate-v2.js';
 import { createSessionReport } from '../openchamber-control/session-report.js';
 import { mergeMetadataPatch } from '../openchamber-sessions/session-metadata-store.js';
 import { createLeadHandover } from '../session-lead/handover.js';
@@ -100,19 +101,20 @@ const createOpenCode = () => {
       if (status) return json({ error: 'nope' }, status);
       const body = JSON.parse(init.body);
       const sessionID = decodeURIComponent(synthetic[1]);
+      if (state.admitted?.id === body.id) return json({ data: state.admitted });
       const existing = state.seenIds.get(body.id);
       if (existing) {
         if (existing.sessionID !== sessionID || existing.type !== 'synthetic') {
           return json({ _tag: 'ConflictError', message: `Synthetic input ID conflicts with an existing durable record: ${body.id}`, resource: body.id }, 409);
         }
-        return json({ data: { id: body.id, sessionID, type: 'synthetic' } });
+        return json({ data: { id: body.id, sessionID, type: 'synthetic', payload: body } });
       }
       state.seenIds.set(body.id, { sessionID, type: 'synthetic' });
       state.synthetic.push({ sessionID, ...body });
       const afterSynthetic = state.afterSynthetic;
       state.afterSynthetic = undefined;
       afterSynthetic?.();
-      return json({ data: { id: body.id, sessionID, type: 'synthetic' } });
+      return json({ data: { id: body.id, sessionID, type: 'synthetic', payload: body } });
     }
     const messages = pathname.match(/^\/api\/session\/([^/]+)\/message$/);
     if (messages) {
@@ -2853,13 +2855,13 @@ describe('dispatch results runtime', () => {
         });
 
         it.each([
-          ['the page shows a turn at its end', [...older, ...steps(60), idle('succeeded', 200)], 'msg_i5', 1],
+          ['a turn spans pages before the cursor', [...older, ...steps(60), idle('succeeded', 200)], 'msg_i5', 1, 1],
           ['the page shows the cursor', [...older, compaction(11), idle('succeeded', 12), ...steps(48), idle('succeeded', 200)], 'msg_i12', 1],
           ['nothing is new', [...older, compaction(11), ...switches, idle('succeeded', 200)], 'msg_i200', 0],
-        ])('reads no further when %s', async (_case, records, afterIdleId, sent) => {
+        ])('reads through the dispatch boundary when %s', async (_case, records, afterIdleId, sent, reads = 0) => {
           const { texts, olderReads } = await deliver(records, afterIdleId);
           expect(texts).toHaveLength(sent);
-          expect(olderReads).toBe(0);
+          expect(olderReads).toBe(reads);
         });
       });
 
@@ -3211,6 +3213,270 @@ describe('dispatch results runtime', () => {
     await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
     await replayAfterDelivery();
     expect(syntheticPosts(openCode)).toHaveLength(1);
+  });
+
+  const ask = (run, parent, message, baseline, readSession = async () => run.openCode.state.sessions.ses_child, ownedBySender = false) => {
+    const returns = createResultReturns({ dispatchResults: run.runtime, readSession });
+    const delivery = returns.assertReturnResult('session.send', { sessionId: 'ses_child', prompt: 'Check', returnResult: true }, parent);
+    return returns.scheduleResultDelivery({
+      action: 'send', sessionId: 'ses_child', promptDispatched: true, assignmentId: user(message).id, baselineIdleRecordId: baseline, ownedBySender,
+    }, delivery, message);
+  };
+
+  it('returns each peer the turn that took its prompt across a restart, even after later work', async () => {
+    const run = await createRuntime({ quietMs: 60_000 });
+    const { openCode, dataDir } = run;
+    const { records, sessions, synthetic } = openCode.state;
+    sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_owner' } };
+    openCode.state.pageSize = 3;
+    await run.runtime.register({ parentSessionId: 'ses_owner', sessionId: 'ses_child', dispatchedAt: 5, afterIdleId: 'msg_i23', follow: true });
+    expect(await ask(run, 'ses_peer', 11, 'msg_i5')).toMatchObject({ status: 'pending' });
+    await ask(run, 'ses_other', 21, 'msg_i13');
+    await ask(run, 'ses_peer', 31, 'msg_i23');
+    await ask(run, 'ses_peer', 32, 'msg_i23');
+    run.runtime.stop();
+    await run.runtime.flush();
+    records.ses_child.push(idle('succeeded', 5),
+      user(11), assistant('First answer', 12), idle('succeeded', 13),
+      user(21), assistant('', 22, { error: { message: 'Other failure' } }), idle('failed', 23),
+      user(31), user(32), assistant('Shared answer', 33), idle('succeeded', 34),
+      user(41), assistant('Owner only', 42), idle('succeeded', 43));
+    const next = await createRuntime({ openCode, dataDir });
+    next.runtime.start();
+    await vi.waitFor(() => expect(next.runtime.pending()).toMatchObject([{ parentSessionId: 'ses_owner', afterIdleId: 'msg_i43' }]));
+    const replies = (parent) => synthetic.filter((message) => message.sessionID === parent);
+    expect(replies('ses_other')).toMatchObject([{
+      text: expect.stringContaining('Other failure'), metadata: { state: 'error', assignment: { id: 'msg_u21', ended: 23 } },
+    }]);
+    expect(replies('ses_peer')).toMatchObject([
+      { text: expect.stringContaining('First answer'), metadata: { assignment: { id: 'msg_u11', ended: 13 } } },
+      { text: expect.stringContaining('Shared answer') },
+    ]);
+    expect(replies('ses_peer')[1].metadata.assignment).toBeUndefined();
+    expect(replies('ses_owner')).toMatchObject([{ text: expect.stringContaining('Owner only') }]);
+    expect(synthetic.filter((message) => message.text.includes('Owner only'))).toHaveLength(1);
+  });
+
+  it('keeps an inbox prompt pending through an unrelated idle and never returns pre-prompt text on interruption', async () => {
+    const run = await createRuntime();
+    const { records, inbox, synthetic } = run.openCode.state;
+    records.ses_child.push(idle('succeeded', 5), user(6), assistant('Previous reply', 7), idle('succeeded', 12));
+    inbox.ses_child = [user(11)];
+    await ask(run, 'ses_peer', 11, 'msg_i5');
+    await settle();
+    expect(synthetic).toEqual([]);
+    inbox.ses_child = [];
+    records.ses_child.push(user(15), assistant('Before steer', 16), user(11), idle('interrupted', 17));
+    run.emit({ type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'idle' } } });
+    await run.replayAfterDelivery();
+    expect(synthetic).toMatchObject([{ sessionID: 'ses_peer', metadata: { state: 'cancelled' }, text: expect.not.stringContaining('Before steer') }]);
+  });
+
+  it('settles only the withdrawn peer prompt when an idle inbox changes without another turn', async () => {
+    const run = await createRuntime({ settleRecheckMs: 60_000 });
+    const { state } = run.openCode;
+    state.inbox.ses_child = [user(11), user(12)];
+    state.records.ses_child.push(idle('succeeded', 5));
+    run.runtime.start();
+    await ask(run, 'ses_peer', 11, 'msg_i5');
+    await ask(run, 'ses_other', 12, 'msg_i5');
+    await settle();
+    expect(state.synthetic).toEqual([]);
+    state.inbox.ses_child.shift();
+    const wire = { type: 'session.inbox.cancelled', data: { sessionID: 'ses_child', inboxID: 'msg_u11' } };
+    run.listeners.event[0]({ translated: () => translateWireEvent(wire) });
+    await vi.waitFor(() => expect(state.synthetic).toMatchObject([{ sessionID: 'ses_peer', metadata: { state: 'cancelled' } }]));
+    expect(state.synthetic[0].metadata.assignment).toBeUndefined();
+    await vi.waitFor(() => expect(run.runtime.pending()).toMatchObject([{ parentSessionId: 'ses_other' }]));
+  });
+
+  it('checks the whole turn before attributing usage when a prompt sits on a page boundary', async () => {
+    const run = await createRuntime();
+    const { state } = run.openCode;
+    state.pageSize = 3;
+    state.records.ses_child.push(idle('succeeded', 5), user(10), user(11), assistant('Shared answer', 12), idle('succeeded', 13));
+    await ask(run, 'ses_peer', 11, undefined);
+    await run.replayAfterDelivery();
+    expect(state.synthetic[0].text).toContain('Shared answer');
+    expect(state.synthetic[0].metadata.assignment).toBeUndefined();
+  });
+
+  it('recovers a saved peer receipt without an idle baseline and retries its answer under the same id', async () => {
+    const dataDir = await makeDataDir();
+    await fs.writeFile(path.join(dataDir, 'dispatch-results.json'), JSON.stringify({ version: 1, entries: [
+      { id: 'dispatch-peer', sessionId: 'ses_child', parentSessionId: 'ses_peer', dispatchedAt: 90, asked: [{ id: 'msg_u11' }] },
+    ] }));
+    const retryDelayMs = vi.fn(() => 60_000);
+    const { openCode, runtime, listeners } = await createRuntime({ dataDir, retryDelayMs });
+    const { records, synthetic, syntheticStatus, inbox } = openCode.state;
+    records.ses_child.push(user(11), assistant('First answer', 12), idle('succeeded', 13));
+    openCode.state.pageSize = 2;
+    inbox.ses_child = [{ type: 'user' }];
+    runtime.start();
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    expect(syntheticPosts(openCode)).toEqual([]);
+    inbox.ses_child = [];
+    syntheticStatus.push(503);
+    listeners.status[0]({ type: 'connect' });
+    await vi.waitFor(() => expect(syntheticPosts(openCode)).toHaveLength(1));
+    runtime.stop();
+    await runtime.flush();
+    records.ses_child.push(user(101), assistant('Someone else', 102), idle('succeeded', 103));
+    const next = await createRuntime({ openCode, dataDir });
+    await next.runtime.load();
+    expect(next.runtime.pending()).toHaveLength(1);
+    next.runtime.start();
+    await next.replayAfterDelivery();
+    expect(synthetic).toMatchObject([{ sessionID: 'ses_peer', text: expect.stringContaining('First answer'), metadata: { assignment: { id: 'msg_u11' } } }]);
+    const posts = syntheticPosts(openCode);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
+  });
+
+  it.each([false, true])('restores supervision when an owner prompts a child without a saved follower (read failed: %s)', async (retry) => {
+    const run = await createRuntime();
+    const { records, sessions, synthetic } = run.openCode.state;
+    sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
+    records.ses_child.push(user(11), assistant('First', 12), idle('interrupted', 13));
+    await ask(run, 'ses_parent', 11, null, retry ? async () => { throw new Error('503'); } : undefined, true);
+    await vi.waitFor(() => expect(synthetic).toMatchObject([{ metadata: { state: 'cancelled' } }]));
+    expect(run.runtime.pending()).toMatchObject([{ follow: true, afterIdleId: 'msg_i13' }]);
+    records.ses_child.push(user(21), assistant('Resumed', 22), idle('succeeded', 23));
+    await ask(run, 'ses_parent', 21, 'msg_i13', undefined, true);
+    await vi.waitFor(() => expect(run.runtime.pending()).toMatchObject([{ follow: true, afterIdleId: 'msg_i23' }]));
+    expect(synthetic.map(({ metadata }) => metadata.state)).toEqual(['cancelled', 'completed']);
+  });
+
+  it.each([5, 13])('deduplicates a late peer receipt only if supervision covered its turn (handover after %i)', async (baseline) => {
+    const run = await createRuntime();
+    const { openCode, dataDir } = run;
+    const { sessions, records, synthetic } = openCode.state;
+    sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_peer' } };
+    records.ses_child.push(idle('succeeded', 5), user(11), assistant('', 12, { error: { message: 'Requested failure' } }), idle('failed', 13),
+      user(21), assistant('Later', 22), idle('succeeded', 23));
+    await run.runtime.register({ parentSessionId: 'ses_peer', sessionId: 'ses_child', dispatchedAt: baseline + 1, requiresOwner: true, afterIdleId: `msg_i${baseline}` });
+    await vi.waitFor(() => expect(run.runtime.pending()).toMatchObject([{ follow: true, afterIdleId: 'msg_i23' }]));
+    run.runtime.stop();
+    await run.runtime.flush();
+    const next = await createRuntime({ openCode, dataDir });
+    await ask(next, 'ses_peer', 11, 'msg_i5');
+    await vi.waitFor(() => expect(next.runtime.pending()).toMatchObject([{ follow: true, afterIdleId: 'msg_i23' }]));
+    expect(synthetic.filter(({ text }) => text.includes('Requested failure'))).toHaveLength(1);
+    expect(synthetic.filter(({ text }) => text.includes('Later'))).toHaveLength(1);
+  });
+
+  it('returns a new peer request even when an old follower still awaits takeover reconciliation', async () => {
+    const run = await createRuntime({ quietMs: 60_000 });
+    const { openCode, dataDir } = run;
+    await run.runtime.register({ parentSessionId: 'ses_peer', sessionId: 'ses_child', dispatchedAt: 1, afterIdleId: 'msg_i5', follow: true });
+    await ask(run, 'ses_peer', 11, 'msg_i5');
+    run.runtime.stop();
+    await run.runtime.flush();
+    openCode.state.records.ses_child.push(idle('succeeded', 5), user(11), assistant('Requested', 12), idle('succeeded', 13),
+      user(21), assistant('Private', 22), idle('succeeded', 23));
+    const next = await createRuntime({ openCode, dataDir });
+    await next.runtime.load();
+    next.runtime.start();
+    await next.replayAfterDelivery();
+    expect(openCode.state.synthetic).toMatchObject([{ text: expect.stringContaining('Requested') }]);
+    expect(openCode.state.synthetic[0].text).not.toContain('Private');
+  });
+
+  it('keeps a peer answer private to its turn while handover is still notifying the lead', async () => {
+    const retryDelayMs = vi.fn(() => 60_000);
+    const run = await createRuntime({ retryDelayMs });
+    const { state } = run.openCode;
+    const child = state.sessions.ses_child;
+    state.records.ses_child.push(idle('succeeded', 5), user(11), assistant('Requested', 12), idle('succeeded', 13),
+      user(21), assistant('', 22, { error: { message: 'Private failure' } }), idle('failed', 23));
+    state.activeFails = true;
+    run.runtime.start();
+    await ask(run, 'ses_peer', 11, 'msg_i5', async () => { throw new Error('503'); });
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_peer' } };
+    state.activeFails = false;
+    run.listeners.status[0]({ type: 'connect' });
+    await vi.waitFor(() => expect(state.synthetic).toHaveLength(1));
+    expect(state.synthetic[0].text).not.toContain('Private failure');
+    expect(state.synthetic[0].text).toContain('Requested');
+    await run.runtime.register({ parentSessionId: 'ses_peer', sessionId: child.id, dispatchedAt: 24, requiresOwner: true, afterIdleId: 'msg_i23' });
+    await vi.waitFor(() => expect(run.runtime.pending()).toMatchObject([{ follow: true, afterIdleId: 'msg_i23' }]));
+  });
+
+  it.each(['withdrawn', 'lost response', 'unrelated turn', 'queued'])('keeps peer receipts separate from a handover during retry: %s', async (scenario) => {
+    const retryDelayMs = vi.fn(() => 60_000);
+    const run = await createRuntime({ retryDelayMs });
+    const { openCode, dataDir } = run;
+    const { state } = openCode;
+    const records = state.records.ses_child;
+    records.push(idle('succeeded', 5));
+    state.activeFails = true;
+    await ask(run, 'ses_peer', 11, 'msg_i5');
+    if (scenario === 'lost response') await ask(run, 'ses_peer', 21, 'msg_i13');
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    run.runtime.stop();
+    await run.runtime.flush();
+    state.activeFails = false;
+    if (scenario === 'queued') state.inbox.ses_child = [user(11)];
+    else {
+      if (scenario !== 'withdrawn') records.push(user(11), assistant('First', 12), idle('succeeded', 13));
+      if (scenario === 'lost response') records.push(user(21), assistant('Second', 22), idle('succeeded', 23));
+      state.syntheticStatus.push(503);
+    }
+    const before = await createRuntime({ dataDir, openCode, retryDelayMs });
+    before.runtime.start();
+    if (scenario === 'queued') await vi.waitFor(() => expect(before.runtime.pending()).toHaveLength(1));
+    else await vi.waitFor(() => expect(syntheticPosts(openCode)).toHaveLength(1));
+    before.runtime.stop();
+    await before.runtime.flush();
+    if (scenario === 'lost response') state.seenIds.set(syntheticPosts(openCode)[0].id, { sessionID: 'ses_peer', type: 'synthetic' });
+    if (scenario === 'unrelated turn') records.push(user(25), assistant('Private', 26), idle('succeeded', 27));
+    state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_peer' } };
+    await before.runtime.register({ parentSessionId: 'ses_peer', sessionId: 'ses_child', dispatchedAt: 30, requiresOwner: true, afterIdleId: records.at(-1).id });
+    state.inbox.ses_child = [];
+    if (scenario === 'queued') records.push(user(11), assistant('Queued', 32), idle('succeeded', 33));
+    const next = await createRuntime({ openCode, dataDir });
+    next.runtime.start();
+    await vi.waitFor(() => expect(state.synthetic).toHaveLength(1));
+    const expected = { withdrawn: 'stopped before it finished', 'lost response': 'Second', 'unrelated turn': 'First', queued: 'Queued' };
+    expect(state.synthetic[0].text).toContain(expected[scenario]);
+    expect(state.synthetic[0].text).not.toContain('Private');
+    await vi.waitFor(() => expect(next.runtime.pending()).toMatchObject([{ follow: true, afterIdleId: records.at(-1).id }]));
+    records.push(user(41), assistant('Followed', 42), idle('succeeded', 43));
+    next.emit({ type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(state.synthetic.map(({ text }) => text)).toEqual([expect.any(String), expect.stringContaining('Followed')]));
+  });
+
+  it.each(['none', 'latest', 'unrelated', 'watch'])('splits a saved shared delivery id across turns after upgrade (landed: %s)', async (landed) => {
+    const dataDir = await makeDataDir();
+    const messageId = 'msg_000000000001aaaaaaaaaaaaaa';
+    const entries = [11, 21, 22].map((at) => ({
+      id: `dispatch-${at}`, sessionId: 'ses_child', parentSessionId: 'ses_peer', dispatchedAt: at, asked: [{ id: user(at).id }], messageId,
+    }));
+    await fs.writeFile(path.join(dataDir, 'dispatch-results.json'), JSON.stringify({ version: 1, entries }));
+    const watch = createWatchRuntime({
+      dataDir, lead: { known: () => false, check: async () => false }, send: async () => {}, archiveState: async () => 'active', recordReport: () => {},
+    });
+    runtimes.push({ stop: watch.stop, flush: async () => {} });
+    const run = await createRuntime({ dataDir, watchReports: watch.reports });
+    const { state } = run.openCode;
+    state.records.ses_child.push(user(11), assistant('First', 12), idle('succeeded', 13), user(21), user(22), assistant('Second', 23), idle('succeeded', 24));
+    if (landed === 'unrelated' || landed === 'watch') state.records.ses_child.push(user(31), assistant('Unrelated', 32), idle('succeeded', 33));
+    const message = buildDispatchResultMessage({ sessionId: 'ses_child', title: 'Fix the toolbar', outcome: { state: 'completed', text: landed === 'latest' ? 'Second' : 'Unrelated', errorMessage: '' } });
+    if (landed === 'watch') {
+      await watch.execute('ses_peer', 'watch.start', { mode: 'batch', minutes: 20 });
+      await watch.reports.accept('ses_peer', messageId, message, true);
+    } else if (landed !== 'none') state.admitted = { id: messageId, type: 'synthetic', payload: message };
+    await run.runtime.load();
+    run.runtime.start();
+    await run.replayAfterDelivery();
+    if (landed === 'watch') {
+      expect(watch.read('ses_peer', {}).events.map(({ text }) => text)).toEqual(['Unrelated', 'First', 'Second']);
+    } else {
+      const expected = landed === 'latest' ? ['First'] : ['First', 'Second'];
+      expect(state.synthetic.map(({ text }) => text)).toEqual(expected.map((text) => expect.stringContaining(text)));
+      expect(new Set(state.synthetic.map(({ id }) => id)).size).toBe(expected.length);
+    }
   });
 
   it('reports one result to a parent that sent several prompts into one run', async () => {

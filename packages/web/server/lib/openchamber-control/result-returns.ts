@@ -11,6 +11,16 @@ interface ResultReturnsDependencies {
   readSession: (sessionID: string) => Promise<{ metadata?: { openchamber?: unknown } | undefined }>;
 }
 
+export const publicSessionResult = (result: SessionActionResult, input: ControlInput, returningResult: boolean) => {
+  const receipt = { ...result };
+  delete receipt.baselineAssistantMessageId;
+  delete receipt.ownedBySender;
+  delete receipt.inheritedThrough;
+  if (input.remoteOwner === undefined) delete receipt.commandPosition;
+  if (returningResult || input.remoteOwner === undefined) delete receipt.baselineIdleRecordId;
+  return receipt;
+};
+
 export const createResultReturns = ({ dispatchResults, readSession }: ResultReturnsDependencies) => {
   const assertReturnResult = (action: string, input: ControlInput, parentSessionID: string | null) => {
     if (input.wait === true) throw new OpenChamberControlError('returnResult cannot be combined with wait', 400);
@@ -38,7 +48,7 @@ export const createResultReturns = ({ dispatchResults, readSession }: ResultRetu
         sessionId: result.sessionId,
         dispatchedAt,
       };
-      if (ownedStart) registration.requiresOwner = true;
+      if (ownedStart || result.ownedBySender) registration.requiresOwner = true;
       if (afterIdleId !== undefined) registration.afterIdleId = afterIdleId;
       if (result.inheritedThrough) registration.inheritedThrough = result.inheritedThrough;
       const prompt = sent ? sentPromptOf(result) : undefined;

@@ -585,7 +585,10 @@ constructor retains its existing `Object.assign` behavior.
   result carries `resultDelivery`: `pending` with a note for the agent, or
   `not-scheduled` with the reason (the prompt never landed, or registering
   failed); the session keeps running either way, so neither is thrown.
-  `result-returns.ts` requires a matching owner from the first delivery check.
+  For supervised work `result-returns.ts` requires a matching owner from
+  the first delivery check. The send service records whether the sender
+  was the direct owner before admission. A peer's prompt id selects its
+  own answer even if ownership changes before the result arrives.
   A fresh child has no prior turn, so delivery starts at the beginning of its
   history even if several turns finished before the first read.
   A later `session.send` from the

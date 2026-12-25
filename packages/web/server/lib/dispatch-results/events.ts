@@ -20,4 +20,9 @@ export const archivedEventSchema = z.object({
   properties: z.object({ sessionID: z.string().min(1) }),
 });
 
-export const dispatchEventSchema = z.union([deletedEventSchema, archivedEventSchema, statusEventSchema, metadataEventSchema]);
+const cancelledPromptSchema = z.object({
+  type: z.literal('session.inbox.cancelled'),
+  properties: z.object({ sessionID: z.string().min(1), inboxID: z.string().min(1) }),
+});
+
+export const dispatchEventSchema = z.union([deletedEventSchema, archivedEventSchema, statusEventSchema, metadataEventSchema, cancelledPromptSchema]);

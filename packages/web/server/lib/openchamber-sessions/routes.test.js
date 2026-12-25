@@ -2680,6 +2680,25 @@ describe('openchamber session routes', () => {
       expect(worker.time.archived === undefined).toBe(restores);
     });
 
+    it.each([true, false])('uses the sender link from before prompt dispatch even when it changes during the send (owner: %s)', async (owned) => {
+      const link = { openchamber: { kind: 'operator-child', parentID: 'ses_root' } };
+      const worker = { id: 'ses_worker', metadata: owned ? link : {}, time: { created: 1 } };
+      useTree([worker]);
+      const { dependencies, sessionService } = createApp({ sessionMetadataStore: { get: async () => worker.metadata } });
+      const register = vi.fn(async () => ({ id: 'dispatch' }));
+      const control = createOpenChamberControlService({ ...dependencies, sessionService, dispatchResults: { register } });
+      sessionPromptMock.mockImplementationOnce(async () => {
+        worker.metadata = owned ? {} : link;
+        return { id: 'msg_receipt' };
+      });
+      const result = await control.execute('session.send', {
+        sessionId: worker.id, directory: '/repo/app', prompt: 'Continue', model: 'openai/gpt-5.5', returnResult: true,
+      }, '/repo/app', { contextSessionId: 'ses_root' });
+      expect(result).not.toHaveProperty('ownedBySender');
+      expect(register.mock.lastCall[0].prompt).toEqual({ id: 'msg_receipt' });
+      expect(register.mock.lastCall[0].requiresOwner).toBe(owned ? true : undefined);
+    });
+
     it('restores nothing when the prompt was not accepted', async () => {
       useTree(archivedTree);
       sessionPromptMock.mockResolvedValue({});

@@ -48,7 +48,7 @@ import type { createUsageReadAction as usageAction } from './usage-read.js';
 import type { createFileOpenRequester } from './file-open.js';
 import type { createSessionLinker } from '../openchamber-sessions/session-link.js';
 import type { createLaterPages } from './later-pages.js';
-import { createResultReturns } from './result-returns.js';
+import { createResultReturns, publicSessionResult } from './result-returns.js';
 import type { createDispatchResultsRuntime } from '../dispatch-results/runtime.js';
 import type { createWatchRuntime } from '../watch/runtime.js';
 import type { createBrowserControlRouter } from '../browser-control/provider.js';
@@ -631,11 +631,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         result = ownWork ? await sessionService.forkOwnWork(sessionID, payload) : await sessionService.fork(sessionID, payload);
       }
     }
-    const publicResult = { ...result };
-    delete publicResult.baselineAssistantMessageId;
-    delete publicResult.inheritedThrough;
-    if (input.remoteOwner === undefined) delete publicResult.commandPosition;
-    if (delivery || input.remoteOwner === undefined) delete publicResult.baselineIdleRecordId;
+    const publicResult = publicSessionResult(result, input, Boolean(delivery));
     if (delivery) return { ...publicResult, resultDelivery: await scheduleResultDelivery(result, delivery, startedAt, chosenByAuto) };
     if (action === 'session.send' && parentSessionID) await resultReturns.noteParentMessage(result, parentSessionID, startedAt);
     if (input.wait !== true) return publicResult;

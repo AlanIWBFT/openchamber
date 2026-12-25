@@ -1,7 +1,10 @@
 import { asControlError, OpenChamberControlError } from '../openchamber-control/error.js';
+import { childOwnerOf } from '../session-lineage.js';
 import { asNonEmptyString } from '../shared/guards.js';
+import { pendingForkOwner } from './fork-inheritance.js';
 import type { CommandPosition } from './command-position.js';
 import type { SessionClient } from './opencode-client-contract.js';
+import type { SessionMetadata } from './session-metadata-store.js';
 
 type Message = Awaited<ReturnType<SessionClient['message']['list']>>['data'][number];
 
@@ -14,6 +17,14 @@ const latestCompletedAssistantMessageID = async (client: SessionClient, sessionI
     if (!latest || (message.time.created || 0) >= (latest.time?.created || 0)) latest = message;
   }
   return asNonEmptyString(latest?.id);
+};
+
+export const checkSendOwner = (metadata: SessionMetadata | undefined, senderSessionId: string | null): { ownedBySender?: true } => {
+  if (pendingForkOwner(metadata)) {
+    throw new OpenChamberControlError('This supervised fork has not finished setup. If setup failed, start a new fork from the parent session.', 409);
+  }
+  const owner = childOwnerOf({ metadata });
+  return owner?.kind === 'local' && owner.sessionId === senderSessionId ? { ownedBySender: true } : {};
 };
 
 export const readPromptBaseline = async (client: SessionClient, sessionID: string, supervisedFork: boolean) => {

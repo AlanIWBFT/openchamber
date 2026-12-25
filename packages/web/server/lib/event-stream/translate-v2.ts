@@ -164,6 +164,11 @@ export function translateWireEvent(payload: JsonValue) {
       if (!sessionID) return [];
       return [status({ type: 'idle' }), event('session.error', compact({ sessionID, error: toServerError(data.error), turnMessage: data.openchamberTurn }))];
 
+    case 'session.inbox.cancelled': {
+      const inboxID = trimmed(data.inboxID);
+      return sessionID && inboxID ? [event('session.inbox.cancelled', { sessionID, inboxID })] : [];
+    }
+
     case 'session.inbox.enqueued': {
       const item: JsonObject = isRecord(data.item) ? data.item : {};
       const messageID = trimmed(data.inboxID);

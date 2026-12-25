@@ -127,10 +127,10 @@ export function createDispatchResultStore({ filePath, entries, readFile, version
   };
 
   const noteSent = async (sent: SentMessage) => {
-    const findLocal = () => Array.from(entries.values()).find((candidate) => samePair(candidate, sent));
+    const findLocal = () => Array.from(entries.values()).find((candidate) => !candidate.requestId && samePair(candidate, sent));
     if (!findLocal()) {
       await enqueue(async () => {
-        const stored = (await readFile()).find((candidate) => samePair(candidate, sent));
+        const stored = (await readFile()).find((candidate) => !candidate.requestId && samePair(candidate, sent));
         if (stored && !entries.has(stored.id)) adopt(stored.id, stored);
       });
     }
@@ -140,7 +140,7 @@ export function createDispatchResultStore({ filePath, entries, readFile, version
   };
 
   const register = async (entry: DispatchEntry) => {
-    const takesPrompt = (candidate: DispatchEntry) => candidate.follow && samePair(candidate, entry);
+    const takesPrompt = (candidate: DispatchEntry) => !entry.requestId && candidate.follow && samePair(candidate, entry);
     const foldsHere = Array.from(entries.values()).some(takesPrompt);
     const readBefore = !foldsHere && entries.size >= maxEntries ? await readCanYield() : undefined;
     const registered = await enqueue(async () => {
@@ -215,7 +215,7 @@ export function createDispatchResultStore({ filePath, entries, readFile, version
           for (const { id, before, after } of changes) {
             if (before?.follow || !after?.follow) continue;
             currentFollower = Array.from(disk.values())
-              .filter((candidate) => next.has(candidate.id) && samePair(candidate, after))
+              .filter((candidate) => !candidate.requestId && next.has(candidate.id) && samePair(candidate, after))
               .sort((left, right) => Number(Boolean(right.follow)) - Number(Boolean(left.follow))
                 || Number(Boolean(right.messageId)) - Number(Boolean(left.messageId))
                 || left.dispatchedAt - right.dispatchedAt)[0];

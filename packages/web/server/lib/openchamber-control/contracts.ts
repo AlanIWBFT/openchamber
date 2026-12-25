@@ -53,6 +53,7 @@ export interface SessionActionResult {
   commandPosition?: CommandPosition;
   baselineAssistantMessageId?: string;
   baselineIdleRecordId?: string | null;
+  ownedBySender?: true;
   inheritedThrough?: string;
   lastAssistantMessage?: TextMessage | null;
   waitingOn?: WaitingRequest[];

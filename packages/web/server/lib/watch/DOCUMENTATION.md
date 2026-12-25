@@ -68,6 +68,8 @@ workflow triggers or squad notifications.
   replacing a schedule releases pending results together. Archive stops subscriptions and cancels queued wakes.
 - An event's owner and original message ID determine replay behavior. A remote
   outbox acknowledgement or local cursor advance follows a committed admission.
+  Dispatch recovery can read the original event by owner and report ID to
+  check whether a legacy shared delivery ID already holds a different answer.
   The scheduler freezes a batch with its message ID and clears the due time in
   one transaction. Retries send the same reports and settle on OpenCode's
   idempotent HTTP 200. HTTP 409 reconciles once on the same ID and rotates the

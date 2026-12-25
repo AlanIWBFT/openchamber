@@ -8,18 +8,20 @@ import { createHubSubscription } from '../event-stream/hub-subscription.js';
 import { createSessionActivityProbe } from '../opencode/session-activity.js';
 import { createDispatchResultStore } from './store.js';
 import { createTeamStanding, type LeadReportSources } from './team-standing.js';
-import { combinedOutcome, DELETED_OUTCOME, joinBodies, NOTHING_LEFT_NOTICE, NEXT_TURN_NOTICE, outcomeBody, stillRunningNotice, WAIT_LIMIT_MS } from './result-text.js';
+import { combinedOutcome, NOTHING_LEFT_NOTICE, NEXT_TURN_NOTICE, outcomeBody, stillRunningNotice, WAIT_LIMIT_MS } from './result-text.js';
 import { createOwnWork, type OwnWorkSources } from './own-work.js';
 import { createBoundWaitReads } from './bound-wait-reads.js';
 import { archivedEventSchema, deletedEventSchema, dispatchEventSchema, statusEventSchema } from './events.js';
-import { REPORT_STATES, sessionReportMetadataSchema, waitNoteSchema, type SessionReport } from './report.js';
-import { assignmentSchema, idleRecordSchema, measureAssignment } from './assignment.js';
+import { sessionReportMetadataSchema, type SessionReport } from './report.js';
+import { idleRecordSchema, measureAssignment } from './assignment.js';
 import { mergeAsked, owesAnswerNow, type SentPrompt } from './asked.js';
-import { latestIdleId, readDispatchOutcome, realIdleId, turnsAfter, type FollowedTurn } from './turns.js';
+import { requestedTurn, latestIdleId, realIdleId, turnsAfter, withOlderRecords, type FollowedTurn } from './turns.js';
+import { followerOrder, messagePageSchema, prepareResults, readDispatchRecords, recordIdSchema, requestMessage, type ReadyResult } from './requests.js';
 import { createTickTimers } from './tick-timers.js';
-import { createParentDelivery } from './parent-delivery.js';
-import { createStatusDelivery, openTurnDeadline, statusEntryFields } from './status-delivery.js';
-import { buildDispatchResultMessage, createMessageId, DISPATCH_RESULT_SOURCE, type DispatchOutcome, type DispatchResultMessage } from './message.js';
+import { afterIdleSchema, restoreEntries, sessionIdSchema, storedFileSchema, timeSchema, type DispatchEntry } from './entries.js';
+import { admittedResultSchema, createParentDelivery } from './parent-delivery.js';
+import { createStatusDelivery, openTurnDeadline } from './status-delivery.js';
+import { buildDispatchResultMessage, createMessageId, type DispatchResultMessage } from './message.js';
 import { createTakeoverReporter, ownerKeyOf, ownerKeyOfSession, remoteEntryOwnerSchema, takeoverMessage, type DispatchOutbox, type RemoteEntryOwner } from './remote-owner.js';
 
 export { buildDispatchResultMessage, createMessageId, escapeAttribute, type DispatchOutcome, type DispatchResultMessage } from './message.js';
@@ -42,45 +44,7 @@ function includeContext(message: DispatchResultMessage, context: string) {
   message.text = message.text.replace(/^(<openchamber-session [^\n]*>\n(?:Status: [^\n]+\n)?)/u, `$1${context}\n`);
 }
 
-const sessionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{4,128}$/);
-const messageIdSchema = z.string().regex(/^msg_[A-Za-z0-9]{8,64}$/);
-const timeSchema = z.number().finite().nonnegative();
-
-const afterIdleSchema = z.string().min(1).nullable();
-
-const entrySchema = z.object({
-  id: z.string().min(1),
-  parentSessionId: sessionIdSchema,
-  sessionId: sessionIdSchema,
-  dispatchedAt: timeSchema,
-  afterIdleId: afterIdleSchema.optional(),
-  inheritedThrough: z.string().min(1).optional(),
-  messageId: messageIdSchema.optional(),
-  reportId: messageIdSchema.optional(),
-  requiresOwner: z.literal(true).optional(),
-  follow: z.literal(true).optional(),
-  awaitingTurn: z.literal(true).optional(),
-  targetIdleId: z.string().min(1).optional(),
-  held: z.object({ since: timeSchema, bodies: z.array(z.string()).min(1), asked: z.literal(true).optional() }).optional(),
-  watching: z.literal(true).optional(),
-  remoteOwner: remoteEntryOwnerSchema.optional(),
-  closing: z.literal(true).optional(),
-  lastMessage: z.literal(true).optional(),
-  chosenByAuto: z.literal(true).optional(),
-  outgoing: z.object({
-    text: z.string(),
-    description: z.string(),
-    metadata: z.object({
-      source: z.literal(DISPATCH_RESULT_SOURCE), sessionID: z.string(), assignment: assignmentSchema.optional(), state: z.enum(['completed', 'error', 'cancelled']),
-      status: z.enum(REPORT_STATES).optional(), title: z.string().optional(), wakesLead: z.literal(true).optional(), wait: waitNoteSchema.optional(), summaryChars: z.number().int().positive().optional(),
-    }),
-  }).optional(),
-  ...statusEntryFields,
-});
-
-const storedFileSchema = z.object({ entries: z.array(z.unknown()) });
-
-const recordIdSchema = z.object({ id: z.string() });
+const inboxIdsSchema = z.array(recordIdSchema);
 const sessionRecordSchema = z.object({
   location: z.object({ directory: z.string().min(1) }).optional().catch(undefined),
   title: z.string().optional(),
@@ -90,35 +54,9 @@ const sessionRecordSchema = z.object({
 });
 export type DispatchPermissionRule = NonNullable<z.output<typeof sessionRecordSchema>['permissions']>[number];
 
-const messagePageSchema = z.object({ data: z.array(z.unknown()), cursor: z.object({ next: z.string().nullish() }).optional() });
-type MessagePage = z.infer<typeof messagePageSchema>;
-
-const followerOrder = (left: DispatchEntry, right: DispatchEntry) =>
-  Number(Boolean(right.follow)) - Number(Boolean(left.follow)) ||
-  Number(Boolean(right.messageId)) - Number(Boolean(left.messageId)) ||
-  left.dispatchedAt - right.dispatchedAt;
-
-const readFollowedRecords = async (page: MessagePage, entry: DispatchEntry, readPage: (cursor: string) => Promise<MessagePage | null>) => {
-  if (entry.afterIdleId === undefined && !entry.inheritedThrough) return page.data;
-  const records: unknown[] = [];
-  const seen = new Set<string>();
-  for (;;) {
-    const ids = page.data.map((record) => recordIdSchema.safeParse(record).data?.id);
-    const boundary = entry.inheritedThrough ? ids.indexOf(entry.inheritedThrough) : -1;
-    records.push(...(boundary < 0 ? page.data : page.data.slice(0, boundary)));
-    const next = page.cursor?.next;
-    if (boundary >= 0 || (entry.afterIdleId && ids.includes(entry.afterIdleId)) || !next) return records;
-    if (seen.has(next)) return null;
-    seen.add(next);
-    const older = await readPage(next);
-    if (!older) return null;
-    page = older;
-  }
-};
-
 const errorCodeSchema = z.object({ code: z.string() });
 
-export type DispatchEntry = z.infer<typeof entrySchema>;
+export type { DispatchEntry } from './entries.js';
 
 export interface DispatchRegistration {
   parentSessionId: string;
@@ -157,15 +95,10 @@ export interface DispatchResultsOptions extends LeadReportSources {
   machineLabel?: () => string;
 }
 
-type WatchedSession =
+export type WatchedSession =
   | { kind: 'running'; title: string; ownerId: string | null; archived: boolean; active: ReadonlySet<string>; report: SessionReport | null }
   | { kind: 'deleted' }
-  | { kind: 'ended'; title: string; records: unknown[]; ownerId: string | null; archived: boolean; active: ReadonlySet<string>; report: SessionReport | null; newestIdleId: string | null; context: (idleId: string) => Promise<string | undefined> };
-
-interface ReadyResult {
-  entry: DispatchEntry;
-  outcome: DispatchOutcome;
-}
+  | { kind: 'ended'; title: string; records: unknown[]; ownerId: string | null; archived: boolean; active: ReadonlySet<string>; report: SessionReport | null; newestIdleId: string | null; context: (idleId: string) => Promise<string | undefined>; outOfInbox: Set<string> };
 
 interface DispatchEventSource {
   translated?: () => unknown[];
@@ -240,7 +173,7 @@ export function createDispatchResultsRuntime({
       console.warn(`[dispatch-results] file was unreadable and moved to ${backup}: ${reason === undefined ? 'not a dispatch results file' : reason}`);
       return [];
     }
-    return stored.entries.map((entry) => parsedData(entrySchema.safeParse(entry))).filter((entry) => entry !== null);
+    return restoreEntries(stored);
   };
 
   const activityProbe = createSessionActivityProbe({ buildOpenCodeUrl, getOpenCodeAuthHeaders, timeoutMs: FETCH_TIMEOUT_MS, fetchImpl, signal: undefined });
@@ -283,6 +216,19 @@ export function createDispatchResultsRuntime({
         const session = await readRecord(sessionId);
         return session ? { kind: 'running', title: session.title?.trim() ?? '', ownerId: ownerKeyOfSession({ metadata: session.metadata }), archived: Boolean(session.time?.archived), active, report: sessionReportMetadataSchema.safeParse(session.metadata).data ?? null } : null;
       }
+      const requests = pendingFor(sessionId).filter((entry) => entry.requestId);
+      const outOfInbox = new Set<string>();
+      const boundaries = new Set<string | null>();
+      if (requests.length) {
+        const inbox = await openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/inbox`, inboxIdsSchema);
+        if (!inbox) return null;
+        const queued = new Set(inbox.map(({ id }) => id));
+        for (const { requestId, afterIdleId } of requests) {
+          if (!requestId || queued.has(requestId)) continue;
+          outOfInbox.add(requestId);
+          boundaries.add(afterIdleId === undefined ? requestId : afterIdleId);
+        }
+      }
       let page = await readPage();
       const session = page && await readRecord(sessionId);
       if (!page || !session) return null;
@@ -293,8 +239,10 @@ export function createDispatchResultsRuntime({
       }
       if (!page) return null;
       const ownerId = ownerKeyOfSession({ metadata: session.metadata });
-      const follower = pendingFor(sessionId).sort(followerOrder).find((entry) => ownerKeyOf(entry) === ownerId);
-      const records = follower ? await readFollowedRecords(page, follower, readPage) : page.data;
+      const follower = pendingFor(sessionId).sort(followerOrder).find((entry) => !entry.requestId && ownerKeyOf(entry) === ownerId);
+      const records = !boundaries.size && follower?.afterIdleId === undefined && !follower?.inheritedThrough
+        ? await withOlderRecords(page, MESSAGE_PAGE_LIMIT, pendingFor(sessionId).map((entry) => entry.afterIdleId), readPage)
+        : await readDispatchRecords(page, follower, boundaries, readPage);
       if (!records) return null;
       const newestIdle = records.map((record) => parsedData(idleRecordSchema.safeParse(record))?.id).find(Boolean);
       const inheritedIdle = follower?.inheritedThrough ? follower.afterIdleId : null;
@@ -310,7 +258,7 @@ export function createDispatchResultsRuntime({
         readings.set(idleId, reading);
         return reading;
       };
-      return { kind: 'ended', title: session.title?.trim() ?? '', records, ownerId, archived: Boolean(session.time?.archived), active, report, newestIdleId, context };
+      return { kind: 'ended', title: session.title?.trim() ?? '', records, ownerId, archived: Boolean(session.time?.archived), active, report, newestIdleId, context, outOfInbox };
     } catch (error) {
       if (hasStatus(error) && error.status === 404) return { kind: 'deleted' };
       return null;
@@ -320,7 +268,7 @@ export function createDispatchResultsRuntime({
   const isCurrent = (entry: DispatchEntry) => !stopped && entries.get(entry.id) === entry;
   const { deliver, isRefused, hasRefused, forgetRefused } = createParentDelivery({
     watchReports, outbox, now, isSessionArchived, isCurrent, persist,
-    postToParent: async (sessionId, body) => { await openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, z.unknown(), { method: 'POST', body }); },
+    postToParent: (sessionId, body) => openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, admittedResultSchema, { method: 'POST', body }),
   });
   const sendable = (sessionId: string) => pendingFor(sessionId).filter((entry) => !isRefused(entry));
 
@@ -426,37 +374,53 @@ export function createDispatchResultsRuntime({
     if (holdMs !== undefined) timers.poll(sessionId, holdMs);
   };
 
-  const reconcileFollowers = (sessionId: string, ownerId: string | null, archived: boolean) => {
-    const changed: string[] = [];
-    const kept = new Map<string, DispatchEntry>();
+  const reconcileFollowers = (sessionId: string, watched: Exclude<WatchedSession, { kind: 'deleted' }>) => {
+    const changed = new Set<string>();
+    let follower: DispatchEntry | undefined;
     const ordered = pendingFor(sessionId).sort(followerOrder);
     for (const entry of ordered) {
-      const owned = ownerId === ownerKeyOf(entry);
+      if (entry.requestId) continue;
+      const owned = watched.ownerId === ownerKeyOf(entry);
       if (!owned) {
         if (isRefused(entry) || (!entry.follow && !entry.requiresOwner && !entry.inheritedThrough)) continue;
         entries.delete(entry.id);
-        changed.push(entry.id);
+        changed.add(entry.id);
         console.log(`[dispatch-results] ${sessionId} no longer reports to ${entry.parentSessionId}`);
         continue;
       }
       if (entry.lastMessage) continue;
-      const follower = kept.get(ownerKeyOf(entry));
       if (follower) {
-        if (entry.asked) changed.push(follower.id);
+        if (entry.asked) changed.add(follower.id);
         mergeAsked(follower, entry.asked);
         entries.delete(entry.id);
-        changed.push(entry.id);
+        changed.add(entry.id);
         continue;
       }
       if (!entry.follow) {
-        if (archived) continue;
+        if (watched.archived) continue;
+        if (entry.afterIdleId !== undefined) entry.followFrom = entry.afterIdleId;
         delete entry.requiresOwner;
         entry.follow = true;
-        changed.push(entry.id);
+        changed.add(entry.id);
       }
-      kept.set(ownerKeyOf(entry), entry);
+      follower = entry;
     }
-    return changed;
+    if (watched.kind === 'ended' && follower) {
+      let covered: Set<string> | undefined;
+      for (const entry of ordered) {
+        if (!entry.requestId || entry.messageId || ownerKeyOf(entry) !== watched.ownerId) continue;
+        const turn = requestedTurn(watched.records, entry.requestId);
+        if (!turn || turn === 'missing') continue;
+        const start = follower.followFrom === undefined ? follower : { afterIdleId: follower.followFrom, dispatchedAt: follower.dispatchedAt };
+        covered ??= new Set(turnsAfter(watched.records, start).map(({ idleId }) => idleId));
+        if (!covered.has(turn.idleId)) continue;
+        mergeAsked(follower, entry.asked);
+        entries.delete(entry.id);
+        changed.add(entry.id);
+        changed.add(follower.id);
+      }
+    }
+    return [...changed];
   };
 
   const parentIsBusy = createBusyParentGate(activityProbe);
@@ -585,7 +549,7 @@ export function createDispatchResultsRuntime({
       if (watched.kind !== 'deleted') await releaseBeforeDropping(sessionId, watched);
       if (watched.kind !== 'deleted') {
         const following = new Set(pendingFor(sessionId).filter((entry) => entry.follow).map((entry) => entry.id));
-        await persist(reconcileFollowers(sessionId, watched.ownerId, watched.archived));
+        await persist(reconcileFollowers(sessionId, watched));
         for (const entry of pendingFor(sessionId)) if (entry.follow && !following.has(entry.id)) void upgradeChild(entry);
       }
       if (watched.kind === 'ended' && !watched.archived) for (const entry of sendable(sessionId)) await statusDelivery.sendSavedCheckIn(entry, watched);
@@ -625,47 +589,31 @@ export function createDispatchResultsRuntime({
         }
       }
 
-      const ready: ReadyResult[] = [];
-      for (const entry of sendable(sessionId).filter((candidate) => watched.kind === 'deleted' || !candidate.follow)) {
-        const outcome = watched.kind === 'deleted'
-          ? DELETED_OUTCOME
-          : readDispatchOutcome(watched.records, entry.dispatchedAt, entry.afterIdleId);
-        if (outcome) ready.push({ entry, outcome });
-        else waiting = true;
-      }
-
-      const unsent = ready.filter(({ entry }) => !entry.messageId || (entry.remoteOwner && !entry.closing));
-      if (unsent.length > 0) {
-        const minted = new Map<string, string>();
-        for (const { entry } of unsent) {
-          let messageId = minted.get(entry.parentSessionId);
-          if (messageId === undefined) {
-            messageId = createMessageId(now());
-            minted.set(entry.parentSessionId, messageId);
-          }
-          entry.messageId ??= messageId;
-          if (entry.remoteOwner) entry.closing = true;
-        }
-        await persist(unsent.map(({ entry }) => entry.id));
-      }
+      const { ready, changed, waiting: waitingForReply } = prepareResults(sendable(sessionId), watched, now);
+      waiting ||= waitingForReply;
+      if (changed.length) await persist(changed);
 
       const deliveries = new Map<string | undefined, [ReadyResult, ...ReadyResult[]]>();
       for (const item of ready) deliveries.set(item.entry.messageId, [...(deliveries.get(item.entry.messageId) ?? []), item]);
       for (const group of deliveries.values()) {
-        const { entry, outcome } = group.find((item) => item.outcome.text) ?? group[0];
-        const held = group.flatMap((item) => item.entry.held?.bodies ?? []);
-        const message = buildDispatchResultMessage({
-          sessionId,
-          title: watched.kind === 'ended' ? watched.title : '',
-          outcome,
-          body: held.length > 0 ? joinBodies([...held, outcomeBody(outcome, sessionId)], sessionId) : outcomeBody(outcome, sessionId),
-        });
-        if (watched.kind === 'ended') message.metadata.assignment = measureAssignment(watched.records, watched.newestIdleId);
-        if (watched.kind === 'ended' && watched.newestIdleId) {
-          const context = await watched.context(watched.newestIdleId).catch(() => undefined);
+        const { entry, outcome, message, idleId } = requestMessage(sessionId, watched, group);
+        if (watched.kind === 'ended' && idleId && !entry.verifyDelivery) {
+          const context = await watched.context(idleId).catch(() => undefined);
           if (context) includeContext(message, context);
         }
-        if (await deliver(entry, message, group.map((item) => item.entry)) === 'aborted') {
+        const recipients = group.map((item) => item.entry);
+        let result = await deliver(entry, message, recipients);
+        if (result === 'other-turn') {
+          const messageId = createMessageId(now());
+          for (const item of group) {
+            item.entry.messageId = messageId;
+            delete item.entry.verifyDelivery;
+            delete item.entry.reportId;
+          }
+          await persist(group.map(({ entry }) => entry.id));
+          result = await deliver(entry, message, recipients);
+        }
+        if (result === 'aborted') {
           if (stopped) return;
           continue;
         }
@@ -717,6 +665,7 @@ export function createDispatchResultsRuntime({
     else if (requiresOwner) entry.requiresOwner = true;
     if (chosenByAuto) entry.chosenByAuto = true;
     if (prompt) entry.asked = [prompt];
+    if (prompt?.id && !follow && !requiresOwner) entry.requestId = prompt.id;
     const baseline = afterIdleSchema.safeParse(afterIdleId);
     if (afterIdleId !== undefined && baseline.success) entry.afterIdleId = baseline.data;
     if (inheritedThrough) entry.inheritedThrough = inheritedThrough;
@@ -732,6 +681,12 @@ export function createDispatchResultsRuntime({
 
   const processPayload = (payload: z.infer<typeof dispatchEventSchema>) => {
     if (stopped) return;
+
+    if (payload.type === 'session.inbox.cancelled') {
+      const { sessionID, inboxID } = payload.properties;
+      if (pendingFor(sessionID).some((entry) => entry.requestId === inboxID)) arm(sessionID);
+      return;
+    }
 
     if (payload.type === 'session.metadata.updated') {
       const { sessionID, metadata } = payload.properties;
