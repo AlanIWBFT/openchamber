@@ -258,6 +258,7 @@ export const createSessionMetadataStore = ({
 
   return {
     get,
+    runForSession,
     setSessionMetadata,
     updateSessionMetadata,
     listUnmigrated,

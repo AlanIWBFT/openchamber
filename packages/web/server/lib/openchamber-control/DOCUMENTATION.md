@@ -133,6 +133,16 @@ constructor retains its existing `Object.assign` behavior.
   `lead.digest`, `lead.decisions` and `lead.team` go to `../session-lead/` (`leadActions`).
   The user reads `lead.overview` and `lead.readBrief`, requests `lead.refreshOverview` while viewing
   it and opts into independent review through `lead.strategy`.
+- `interrupt-child.ts` handles `session.interrupt` for the current turn of a local
+  `ownWork` child. Only its direct owner can call it. The service checks
+  the current link and live activity in the same per-session queue that
+  handles user takeover. An idle session returns `interrupted: false`
+  without touching OpenCode's wake signal. The SDK request omits `resume`.
+  `interrupted: true` acknowledges the request; cleanup may still be in
+  progress. History, queued inputs and independent background jobs remain.
+  A later event or `session.send` can start more work. A caller that lost
+  the response should check the child before deciding whether to interrupt
+  again, since OpenCode targets the turn running when it receives the request.
 - `session-folders.ts` runs `folder.list`, `folder.create` and `folder.move`
   against the shared `../session-folders/store.ts` write queue and SSE
   broadcast (`openchamber:session-folders-changed`). Project scope keys and

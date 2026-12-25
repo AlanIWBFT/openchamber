@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildAgentToolEntries, createAgentToolRuntime, managedPermissionRules } from './runtime.js';
 import { createOpenChamberControlService } from '../openchamber-control/service.js';
+import { createSessionMetadataStore } from '../openchamber-sessions/session-metadata-store.js';
 import { createPoolServer } from '../pools/server.js';
 import { report as strictV1Report } from '../pools/contracts.js';
 import { isActionDenied } from '../opencode/permission-rules.js';
@@ -229,6 +230,107 @@ describe('managed agent tool runtime', () => {
     expect(reread).toMatchObject({ body: 'v2', origin: { sessionId: 'ses_A' } });
     expect(await call('ses_B', 'save', { kind: 'note', id: b.id, body: 'v3', expected: reread.body }))
       .toMatchObject({ ok: true, data: { note: { body: 'v3', origin: { sessionId: 'ses_A' } } } });
+  });
+
+  it('interrupts only the current turn of a directly owned local child through the managed tool and SDK', async () => {
+    const { runtime, dataDir } = await createRuntime({ executeAction: (...args) => control.execute(...args) });
+    const env = await prepareManagedEnv(runtime, { includeControl: true });
+    const tools = await loadTools(dataDir, 'interrupt');
+    const link = { kind: 'operator-child', parentID: 'ses_owner' };
+    const child = { id: 'ses_child', location: { directory: '/repo' }, metadata: { openchamber: link } };
+    const sessionMetadataStore = createSessionMetadataStore({ dataDir, openCode: {
+      read: async () => child.metadata, write: async (_, metadata) => { child.metadata = metadata; },
+    } });
+    const app = express();
+    runtime.registerRoutes(app, express);
+    let active = { ses_child: { type: 'running' } };
+    let response = { interrupted: true };
+    const posts = [];
+    app.get('/api/session/active', (_, res) => res.json({ data: active }));
+    app.get('/api/session/ses_child', (_, res) => res.json({ data: child }));
+    app.post('/api/session/ses_child/interrupt', (req, res) => {
+      posts.push(req.originalUrl);
+      res.json(response);
+    });
+    const listener = await new Promise((resolve) => {
+      const server = app.listen(0, '127.0.0.1', () => resolve(server));
+    });
+    const origin = `http://127.0.0.1:${listener.address().port}`;
+    const control = createOpenChamberControlService({
+      sessionService: { sessionMetadataStore }, buildOpenCodeUrl: (url) => origin + url, getOpenCodeAuthHeaders: () => ({}),
+    });
+    vi.stubEnv('OPENCHAMBER_AGENT_TOOL_URL', `${origin}/api/openchamber/agent-tool`);
+    vi.stubEnv('OPENCHAMBER_AGENT_TOOL_TOKEN', env.OPENCHAMBER_AGENT_TOOL_TOKEN);
+    const call = async (sessionID = 'ses_owner', extra = {}) => JSON.parse((await tools.openchamber.execute({
+      action: 'session.interrupt', parameters: { sessionId: child.id, ...extra },
+    }, { id: 'call_stop', sessionID, messageID: 'msg_owner', progress: async () => {} })).content);
+    try {
+      expect(tools.openchamber.input.properties.action.enum).toContain('session.interrupt');
+      expect(await call()).toMatchObject({ ok: true, data: { sessionId: child.id, interrupted: true } });
+      expect(posts).toEqual(['/api/session/ses_child/interrupt']);
+      active = {};
+      expect(await call()).toMatchObject({ ok: true, data: { interrupted: false } });
+      active = null;
+      expect(await call()).toMatchObject({ ok: false });
+      active = { ses_child: null };
+      expect(await call()).toMatchObject({ ok: false });
+      active = { ses_child: { type: 'running' } };
+      for (const extra of [{ target: { kind: 'node', node: 'other' } }, { resume: true }, { contextSessionId: 'ses_owner' }]) {
+        expect(await call('ses_owner', extra)).toMatchObject({ ok: false });
+      }
+      for (const caller of ['ses_child', 'ses_sibling', 'ses_grandparent']) expect(await call(caller)).toMatchObject({ ok: false });
+      for (const options of [{}, { contextSessionId: 'ses_owner', hubCaller: { hub: 'other' } }, { contextSessionId: 'ses_owner', startedByExtension: 'test' }]) {
+        await expect(control.execute('session.interrupt', { sessionId: child.id }, undefined, options)).rejects.toMatchObject({ statusCode: 403 });
+      }
+      child.parentID = 'ses_owner';
+      expect(await call()).toMatchObject({ ok: false });
+      delete child.parentID;
+      child.time = { archived: 100 };
+      expect(await call()).toMatchObject({ ok: false });
+      delete child.time;
+      for (const openchamber of [{}, { ...link, kind: 'workflow-agent' }, { ...link, remoteOwner: { hub: 'elsewhere', hubLabel: 'Other', sessionId: 'ses_owner' } }]) {
+        child.metadata = { openchamber };
+        expect(await call()).toMatchObject({ ok: false });
+      }
+      expect(posts).toHaveLength(1);
+      child.metadata = { openchamber: link };
+      response = { interrupted: false };
+      expect(await call()).toMatchObject({ ok: true, data: { interrupted: false } });
+      response = {};
+      expect(await call()).toMatchObject({ ok: false });
+      expect(posts).toHaveLength(3);
+    } finally {
+      vi.unstubAllEnvs();
+      await new Promise((resolve) => listener.close(resolve));
+    }
+  });
+
+  it('checks ownership after a queued user takeover and cancels an abandoned interrupt', async () => {
+    const { dataDir } = await createRuntime();
+    let metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_owner' } };
+    const writing = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const sessionMetadataStore = createSessionMetadataStore({ dataDir, openCode: {
+      read: async () => metadata, write: async (_, next) => { writing.resolve(); await release.promise; metadata = next; },
+    } });
+    const interrupt = vi.fn(async () => ({ interrupted: true }));
+    const client = { session: {
+      get: async () => ({ id: 'ses_child', location: { directory: '/repo' }, metadata }),
+      active: async () => ({ ses_child: { type: 'running' } }), interrupt,
+    } };
+    const control = createOpenChamberControlService({
+      sessionService: { sessionMetadataStore }, buildOpenCodeUrl: () => 'http://localhost', getOpenCodeAuthHeaders: () => ({}), createClient: () => client,
+    });
+    const call = (signal) => control.execute('session.interrupt', { sessionId: 'ses_child' }, undefined, { contextSessionId: 'ses_owner', signal });
+    await expect(call(AbortSignal.abort())).rejects.toThrow();
+    const takeover = sessionMetadataStore.setSessionMetadata('ses_child', { openchamber: { kind: null, parentID: null } });
+    await writing.promise;
+    const pending = expect(call()).rejects.toMatchObject({ statusCode: 403 });
+    await new Promise((resolve) => setImmediate(resolve));
+    release.resolve();
+    await takeover;
+    await pending;
+    expect(interrupt).not.toHaveBeenCalled();
   });
 
   it('runs generated knowledge calls through authenticated HTTP and persistent storage', async () => {
@@ -771,7 +873,7 @@ describe('managed agent tool runtime', () => {
       const call = async (action, parameters) => JSON.parse((await tools.openchamber.execute({ action, parameters }, {
         id: action, messageID: 'msg_worker', sessionID: 'ses_worker', progress: async () => {},
       })).content);
-      for (const action of ['session.create', 'session.send', 'session.fork', 'lead.team', 'squad.create', 'squad.enqueue', 'squad.answer']) {
+      for (const action of ['session.create', 'session.send', 'session.fork', 'session.interrupt', 'lead.team', 'squad.create', 'squad.enqueue', 'squad.answer']) {
         expect((await call(action, {})).error.message).toContain('Squad worker');
       }
       expect(await call('squad.status', { squadId })).toMatchObject({ ok: true });

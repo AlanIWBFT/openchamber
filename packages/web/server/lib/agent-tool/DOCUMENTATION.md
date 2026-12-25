@@ -634,6 +634,10 @@ a card's progress to its row (`packages/web/opencode-server/DOCUMENTATION.md`).
 
 ## Security invariants
 
+- `session.interrupt` takes only `sessionId`. The local control service
+  checks the direct owner against the calling session from OpenCode.
+  Squad workers cannot invoke the action.
+
 - `squad.*` uses the calling `sessionID` even when a payload supplies another
   context. Worker claims and outcomes belong to the server execution channel.
 

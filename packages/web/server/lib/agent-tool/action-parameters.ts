@@ -32,6 +32,7 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'machines.list': [],
   'session.list': [...project, 'limit', 'all', 'query', 'inWork', 'busy', 'mine', 'peers', 'leads', 'children', 'withStatus', 'target'],
   'session.archive': ['sessionId'],
+  'session.interrupt': ['sessionId'],
   'session.markDone': ['sessionId'],
   'session.track': ['sessionId'],
   'session.create': [...project, ...dispatch, ...checkout, 'title', 'setUpstream', 'pullRequest', 'ownWork', 'lead', 'target'],

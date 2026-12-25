@@ -25,6 +25,7 @@ import { CHATS_SCOPE_PUBLIC_ID } from '../scheduled-tasks/chats-scope.js';
 import { readWorkSettings } from '../session-work/settings.js';
 import { createWorkMembership } from '../session-work/membership.js';
 import { createSessionListing, positiveInteger } from './session-listing.js';
+import { interruptChild } from './interrupt-child.js';
 import { listedSession } from './listed-session.js';
 import { isPinnedMetadata, userStatePatch } from '../session-work/state.js';
 import { z } from 'zod';
@@ -337,8 +338,8 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
 
   const searchModels = createModelSearch({ getClient, readSettings: readSettingsFromDiskMigrated });
 
-  const activeSessions = async (client: ControlClient) => {
-    const statuses = await client.session.active();
+  const activeSessions = async (client: ControlClient, signal?: AbortSignal) => {
+    const statuses = await client.session.active(signal ? { signal } : undefined);
     if (!isRecord(statuses)) {
       throw new OpenChamberControlError('Invalid session status response', 500);
     }
@@ -358,9 +359,9 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
 
   const sessionStatus = async (client: ControlClient, sessionID: string) => asPublicStatus(await activeSessions(client), sessionID);
 
-  const assertSessionExists = async (client: ControlClient, sessionID: string) => {
+  const assertSessionExists = async (client: ControlClient, sessionID: string, signal?: AbortSignal) => {
     try {
-      return await client.session.get({ sessionID });
+      return await client.session.get({ sessionID }, signal ? { signal } : undefined);
     } catch (error) {
       if (controlErrorFields(error)?._tag === 'SessionNotFoundError' || controlErrorFields(error)?._tag === 'InvalidRequestError') {
         throw new OpenChamberControlError(`Session not found: ${sessionID}`, 404, { code: 'session_not_found' });
@@ -1082,6 +1083,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (action === 'session.markDone' || action === 'session.track') {
         return setWorkState(input, options.contextSessionId, action === 'session.track' ? 'open' : 'done');
       }
+      if (action === 'session.interrupt') return await interruptChild(input, options, { sessionClient, sessionService, isHiddenSession, assertSessionExists, activeSessions });
       if (action === 'session.list' || action === 'session.archive' || action === 'report.send') return ownSessions.execute(action, input, contextDirectory, options.contextSessionId);
       if (action.startsWith('lead.')) {
         if (!leadActions) throw new OpenChamberControlError('Leads are not available on this server', 503);
