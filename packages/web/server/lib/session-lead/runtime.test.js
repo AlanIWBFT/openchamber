@@ -1257,6 +1257,8 @@ describe('handing a session to a lead', () => {
     expect(wake[2]).toBe(true);
     expect(wake[3]).toContain('"Old work" (ses_old)');
     expect(wake[3]).toContain('Its answer comes to you');
+    expect(wake[3]).toContain('continue with session.send and returnResult:true or delegate to another agent');
+    expect(wake[3]).not.toContain('Finish the work yourself');
   });
 
   it('starts following an idle session too, so every later answer of it reaches the lead', async () => {

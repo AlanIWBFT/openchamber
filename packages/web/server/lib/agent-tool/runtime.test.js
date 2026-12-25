@@ -135,6 +135,7 @@ describe('agent tool action allowlist', () => {
     ['session.send', { sessionId: 'ses_1', prompt: 'Next step' }],
     ['session.fork', { sessionId: 'ses_1', messageId: 'msg_1' }],
     ['session.fork', { ownWork: true, prompt: 'Check the evidence' }],
+    ['lead.team', { compact: true }],
     ['session.status', { sessionId: 'ses_1' }],
     ['session.messages', { sessionId: 'ses_1', limit: 1 }],
     ['session.markDone', { sessionId: 'ses_1' }],

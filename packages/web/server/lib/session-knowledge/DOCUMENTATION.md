@@ -46,6 +46,7 @@ source:
 | `openchamber.memory` | memory titles and the omission count |
 | `openchamber.memory-rules` | when to read and save memory |
 | `openchamber.guidance` | control actions: linking, waiting, dispatch and wake replies |
+| `openchamber.delegation` | ordinary sessions choose how to work; leads delegate substantive work and check the evidence |
 | `openchamber.naming` | naming in a worktree or space |
 | `openchamber.machines` | available remote dispatch options |
 | `openchamber.actions` | starting the app from saved project actions |
@@ -57,7 +58,7 @@ source:
 | `openchamber.response-style` | the user's current response style |
 | `openchamber.extensions` | what active extensions add: their UI block components and their instructions (`../guests/agent-context.js`) |
 | `openchamber.lead` | for a lead only: how a lead works (`../session-lead/`) |
-| `openchamber.lead-brief` | for a lead only: its brief, also written right after `lead.brief` saves it |
+| `openchamber.lead-brief` | for a lead only: brief snapshot refreshed at compaction, with guidance to preserve goals and decisions when a brief exists |
 
 `sync` compares against OpenCode's current entry list and writes only changes.
 If the list fails, it sends every intended put and removal. Keys owned by other
@@ -87,9 +88,12 @@ so the session keeps the one it holds.
 OpenCode does the rest. The first values go into the session's system prompt;
 a value that changed or went away is announced to the agent at its next step as
 a system message, and an unchanged write tells it nothing. Compaction keeps the
-current values, revert does not cut them, and a fork copies them. So OpenChamber
-keeps no record of what a session was told, and the knowledge is never a
-message in the transcript.
+current values and revert leaves them in place. A full fork copies them. A fork
+before a message excludes the parent's live `openchamber.lead-brief`: the parent
+may have learned the outcome after that message. OpenCode can still replay the
+brief visible at the boundary when it has that history. If compaction removed
+that baseline, the child starts without a brief. Its next sync supplies its own
+state. OpenChamber keeps no separate record of the instructions already sent.
 
 It used to be one. The block went in as a synthetic message ahead of the prompt,
 a signature in the session metadata recorded what was delivered, compaction
@@ -274,9 +278,21 @@ The same sessions are told how to hand work to another session
 (`DISPATCH_GUIDANCE`). The shared control rule names `tools.openchamber` inside `execute`, and the direct
 `openchamber` tool when `execute` is unavailable. Told only "the openchamber tool", an agent looked for a direct tool
 of that name, found `openchamber_secret` and `openchamber_render`, and called
-those again and again (#6608). The guidance also sends part of the
-agent's own task to its subagent tool, so a dispatch stays something the user
-asked for.
+those again and again (#6608). The local fork selects `openchamber.delegation`
+by role on each sync. Ordinary sessions can work directly, delegate a whole
+task or share it. Leads delegate substantive work and check cited evidence.
+OpenCode uses the entry's presence with
+the live control tool to select the primary GPT prompt. The entry grants no
+tool permission. Unknown session identity preserves the previous value;
+disabling control, running as an operator child or entering a Squad worker
+clears it. A supervised fork must confirm its local owner and clear the copied
+delegation and Lead instructions before its first prompt.
+
+Read relevant memory before both direct work and dispatch. One agent can own
+the investigation, changes and checks together. The native subagent model
+override requires an explicit user request. OpenChamber's supervised
+`session.create` and `session.fork` take `ownWork:true`. OpenCode's independent
+`tools.opencode.session.create` still requires an explicit request.
 
 ### Why one wake instruction and not one per reply setting
 
@@ -385,8 +401,7 @@ A session whose agent has the `openchamber_workflow` tool (a build with
 workflows, the setting on, and the agent has OpenChamber's tools, read through
 `isWorkflowAvailable`) is told when a task is big enough for one
 (`WORKFLOW_GUIDANCE`). A run costs many agents, so the agent starts one only
-when the user asks; when it sees a task with many similar independent pieces
-it says so and offers one. Small tasks never get one. The text asks for a model
+when the user asks. The agent decides whether a proposal helps. The text asks for a model
 per phase in the same message and starts the run once the user agrees to them:
 without a model named every agent runs on the session's own model, often the
 most expensive one, and dozens of those cost many times a cheap model. A lead gets none of `DISPATCH_GUIDANCE`, `WAKE_REPLY_GUIDANCE` and

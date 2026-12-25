@@ -32,6 +32,7 @@ export const KNOWLEDGE_ENTRY_KEYS = {
   pinned: 'openchamber.pinned',
   memory: 'openchamber.memory',
   guidance: 'openchamber.guidance',
+  delegation: 'openchamber.delegation',
   naming: 'openchamber.naming',
   machines: 'openchamber.machines',
   actions: 'openchamber.actions',
@@ -49,6 +50,7 @@ export const KNOWLEDGE_ENTRY_KEYS = {
 const TOOL_ENTRY_KEYS = [
   KNOWLEDGE_ENTRY_KEYS.memory,
   KNOWLEDGE_ENTRY_KEYS.guidance,
+  KNOWLEDGE_ENTRY_KEYS.delegation,
   KNOWLEDGE_ENTRY_KEYS.naming,
   KNOWLEDGE_ENTRY_KEYS.machines,
   KNOWLEDGE_ENTRY_KEYS.actions,
@@ -107,12 +109,24 @@ export const SESSION_LINK_GUIDANCE = 'For control actions use tools.openchamber 
 export const WORK_NAME_GUIDANCE = "Call work.name once the task is clear: up to 4 words naming the task, never a step, in the language of the user's latest message. A branch name stays in English. Rename only for a different task. Keep user names.";
 
 export const WAIT_GUIDANCE = 'Code Mode: JSON.parse openchamber results, check ok before data. Use wait.start only for pending work that will not wake you itself.'
-  + ' A background subagent or an ownWork session that reports back wakes you itself, so end your turn at dispatch and wait for that report instead of arming a timer for it.'
+  + ' Background subagents and ownWork results wake you. Continue independent work, then end the turn if blocked. Skip extra timers.'
   + ' Check wait.list, register {source:"script",args:{code,minutes,hours}} for one model-free check and wake, then end turn. No polling or recurring model calls. A recurring check for a duty the user gave you: schedule.create with a check command, which wakes you only on a finding.';
 
-export const DISPATCH_GUIDANCE = 'Small tasks: subagent tool. New chat for user interaction: session.create without ownWork. Delegate for your own result (even if user requested): nested ownership only from session.create with ownWork: true.'
-  + ' Find existing sessions by title via session.list. For a result from session.send or session.fork, pass returnResult: true with the prompt.'
-  + ' Background subagents and ownWork results wake you. Keep immediate delivery unless noisy (watch.start childIds, minutes; watch.read for detail). Many similar tasks or a standing group sharing resources: weigh squad.create within the approved models, verify squad.result evidence.';
+const delegationGuidance = (lead: boolean) => 'Own the outcome through verification.'
+  + (lead ? ' As Lead, delegate substantive execution to one or more agents' : ' Work directly, delegate the whole task or share it,')
+  + ' within user and project rules, refusals, tool permissions, model approvals and budget. Keep tightly coupled work with one owner.'
+  + (lead
+    ? " Keep investigation details in the agents' sessions. Directly check specific evidence for a decision or acceptance. Delegate further investigation."
+    : ' Weigh the context a fresh agent needs against the value of keeping a long investigation in its session, even without parallel speedup. Gather what you need to choose.')
+  + ' Adapt as evidence changes. Pass on scope, constraints, shared workspace checks and acceptance criteria. Let each owner investigate and verify their part.'
+  + ' Ask for concise conclusions, evidence references, risks and open issues. Keep raw data at the source. Verify what matters; reuse an agent for follow-up or start fresh for independence.'
+  + ' The native general subagent can take a whole task. Set the native subagent model only on explicit user request.'
+  + ' For supervised work use OpenChamber actions with {ownWork:true,prompt}: session.create for fresh context or session.fork for your full settled history here. Check promptDispatched and resultDelivery.'
+  + ' Omit ownWork for user chats. The separate tools.opencode.session.create requires an explicit user request.';
+
+export const DISPATCH_GUIDANCE = 'Fresh context: subagent tool (reuse via sessionID).'
+  + ' Find sessions via session.list. For session.send or session.fork, pass returnResult: true with the prompt.'
+  + ' Batch noisy results with watch.start (childIds, minutes); watch.read for detail. For queues, dependencies or shared resources consider squad.create within approved models; verify squad.result evidence.';
 
 export const WAKE_REPLY_GUIDANCE = 'After a background or session wake, say in your final reply what changed since your last one and repeat outstanding questions, decisions and user steps. Do not recap earlier findings.';
 
@@ -133,7 +147,7 @@ const LEAD_UI_BLOCKS_GUIDANCE = UI_BLOCKS_GUIDANCE.replace(UI_BLOCKS_ASKING_GUID
 const memoryRules = ({ global, project, enabled }: MemoryIndex, isLead: boolean) => [
   enabled ? memorySaveGuidance(isLead) : '',
   enabled || global.length || project.length
-    ? 'Memory titles only, newest first. Before acting read every relevant entry via openchamber_memory for conditions and reasons, once per conversation and again after summarization. Verify files, flags and commands.'
+    ? 'Memory titles only, newest first. Before working or delegating, read every relevant entry via openchamber_memory for conditions and reasons, once per conversation and again after summarization. Verify files, flags and commands.'
     : '',
 ].filter(Boolean).join('\n\n');
 
@@ -201,8 +215,7 @@ const buildPinnedBlock = ({ notes, plans }: { notes: KnowledgeNote[]; plans: Kno
 
 export const REPLY_COMMAND_GUIDANCE = 'Commands for the user to run: reply with a ```bash fence and end turn. Run uses the session folder without stdin; no prompts. Continue automatically on output.';
 
-export const WORKFLOW_GUIDANCE = 'When a task has many similar independent pieces (a review per file, an audit across modules, a migration of many files) or needs cross-checks at scale, explicitly offer a workflow (openchamber_workflow runs many background agents). Do this even when only planning. Skip single features and short loops.'
-  + ' Before proposing, look up models.list via tools.openchamber inside execute (await tools.openchamber({action:"models.list"})) or call openchamber directly if execute is unavailable. For each phase, propose a specific model from an available provider based on the capabilities needed and remaining quota when known. Unspecified agents inherit your model.'
+export const WORKFLOW_GUIDANCE = 'Consider openchamber_workflow for repeated phases or cross-checks at scale. Before proposing, check models.list via tools.openchamber inside execute or directly if execute is unavailable. Recommend an available model per phase based on capability and quota. Unspecified agents inherit your model.'
   + ' For planning only, give the workflow proposal in your reply without asking for approval yet. Run on request after chat approval of plan and models even with auto-approval; never start one unasked.';
 
 export const SECRET_REQUEST_GUIDANCE = 'Always request API keys, tokens, passwords and other secrets privately via openchamber_secret (action "secret.request" for a file, "secret.run" for a command). Never ask for them in chat text. Call secret.list before asking for a new one and reuse a listed name exactly.';
@@ -238,6 +251,7 @@ export const buildKnowledgeEntries = ({ notes, plans, memory, linking = false, n
       machines && workflows ? WORKFLOW_MACHINES_GUIDANCE : '',
     ].filter(Boolean).join('\n\n'),
   };
+  if (!linking || lead !== undefined) entries[KNOWLEDGE_ENTRY_KEYS.delegation] = linking ? delegationGuidance(isLead) : '';
   if (notes && plans) entries[KNOWLEDGE_ENTRY_KEYS.pinned] = truncate(buildPinnedBlock({ notes, plans }));
   if (responseStyleInstruction !== undefined) {
     entries[KNOWLEDGE_ENTRY_KEYS.responseStyle] = (responseStyleInstruction ?? '').trim();
@@ -457,6 +471,7 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
         extensions: await readExtensionInstructions(directory).catch(() => null) ?? undefined,
         lead: await readLeadContext(sessionId, session),
       });
+      if (owner) entries[KNOWLEDGE_ENTRY_KEYS.delegation] = '';
       if (workerLink(session?.metadata)) {
         for (const key of TOOL_ENTRY_KEYS) {
           if (key !== KNOWLEDGE_ENTRY_KEYS.checkout && key !== KNOWLEDGE_ENTRY_KEYS.memory &&

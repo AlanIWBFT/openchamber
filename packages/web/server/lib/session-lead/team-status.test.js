@@ -188,6 +188,26 @@ it('carries a squad\'s free slots and why its tasks wait without adding its spen
     waiting: [{ key: 'check', reasons: [{ reason: 'dependency', key: 'build', state: 'running' }] }] }]);
 });
 
+it('shows exceptions with whole-team spend and dependency information on a compact read', async () => {
+  const pool = create(owner, '/project', { goal: 'Ship', approvedModels: ['p/m'], tasks: [
+    { key: 'build', brief: 'Build' }, { key: 'check', brief: 'Check', dependsOn: ['build'] },
+  ] });
+  const { read } = await start({
+    rows: ['building', 'finished', 'stuck', 'decision', 'failed'].map((id) => child(id)),
+    waits: [waitingEntry('stuck', 40)], pools: [poolStatus(pool, [], () => null, NOW)],
+  });
+  busy('building');
+  report('finished', 'done');
+  report('decision', 'needs-decision');
+  report('failed', 'failed');
+  const full = await read();
+  const compact = await server.actions.execute('lead.team', { compact: true }, owner);
+  expect(compact.members.map((row) => row.sessionId).sort()).toEqual(['decision', 'failed', 'stuck']);
+  expect(compact).toMatchObject({ membersOmitted: 2, totals: full.totals, squads: full.squads, complete: true });
+  expect(compact.squads[0].waiting).toContainEqual(expect.objectContaining({ key: 'check' }));
+  await expect(server.actions.execute('lead.team', { compact: 'true' }, owner)).rejects.toMatchObject({ status: 400 });
+});
+
 it('says its answer is incomplete before the index is ready and refuses a session that is not a lead', async () => {
   const { read } = await start({ rows: [child('ses_a')], ready: false, connect: false });
   expect(await read()).toMatchObject({ complete: false, totals: { unknown: 1, idle: 0 } });

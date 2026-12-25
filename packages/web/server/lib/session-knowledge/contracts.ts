@@ -76,6 +76,7 @@ export interface KnowledgeEntries {
   'openchamber.pinned'?: string;
   'openchamber.memory': string;
   'openchamber.guidance': string;
+  'openchamber.delegation'?: string;
   'openchamber.naming': string;
   'openchamber.machines': string;
   'openchamber.actions': string;

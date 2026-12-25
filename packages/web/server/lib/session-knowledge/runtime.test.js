@@ -13,6 +13,7 @@ const {
   pinned: PINNED,
   memory: MEMORY,
   guidance: GUIDANCE,
+  delegation: DELEGATION,
   naming: NAMING,
   actions: ACTIONS,
   machines: MACHINES,
@@ -23,7 +24,7 @@ const {
   memoryRules: MEMORY_RULES,
   responseStyle: RESPONSE_STYLE,
 } = KNOWLEDGE_ENTRY_KEYS;
-const toolKeys = [GUIDANCE, NAMING, ACTIONS, MACHINES, RENDER, WORKFLOW, SECRETS, CARDS, MEMORY_RULES, MEMORY, CHECKOUT];
+const toolKeys = [GUIDANCE, DELEGATION, NAMING, ACTIONS, MACHINES, RENDER, WORKFLOW, SECRETS, CARDS, MEMORY_RULES, MEMORY, CHECKOUT];
 
 const note = (overrides = {}) => ({
   id: 'n1', body: 'Pinned note body.', createdAt: 1, updatedAt: 1, pinned: true, source: 'manual', ...overrides,
@@ -116,11 +117,13 @@ const pinnedStore = () => createMetadataStub({
 
 test('a Squad worker gets review ownership and no ordinary delegation or user prompts', async () => {
   const instructionEntries = createEntriesStub();
+  instructionEntries.held.set(DELEGATION, 'inherited delegation guidance');
   const runtime = createRuntime({
     ...createMetadataStub({ ses_worker: { openchamber: { kind: 'workflow-agent', poolId: 'pool_a' } } }),
     instructionEntries, isSessionLinkingAvailable: () => true, isWorkflowAvailable: () => true, isPageRenderingAvailable: () => true,
   });
   await runtime.sync('ses_worker', DIRECTORY);
+  expect(instructionEntries.held.has(DELEGATION)).toBe(false);
   const text = [...instructionEntries.held.values()].join('\n');
   expect(text).toContain('The owner arranges');
   expect(text).not.toMatch(/session\.create|squad\.create|openchamber_workflow|openchamber_render/);
@@ -128,6 +131,7 @@ test('a Squad worker gets review ownership and no ordinary delegation or user pr
 
 test('a supervised fork must replace the inherited role under the confirmed owner before dispatch', async () => {
   const instructionEntries = createEntriesStub();
+  instructionEntries.held.set(DELEGATION, 'parent policy');
   instructionEntries.held.set(KNOWLEDGE_ENTRY_KEYS.lead, 'parent role');
   const owner = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
   const sync = (metadata, host = true) => createRuntime({
@@ -137,6 +141,7 @@ test('a supervised fork must replace the inherited role under the confirmed owne
   expect(await sync(owner, null)).toBe(false);
   expect(await sync({ openchamber: { ...owner.openchamber, lead: { at: 1 } } })).toBe(false);
   expect(await sync(owner)).toBe(true);
+  expect(instructionEntries.held.has(DELEGATION)).toBe(false);
   expect(instructionEntries.held.has(KNOWLEDGE_ENTRY_KEYS.lead)).toBe(false);
 });
 
@@ -379,7 +384,7 @@ describe('when to link', () => {
     expect(entries[GUIDANCE]).toBe(`${SESSION_LINK_GUIDANCE}\n\n${WAIT_GUIDANCE}\n\n${DISPATCH_GUIDANCE}\n\n${WAKE_REPLY_GUIDANCE}`);
     expect(entries[GUIDANCE]).toContain('Background subagents and ownWork results wake you.');
     expect(entries[GUIDANCE]).toContain('Use wait.start only for pending work that will not wake you itself.');
-    expect(entries[GUIDANCE]).toContain('A background subagent or an ownWork session that reports back wakes you itself, so end your turn at dispatch and wait for that report instead of arming a timer for it.');
+    expect(entries[GUIDANCE]).toContain('Continue independent work');
     expect(entries[PINNED]).toBe('');
     expect(entries[MEMORY]).toBe('');
   });
@@ -389,7 +394,6 @@ describe('when to link', () => {
     expect(SESSION_LINK_GUIDANCE).toContain('if execute is unavailable call openchamber directly');
     expect(WORKFLOW_GUIDANCE).toContain('models.list via tools.openchamber inside execute');
     expect(DISPATCH_GUIDANCE).toContain('session.send');
-    expect(DISPATCH_GUIDANCE).toMatch(/only from session\.create with ownWork: true/);
     expect(DISPATCH_GUIDANCE).toMatch(/session\.send or session\.fork, pass returnResult: true with the prompt/);
     expect(DISPATCH_GUIDANCE).toContain('subagent tool');
   });
@@ -1026,6 +1030,7 @@ describe('size', () => {
 
 describe('lead', () => {
   const base = { notes: [], plans: [], memory: { global: [], project: [] } };
+  const preserve = 'Preserve existing goals, ongoing work and decisions when updating it.';
 
   test('tells a lead how to lead and what its brief says, and nobody else', () => {
     const lead = buildKnowledgeEntries({ ...base, linking: true, lead: { brief: '# Goal\nShip it' } });
@@ -1034,14 +1039,18 @@ describe('lead', () => {
     const leadGuidance = Object.values(buildKnowledgeEntries({ ...base, linking: true, workflows: true, lead: { brief: null } })).join('\n');
     const plainGuidance = Object.values(buildKnowledgeEntries({ ...base, linking: true, workflows: true, lead: null })).join('\n');
     expect(leadGuidance).toContain(WAIT_GUIDANCE);
-    expect(leadGuidance).toContain('ownWork session that reports back wakes you itself');
+    expect(leadGuidance).toContain('Background subagents and ownWork results wake you.');
     expect(plainGuidance).toContain(WAIT_GUIDANCE);
     for (const general of [DISPATCH_GUIDANCE, WAKE_REPLY_GUIDANCE, WORKFLOW_GUIDANCE]) {
       expect(leadGuidance).not.toContain(general);
       expect(plainGuidance).toContain(general);
     }
-    expect(lead[KNOWLEDGE_ENTRY_KEYS.leadBrief]).toContain('# Goal\nShip it');
-    expect(buildKnowledgeEntries({ ...base, linking: true, lead: { brief: null } })[KNOWLEDGE_ENTRY_KEYS.leadBrief]).toContain('no brief yet');
+    const [header, brief] = lead[KNOWLEDGE_ENTRY_KEYS.leadBrief].split('\n\n');
+    expect(header).toContain(preserve);
+    expect(brief).toBe('# Goal\nShip it');
+    const empty = buildKnowledgeEntries({ ...base, linking: true, lead: { brief: null } })[KNOWLEDGE_ENTRY_KEYS.leadBrief];
+    expect(empty).toContain('no brief yet');
+    expect(empty).not.toContain(preserve);
 
     for (const entries of [buildKnowledgeEntries({ ...base, linking: true, lead: null }), buildKnowledgeEntries({ ...base, linking: false, lead: { brief: 'x' } })]) {
       expect(entries[KNOWLEDGE_ENTRY_KEYS.lead]).toBe('');
@@ -1054,7 +1063,7 @@ describe('lead', () => {
       ...base, memory: { global: [], project: [], enabled: true, complete: true }, linking, lead,
     })[MEMORY_RULES];
     const general = rulesFor(null);
-    expect(general).toContain('in the moment without asking: user corrections');
+    expect(general).toContain('A correction or confirmation alone is not a preference');
     expect(general).not.toContain('lead.brief');
     const lead = rulesFor({ brief: null });
     expect(lead).toContain('goes in lead.brief, not here');
@@ -1063,7 +1072,80 @@ describe('lead', () => {
     expect(rulesFor({ brief: null }, false)).toBe(general);
   });
 
-  test('changing model approval only removes or restores its own rules on the next lead turn', async () => {
+  test('switches delegation policy with the Lead role and clears it when control is denied', async () => {
+    const instructionEntries = createEntriesStub();
+    const metadata = createMetadataStub();
+    let available = true;
+    const runtime = createRuntime({ ...metadata, instructionEntries, isSessionLinkingAvailable: () => available });
+    await runtime.sync('ses_a', DIRECTORY);
+    const policy = instructionEntries.held.get(DELEGATION);
+    expect(policy).toContain('Work directly, delegate the whole task or share it');
+    expect(policy).toContain('even without parallel speedup');
+    expect(policy).toContain('Let each owner investigate and verify their part');
+    expect(policy).toContain('native subagent model only on explicit user request');
+    expect(policy).toContain('model approvals and budget');
+    expect(policy).toContain('OpenChamber actions with {ownWork:true,prompt}');
+    expect(policy).toContain('session.create for fresh context or session.fork for your full settled history');
+    expect(policy).toContain('tools.opencode.session.create requires an explicit user request');
+    await metadata.persistSessionMetadata('ses_a', DIRECTORY, { openchamber: { lead: { at: 1 } } });
+    await runtime.sync('ses_a', DIRECTORY);
+    const leadPolicy = instructionEntries.held.get(DELEGATION);
+    expect(leadPolicy).toContain('delegate substantive execution to one or more agents');
+    expect(leadPolicy).toContain('Directly check specific evidence for a decision or acceptance');
+    expect(leadPolicy).not.toContain('Work directly');
+    const lead = instructionEntries.held.get(KNOWLEDGE_ENTRY_KEYS.lead);
+    expect(lead).toContain('goals, ongoing work and decisions in your Lead brief');
+    expect(lead).toContain('delegate all substantive investigation, implementation and testing');
+    expect(lead).toContain('Answer simple questions from available context directly');
+    expect(lead).toContain('Wait for approval before delegating execution');
+    expect(lead).not.toContain('Continue solo work');
+    expect(lead).toContain('Verify the evidence and resolve gaps');
+    expect(lead).toContain('before dispatching related work');
+    expect(lead).toContain('open track id as directionId');
+    expect(lead).toContain('this replaces the generic question tool guidance');
+    expect(lead).not.toMatch(/at least one agent|before you read through|read the full reports|Investigate, implement and verify directly/);
+    await metadata.persistSessionMetadata('ses_a', DIRECTORY, { openchamber: { lead: null } });
+    await runtime.sync('ses_a', DIRECTORY);
+    expect(instructionEntries.held.get(DELEGATION)).toBe(policy);
+    expect(instructionEntries.held.has(KNOWLEDGE_ENTRY_KEYS.lead)).toBe(false);
+    available = false;
+    await runtime.sync('ses_a', DIRECTORY);
+    expect(instructionEntries.held.has(DELEGATION)).toBe(false);
+  });
+
+  test('updates preparation and delegation guidance once without replacing a saved Lead brief', async () => {
+    const instructionEntries = createEntriesStub();
+    instructionEntries.list = async () => Array.from(instructionEntries.held, ([key, value]) => ({ key, value }));
+    const runtime = createRuntime({
+      ...createMetadataStub({ ses_a: { openchamber: { lead: { at: 1 } } } }),
+      instructionEntries,
+      isSessionLinkingAvailable: () => true,
+      readLeadBrief: async () => 'Preserve this work',
+    });
+    await runtime.sync('ses_a', DIRECTORY);
+    const { lead, leadBrief } = KNOWLEDGE_ENTRY_KEYS;
+    instructionEntries.held.set(DELEGATION, 'Investigate first as needed.');
+    instructionEntries.held.set(lead, 'Investigate, implement and verify directly whenever useful.');
+    instructionEntries.held.set(leadBrief, 'Previous header\n\nPreserve this work');
+    instructionEntries.held.set(MEMORY_RULES, 'Previous memory rules');
+    instructionEntries.calls.length = 0;
+    await runtime.sync('ses_a', DIRECTORY);
+    expect(instructionEntries.calls.map((call) => call[3]).sort()).toEqual([DELEGATION, lead, leadBrief, MEMORY_RULES].sort());
+    const [header, brief] = instructionEntries.held.get(leadBrief).split('\n\n');
+    expect(header).toContain(preserve);
+    expect(brief).toBe('Preserve this work');
+    expect(instructionEntries.held.get(MEMORY_RULES)).toContain('Before working or delegating, read every relevant entry');
+    expect(instructionEntries.held.get(lead)).toContain('No agent starts before the answer');
+    expect(instructionEntries.held.get(lead)).toContain('use OpenChamber ownWork');
+    expect(instructionEntries.held.get(DELEGATION)).not.toContain('Investigate first');
+    instructionEntries.calls.length = 0;
+    await runtime.sync('ses_a', DIRECTORY);
+    expect(instructionEntries.calls).toEqual([]);
+    await runtime.syncLeadBrief('ses_a', DIRECTORY, 'After compaction');
+    expect(instructionEntries.held.get(leadBrief)).toBe(`${header}\n\nAfter compaction`);
+  });
+
+  test('changing model approval only removes or restores the spending section on the next lead turn', async () => {
     let enabled = true;
     const instructionEntries = createEntriesStub();
     const runtime = createRuntime({
@@ -1077,7 +1159,7 @@ describe('lead', () => {
     const original = instructionEntries.held.get(KNOWLEDGE_ENTRY_KEYS.lead);
     const autonomyRule = ' It does not count as agreeing models the user has not yet agreed.';
     for (const rule of [
-      'No agent starts before the answer, even when the dispatch omits model, except a subagent for a quick lookup;',
+      'No agent starts before the answer, even when the dispatch omits model.',
       'Approving the plan, answering "execute", urgency, autonomy, a default model or asking you to delegate does not approve a model.',
       'Approving a workflow run, by hand or automatically, approves no model.',
       autonomyRule,
@@ -1124,6 +1206,7 @@ describe('lead', () => {
 
   test('leaves the lead entries as they are when the session or its brief cannot be read', () => {
     const unknown = buildKnowledgeEntries({ ...base, linking: true, lead: undefined });
+    expect(DELEGATION in unknown).toBe(false);
     expect(KNOWLEDGE_ENTRY_KEYS.lead in unknown).toBe(false);
     expect(KNOWLEDGE_ENTRY_KEYS.leadBrief in unknown).toBe(false);
     const unreadableBrief = buildKnowledgeEntries({ ...base, linking: true, lead: { brief: undefined } });

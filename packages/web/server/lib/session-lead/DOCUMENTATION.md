@@ -23,8 +23,8 @@ history read leaves the decision to the next pass, which sees that row too.
 ## Ownership
 
 A lead is a session the user marked, or asked an agent to start, to own a direction of work
-(`metadata.openchamber.lead = { at, digest?, dismissed?, answered?, avatar? }`): it hands work to the
-sessions it creates with `ownWork`, checks what comes back against the
+(`metadata.openchamber.lead = { at, digest?, dismissed?, answered?, avatar? }`): it delegates
+substantive work to agents, checks what comes back against the
 outcome it agreed with the user, and keeps a brief and a digest. This module
 owns everything that only leads have on the server: the brief file and the
 copy of it the lead's context holds, the `lead.brief` and `lead.digest`
@@ -108,6 +108,10 @@ is a projection over injected reads: `inventory` and `held` requests, the live
 roster, recorded reports and assignments, the dispatch entries and the open
 Squads. It writes nothing and calls no model.
 
+- `compact: true` preserves completeness, totals, spend and Squad queues,
+  capacity and dependencies. It lists members with a decision, failure, block,
+  stall or unknown state and counts the rest in `membersOmitted`. Omit the
+  flag for details on every member.
 - A member is a direct child: a local, unarchived `operator-child` of the lead,
   or an open delegation. What runs below a member is summed into its `subtree`.
   Squad and workflow workers are no members.
@@ -600,24 +604,26 @@ folder, whose event arrives only after the request went out, can still race
 the compaction; closing that needs OpenCode to refuse to compact an archived
 session.
 
-### Why the lead's own acts are named and not judged by cost
+### Choosing how to work in the local fork
 
-An earlier rule sent every piece of work to an agent, whatever its size,
-because a lead allowed "small" work judged a whole task small and rewrote
-seven files. That made a lead with a small standing duty hire a worker to
-move two files. A rule that let the lead weigh "would a brief cost more
-than the act" failed the other way in live runs: a lead read it, called a
-whole site build quick and spent twelve minutes building it, with nobody
-checking the result. So the rule names what a lead does itself: a quick
-check, the one routine act a duty it designed calls for, and its answers
-to the user. Producing or changing what the goal asks for goes to an
-agent, however short. That costs more on a tiny job (a worker and a check
-took about four times the tokens of the lead sorting twelve notes itself),
-and it bought a second pair of eyes: in the same runs the lead's check
-caught a mistake its worker had reported as clean. The user can still say
-"do it yourself". Refusals are a rule in the text and never a ceiling on
-what a child's agent may do: users give their subagents permissions on
-purpose.
+The lead connects new work to the goals and decisions in its brief. It keeps
+the conclusions needed for coordination and acceptance. Agents keep the
+details of investigation, implementation and testing in their own sessions.
+One agent can own the whole task. For independent parts the lead can divide
+the work. If the scope is unclear, it delegates discovery first.
+
+The lead can answer simple questions from context, check governing rules and
+inspect specific cited evidence. It sends open questions back to an agent.
+After a handover it verifies completed work and continues with the existing
+agent or delegates remaining work to another, avoiding duplicate work.
+These are standing instructions in `openchamber.lead` and the lead version
+of `openchamber.delegation` in `../session-knowledge/`. They leave tool
+permissions unchanged and require no reminder on each user message.
+
+Before dispatch the lead reads relevant memory, checks permissions,
+confirms applicable approvals, writes the brief and opens the outcome track.
+Pass its `directionId` on a related `ownWork` create or a send or fork with
+`returnResult:true`. A native subagent reports outside `lead.team`.
 
 ### Why a lead's "keep waiting" carries a deadline
 
@@ -655,8 +661,7 @@ subscription the cheapest model means little. In live trials a lead that was onl
 models dispatched immediately, so the rule says no agent starts before the
 answer. A plan approval such as "execute", autonomy, urgency, a default
 model, a request to delegate, a workflow approval or a dispatch with
-`model` omitted is not an answer to the card. A subagent for a quick lookup
-may start before the answer, so the lead can size the work meanwhile. The
+`model` omitted is not an answer to the card. The lead may clarify the scope while waiting. Even a quick lookup by a subagent requires approval. The
 `model` parameter description is shared by both modes, so it names the
 user's models and limits and no approval. Nothing here is enforced in code: a Squad checks its roles
 against a list the lead itself writes.
@@ -672,22 +677,16 @@ is and what it covers. Leave to work autonomously was not made a blanket
 approval: a prohibition that does cover the work, a refusal and a limit the
 user set on models stay the user's to lift.
 
-### Why the rules start from designing the organization
+### When to write the brief
 
-Rules ordered by what woke the lead ("a report: do this; a wait: do that")
-produced a dispatcher: it reacted to each message and never asked how the
-work should be organized, proved or supervised, so a team of twelve met the
-same broken build path one by one. The rules now state the role (own the
-goal, organize, judge), have the lead design the organization before
-anything starts, in proportion to the goal, and supervise that organization
-from `lead.team`. Particular lessons (time the proof path, one owner per
-shared part, hand out chores) are left out on purpose: they follow from
-"design how results are proved and who owns what is shared", and a list of
-them would fit one kind of work only. What to do when something arrives is
-one short section after that. A duty with no end and work that is not code
-are named in the role, because rules that spoke of branches and pull
-requests read as if a lead were only for repositories; the code-specific
-part is its own section.
+Capture the goal and how to verify it once clear. While model approval is
+pending the lead can clarify scope and acceptance criteria. A digest update
+needs a brief, and a dispatch naming a direction needs an open track.
+
+The header of a nonempty brief asks the lead to preserve existing goals,
+ongoing work and decisions as it updates the brief. This keeps the reminder
+visible even when the lead reuses a tool without reading its description.
+The header belongs to the instruction entry and stays out of the saved text.
 
 ### Why questions and tracks are patched by id and not replaced whole
 
@@ -773,7 +772,7 @@ followed its agents' turn ends. Finished results now arrive together
 (each one waits or has stopped); a decision, a failure, a stall or an agent that stopped without a
 status still wakes it at once, and it can ask for one result immediately.
 What reports cannot show (idleness, the age of a wait, spend) the lead reads
-in `lead.team` when woken and at moments it sets with a timer wait. The
+in `lead.team` when a decision calls for it. The
 server still checks in with a child whose wait runs long
 (`../dispatch-results/`), so the lead needs no watchdog of its own over its
 agents. For a duty with no end the rules name a scheduled task with a check
@@ -788,25 +787,17 @@ separate children instead. Choosing how to organize the work is the lead's
 technical call, like choosing between an owner and a subagent, so the rules
 list its means side by side with what each fits.
 
-### Why a lead gets no general dispatch, wake and workflow guidance
+### Lead-specific delivery
 
-Those texts tell an ordinary session to do small work itself, to repeat what
-waits on the user in every reply after a wake, and to ask through forms and
-pages that hold the turn. A lead's rules differ: work goes out, the digest
-holds what waits, and questions go on its cards.
-Both in one context, models followed whichever they read last, so a lead
-gets its own rules only (`buildKnowledgeEntries` in `../session-knowledge/`).
-
+A lead uses digest cards for questions and publishes background answers to
+Chat explicitly. It gets the shared wait guidance plus its own instructions
+for delegation, delivery and supervision. Native subagents remain outside
+`lead.team`. Use `ownWork` when ongoing supervision matters.
 The memory rules split the same way. "Save user corrections" made a lead store
 a correction to its own reporting as a global memory, where it would steer
 every other session. A lead is told to keep those in its brief, which survives
 compaction and ends with the lead.
 
-### Why changes go to child sessions and not to subagents
-
-OpenCode's default depth limit lets a subagent start none of its own, so its
-work needs the lead to carry it to a reviewer and back. A child session has no
-OpenCode parent, so the limit counts from zero and it returns finished work.
 
 ### Why a compaction during a turn gets no state from us
 

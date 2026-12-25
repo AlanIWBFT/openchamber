@@ -486,17 +486,9 @@ default and when to set it. Field names and JSON types carry the rest.
   (`OPENCHAMBER_AGENT_TOOL_ACTIONS`): `schedule.status` stays CLI-only because
   `schedule.list` already returns scheduler status, and enable/disable are one
   `schedule.toggle` action driven by the `disabled` boolean.
-- The tool description frames intent: created sessions and scheduled tasks are
-  user-facing work the user follows up with. The agent must not decide on its
-  own to delegate parts of its current task, but an explicit user request to
-  create, send, or schedule always wins, even when it relates to the current
-  task (strict models otherwise read the old unconditional "never delegate" as
-  a hard ban and refused user-requested sends).
-- Optional behavior switches (`worktree`, `pullRequest`, `goal`, `agent`,
-  `variant`, `returnResult`, `lead`) state their default and an explicit "only when
-  the user asks" rule so agents do not invent worktrees, goal mode, or result
-  deliveries the user never requested.
-- `agent` has one exception to that rule: both descriptions tell the agent to
+- The local fork keeps delegation policy in `../session-knowledge/`. A user
+  chat omits `ownWork`. Starting a lead still requires a user request.
+- The `agent` descriptions tell the agent to
   pass `build` for a task that edits files, because the default can be plan
   and a worker started in plan cannot write anything. `session.create` without
   an agent takes the project default, then the Chats or global default, then

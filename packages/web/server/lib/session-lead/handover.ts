@@ -25,7 +25,7 @@ interface LeadHandoverOptions {
 
 export const handoverText = ({ title, sessionId, running }: { title: string; sessionId: string; running: boolean }) => [
   `The user handed you the session "${title}" (${sessionId}). It is one of your sessions now, as if you had created it with ownWork: it nests under you, the user no longer talks to it, and it cannot ask questions with tools.`,
-  'Read it with session.messages, work out the result it was going for, and take that result to the end the way you run any strand: continue it with session.send and returnResult, or hand the rest to a new child.'
+  'Recover its goal and constraints with session.messages. Verify any completed work. For remaining work, continue with session.send and returnResult:true or delegate to another agent. Avoid duplicating running work.'
     + ' Ask the user only what its conversation leaves open by your usual rule. Add a strand to the brief and a track to the digest.',
   running
     ? 'It is running right now. Its answer comes to you when this turn of it ends, and every later answer of it the same way.'
