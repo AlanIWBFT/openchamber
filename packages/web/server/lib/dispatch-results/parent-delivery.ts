@@ -1,7 +1,7 @@
 import { controlErrorFields } from '../openchamber-control/error.js';
 import { formatSyntheticConflictWarning, isSyntheticConflictError, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import type { WatchReports } from '../watch/contracts.js';
-import { createMessageId, type DispatchResultMessage } from './message.js';
+import { createMessageId, forDelivery, type DispatchResultMessage } from './message.js';
 import { writeToOutbox, type DispatchOutbox } from './remote-owner.js';
 import type { DispatchEntry } from './runtime.js';
 
@@ -31,7 +31,7 @@ export const createParentDelivery = ({ watchReports, outbox, now, isSessionArchi
       const outcome = await sendSyntheticWithConflictRecovery(messageId, {
         now,
         isCurrent: groupCurrent,
-        send: (id) => postToParent(entry.parentSessionId, { id, ...message, delivery: 'steer', resume }),
+        send: (id) => postToParent(entry.parentSessionId, { id, ...forDelivery(message), delivery: 'steer', resume }),
         rotateId: entry.reportId ? undefined : async (conflictingId) => {
           if (!groupCurrent() || entry.messageId !== conflictingId) return null;
           const next = createMessageId(now());

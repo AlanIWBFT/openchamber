@@ -52,6 +52,7 @@ export const eventSchema = z.object({
   id: z.string(), at: z.number(), watchId, source: z.enum(['session', 'quota', 'overview']),
   sessionId: z.string().optional(), title: z.string().optional(), machine: z.string().optional(),
   machineId: z.string().optional(), state: z.string(), text: z.string(),
+  summaryChars: z.number().int().positive().optional(),
 });
 export type WatchEvent = z.infer<typeof eventSchema>;
 export const batchSchema = z.object({

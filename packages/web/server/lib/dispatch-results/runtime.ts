@@ -38,6 +38,7 @@ const MESSAGE_PAGE_LIMIT = 50;
 const MAX_FOLLOWED_DELIVERIES = 5;
 
 function includeContext(message: DispatchResultMessage, context: string) {
+  if (message.metadata.summaryChars) message.metadata.summaryChars += context.length + 1;
   message.text = message.text.replace(/^(<openchamber-session [^\n]*>\n(?:Status: [^\n]+\n)?)/u, `$1${context}\n`);
 }
 
@@ -67,7 +68,10 @@ const entrySchema = z.object({
   outgoing: z.object({
     text: z.string(),
     description: z.string(),
-    metadata: z.object({ source: z.literal(DISPATCH_RESULT_SOURCE), sessionID: z.string(), assignment: assignmentSchema.optional(), state: z.enum(['completed', 'error', 'cancelled']), status: z.enum(REPORT_STATES).optional(), title: z.string().optional(), wakesLead: z.literal(true).optional(), wait: waitNoteSchema.optional() }),
+    metadata: z.object({
+      source: z.literal(DISPATCH_RESULT_SOURCE), sessionID: z.string(), assignment: assignmentSchema.optional(), state: z.enum(['completed', 'error', 'cancelled']),
+      status: z.enum(REPORT_STATES).optional(), title: z.string().optional(), wakesLead: z.literal(true).optional(), wait: waitNoteSchema.optional(), summaryChars: z.number().int().positive().optional(),
+    }),
   }).optional(),
   ...statusEntryFields,
 });

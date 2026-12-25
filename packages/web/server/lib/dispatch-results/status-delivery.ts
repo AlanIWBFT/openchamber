@@ -329,10 +329,11 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
     console.log(`[dispatch-results] gave ${entry.sessionId} the report tool`);
   };
 
-  const mintForParent = (entry: DispatchEntry, title: string, target: string | null | undefined, message: { outcome: DispatchOutcome; body: string; status?: SessionReport['state']; wakesLead?: true }, wait = entry.waiting) => {
+  const mintForParent = (entry: DispatchEntry, title: string, target: string | null | undefined, message: { outcome: DispatchOutcome; body: string; status?: SessionReport['state']; wakesLead?: true; summaryChars?: number }, wait = entry.waiting) => {
     entry.messageId = createMessageId(now());
     if (target) entry.targetIdleId = target;
     const outgoing = buildMessage({ sessionId: entry.sessionId, title, ...message });
+    if (message.summaryChars) outgoing.metadata.summaryChars = message.summaryChars;
     if (message.status === 'waiting' && wait) outgoing.metadata.wait = waitNote(wait);
     entry.outgoing = outgoing;
     return 'minted' as const;
@@ -370,8 +371,10 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
         delete entry.episode;
       }
       const { outcome, body } = turns.length > 0 || entry.held ? combinedOutcome(turns, entry, notice) : { outcome: COMPLETED, body: '' };
-      const message: Parameters<typeof mintForParent>[3] = { outcome, body: [statusHeader(report), ...passed, body].filter(Boolean).join('\n\n'), status: report.state };
+      const header = statusHeader(report);
+      const message: Parameters<typeof mintForParent>[3] = { outcome, body: [header, ...passed, body].filter(Boolean).join('\n\n'), status: report.state };
       if (answersParent) message.wakesLead = true;
+      else if (!notice && report.state === 'done' && report.summary.trim() && turns.length === 1 && !entry.held && !passed.length) message.summaryChars = header.length;
       return mintForParent(entry, child.title, target.idleId, message);
     }
     const wait = waitFrom(entry, report);

@@ -93,7 +93,7 @@ const listed = (label: string, names: string[]) => {
 };
 
 export const describeTeam = (team: readonly AgentStanding[], now: number) => {
-  if (team.every(({ state }) => state === 'stopped')) return 'Every agent this session runs has stopped.';
+  if (team.every(({ state }) => state === 'stopped')) return 'All sessions tracked by Watch are idle.';
   const name = ({ sessionId, machine }: AgentStanding) => `${sessionId}${machine ? ` on ${machine}` : ''}`;
   const named = (state: AgentStanding['state']) => team.filter((agent) => agent.state === state).map((agent) => {
     const { wait } = agent;
@@ -102,5 +102,5 @@ export const describeTeam = (team: readonly AgentStanding[], now: number) => {
     return `${name(agent)} for ${waitingFor.replace(/\s+/g, ' ')} (${minutesSince(wait.since, now)} min so far, first estimate ${wait.first} min)`;
   });
   const working = listed('Still working', named('working'));
-  return [...(working.length > 0 ? working : ['No agent this session runs is working.']), ...listed('Stopped', named('stopped')), ...listed('Waiting', named('waiting'))].join(' ');
+  return [...(working.length > 0 ? working : ['No session tracked by Watch is working.']), ...listed('Stopped', named('stopped')), ...listed('Waiting', named('waiting'))].join(' ');
 };

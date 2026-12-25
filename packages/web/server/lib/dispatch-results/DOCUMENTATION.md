@@ -249,7 +249,8 @@ that report. Its open turn counts as working, because the hub hears a report
 only when the turn ends. A failed read of any part answers null and releases
 nothing; the batch then goes out at its own time. Squads, workflows and native
 subagents are not part of this check. Watch asks `readTeam` again when it
-sends the batch, and `describeTeam` words the first line from that answer.
+sends the batch. The first line describes only the sessions Watch tracks,
+since a native subagent may still be running.
 
 `POST /api/session/:parent/synthetic` with
 `{ id, text, description, metadata, delivery: 'steer', resume }`:
@@ -419,7 +420,15 @@ The follower then delivers by `state`:
   episode is*).
 - `done`, `needs-decision`, `failed`: at once, `resume: true`, whatever the
   child still runs. The body is `Status: <state>`, the summary, `Question: …`
-  for a decision, then the full answer of every turn delivered.
+  for a decision, then the answer of every turn delivered. In the local fork
+  a single routine completion with a nonempty `done` summary carries the
+  header length (`summaryChars`, UTF-16 units) through the saved delivery and
+  machine outbox. Watch and Lead receive the original body first. For the
+  immediate synthetic message, `forDelivery` substitutes a `session.messages`
+  reference when it saves space. Watch uses the same boundary in its batches.
+  Held or combined answers, errors, questions, replies to a parent follow-up
+  and older entries without a boundary retain their full delivery semantics.
+  The child's transcript remains the source for answers beyond the report cap.
 - `waiting`: a short note with `resume: false`, sent only while the parent is
   idle (rechecked every few seconds while it runs): a steered item that lands
   in a running parent, even in the last milliseconds of its turn, is drained by

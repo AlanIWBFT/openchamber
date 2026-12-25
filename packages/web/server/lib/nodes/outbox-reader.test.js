@@ -87,6 +87,27 @@ const createReader = async ({ machine, openCode, archived = () => false, directo
 };
 
 describe('collecting the results a machine holds for this hub', () => {
+  it('preserves summary boundaries through the outbox and includes the full answer to a follow-up', async () => {
+    const machine = await createMachine();
+    const openCode = createHubOpenCode();
+    const header = 'Status: done\nFixed. See tests:44';
+    for (const i of [1, 2]) {
+      const result = entry(`msg_000000000000000000000${i}`);
+      result.text = result.text.replace('Toolbar fixed', `${header}\n\n${'details '.repeat(100)}`);
+      result.metadata.summaryChars = header.length;
+      if (i === 2) result.metadata.wakesLead = true;
+      await machine.store.write(result);
+    }
+    const { reader, delegations } = await createReader({ machine, openCode });
+    await delegations.add(started());
+    await reader.drain(NODE.id);
+    const [routine, followUp] = openCode.posts;
+    expect(routine.body.text).toContain('machine="island"');
+    expect(routine.body.text).toContain(`${header}\n\nFull answer: session.messages for ses_child.`);
+    expect(routine.body.text).not.toContain('details');
+    expect(followUp.body.text).toContain('details');
+  });
+
   it('asks whether every session stopped once a report is in, deferred or not', async () => {
     const order = [];
     const deliver = createResultDelivery({

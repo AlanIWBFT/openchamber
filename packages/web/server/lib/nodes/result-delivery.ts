@@ -1,4 +1,4 @@
-import { buildDispatchResultMessage, dispatchResultBody } from '../dispatch-results/message.js';
+import { buildDispatchResultMessage, dispatchResultBody, forDelivery } from '../dispatch-results/message.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import type { OutboxEntry } from '../node-self/outbox.js';
 import type { Delegations } from './delegations.js';
@@ -41,6 +41,7 @@ export function createResultDelivery({ delegations, buildOpenCodeUrl, getOpenCod
       wakesLead: entry.metadata.wakesLead,
     });
     if (entry.metadata.assignment) message.metadata.assignment = entry.metadata.assignment;
+    if (entry.metadata.summaryChars) message.metadata.summaryChars = entry.metadata.summaryChars;
     if (entry.metadata.wait) message.metadata.wait = entry.metadata.wait;
     const deferred = await watchReports?.accept(parentId, entry.id, message, entry.wake);
     onSessionReport(parentId);
@@ -53,7 +54,7 @@ export function createResultDelivery({ delegations, buildOpenCodeUrl, getOpenCod
           const response = await fetchImpl(String(buildOpenCodeUrl(`/api/session/${encodeURIComponent(parentId)}/synthetic`, '')), {
             method: 'POST',
             headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...getOpenCodeAuthHeaders() },
-            body: JSON.stringify({ id, ...message, delivery: 'steer', resume }),
+            body: JSON.stringify({ id, ...forDelivery(message), delivery: 'steer', resume }),
             signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
           });
           await response.body?.cancel().catch(() => undefined);

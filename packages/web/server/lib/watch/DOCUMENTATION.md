@@ -45,8 +45,10 @@ workflow triggers or squad notifications.
   free for it.
 - Starting `immediate` for named children releases their pending reports and
   leaves the others in their batch.
-- Reports in a batch share its 8,000 characters. A short one leaves its unused
-  share to the longer ones, so a single report arrives whole when it fits.
+- A batch shares 8,000 characters across its newest 30 reports. For a routine
+  completion the sender can mark a standalone summary with `summaryChars`.
+  The batch shows that summary and flags omitted reports. Its `watch.read`
+  cursor reaches the original bodies, including after restart.
 - Rows stored with the retired modes `overview` and `intervention` are read as
   `batch`; their events and queued deliveries stay readable. An unreadable
   subscription releases its reports once it is due and loses its due time, so

@@ -21,7 +21,7 @@ export const OPERATOR_CHILD_STATUS_NOTE = [
   'At twice your first estimate stop polling: find out why it takes so long and report needs-decision or failed with the cause.',
   '- needs-decision: put the question in plain text in the report. With result delivery active, the report can wake the parent agent when your turn ends so it can reply.',
   '- failed: what stopped you.',
-  'Keep the report brief and to the point; put full details in your answer.',
+  'Your done summary may be all the parent sees. Include the result, evidence references, risks and unresolved issues. Keep raw evidence here for follow-up.',
   'A dev server or another process you keep for later is not something you wait for. Report your status while it runs and stop it when you no longer need it.',
 ].join('\n');
 

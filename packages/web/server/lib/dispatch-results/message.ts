@@ -27,6 +27,7 @@ export interface DispatchResultMessage {
     assignment?: ReturnType<typeof measureAssignment>;
     state: DispatchOutcome['state'];
     status?: SessionReport['state'] | undefined;
+    summaryChars?: number | undefined;
     title?: string | undefined;
     origin?: ResultOrigin | undefined;
     chosenByAuto?: true | undefined;
@@ -53,6 +54,26 @@ const ENVELOPE = /^<openchamber-session\b[^>]*>\n([\s\S]*)\n<\/openchamber-sessi
 export const dispatchResultBody = (text: string) => ENVELOPE.exec(text)?.[1] ?? text;
 
 const keepInside = (body: string) => body.replace(/<(?=\s*(?:\/\s*)?openchamber-session(?![\w-]))/gi, '<\\');
+const envelope = ({ sessionID, state, status, title, origin }: DispatchResultMessage['metadata'], body: string) => {
+  const machine = origin ? ` machine="${escapeAttribute(origin.name)}"` : '';
+  const attributes = `sessionID="${escapeAttribute(sessionID)}" state="${state}"${status ? ` status="${status}"` : ''} title="${escapeAttribute(title || 'Dispatched session')}"${machine}`;
+  return `<openchamber-session ${attributes}>\n${keepInside(body)}\n</openchamber-session>`;
+};
+
+export const summaryBoundary = ({ state, status, wakesLead, summaryChars }: DispatchResultMessage['metadata'], body: string) => {
+  if (state !== 'completed' || status !== 'done' || wakesLead || !summaryChars || !body.startsWith('\n\n', summaryChars)) return;
+  return summaryChars;
+};
+
+export const forDelivery = (message: DispatchResultMessage): DispatchResultMessage => {
+  if (!message.metadata.summaryChars) return message;
+  const body = dispatchResultBody(message.text);
+  const end = summaryBoundary(message.metadata, body);
+  if (!end) return message;
+  const pointer = `Full answer: session.messages for ${message.metadata.sessionID}.`;
+  if (body.length <= end + 2 + pointer.length) return message;
+  return { ...message, text: envelope(message.metadata, `${body.slice(0, end)}\n\n${pointer}`) };
+};
 
 export const buildDispatchResultMessage = ({ sessionId, title, outcome, body = outcomeBody(outcome, sessionId), status, origin, chosenByAuto, wakesLead }: {
   sessionId: string;
@@ -64,9 +85,6 @@ export const buildDispatchResultMessage = ({ sessionId, title, outcome, body = o
   chosenByAuto?: true | undefined;
   wakesLead?: true | undefined;
 }): DispatchResultMessage => {
-  const label = title || 'Dispatched session';
-  const machine = origin ? ` machine="${escapeAttribute(origin.name)}"` : '';
-  const attributes = `sessionID="${escapeAttribute(sessionId)}" state="${outcome.state}"${status ? ` status="${status}"` : ''} title="${escapeAttribute(label)}"${machine}`;
   const metadata: DispatchResultMessage['metadata'] = { source: DISPATCH_RESULT_SOURCE, sessionID: sessionId, state: outcome.state };
   if (status) metadata.status = status;
   if (title) metadata.title = title;
@@ -74,8 +92,8 @@ export const buildDispatchResultMessage = ({ sessionId, title, outcome, body = o
   if (chosenByAuto) metadata.chosenByAuto = true;
   if (wakesLead) metadata.wakesLead = true;
   return {
-    text: `<openchamber-session ${attributes}>\n${keepInside(body)}\n</openchamber-session>`,
-    description: label,
+    text: envelope(metadata, body),
+    description: title || 'Dispatched session',
     metadata,
   };
 };

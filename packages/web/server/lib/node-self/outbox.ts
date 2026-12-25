@@ -34,6 +34,7 @@ const outboxMetadataSchema = z.object({
   origin: originSchema.optional(),
   chosenByAuto: z.literal(true).optional(),
   wakesLead: z.literal(true).optional(),
+  summaryChars: z.number().int().positive().optional(),
   wait: waitNoteSchema.optional(),
   outcome: z.unknown().optional(),
 });

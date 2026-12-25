@@ -95,6 +95,25 @@ it('retries a frozen batch across restart without consuming the next results or 
   expect(runtime.read('ses_other', {}).events).toEqual([]);
 });
 
+it('batches summaries across restart while keeping the original evidence and a cursor for omitted reports', async () => {
+  await runtime.execute(owner, 'watch.start', { mode: 'batch', minutes: 1 });
+  const header = 'Status: done\nFixed. See tests:44';
+  const full = `${header}\n\nTrace line 123`;
+  const message = report('done', full);
+  message.metadata.summaryChars = header.length;
+  for (let i = 0; i < 31; i++) await runtime.reports.accept(owner, `r${i}`, message, true);
+  runtime.stop();
+  runtime = start();
+  now += 60_000;
+  await runtime.reconcile();
+  expect(sent).toHaveLength(1);
+  expect(sent[0].text).toContain(header);
+  expect(sent[0].text).not.toContain('Trace line');
+  expect(sent[0].text).toContain('1 earlier report');
+  expect(sent[0].text).toContain('cursor "0"');
+  expect(runtime.read(owner, { cursor: '0' }).events[0]).toMatchObject({ id: 'r0', text: full });
+});
+
 it('keeps remote waiting notes out of the session and passes interventions through immediately', async () => {
   await runtime.execute(owner, 'watch.start', { mode: 'batch', childIds: ['ses_child'], minutes: 1 });
   const deliver = createResultDelivery({
@@ -242,7 +261,7 @@ describe('a lead that started no watch', () => {
     runtime.reports.flush(owner, { everyoneStopped: true });
     await drained();
     expect(sent).toHaveLength(1);
-    expect(sent[0].text).toMatch(/^Every agent this session runs has stopped\.\n/);
+    expect(sent[0].text).toMatch(/^All sessions tracked by Watch are idle\.\n/);
     expect(runtime.subscriptions(owner)[0].nextDueAt).toBeNull();
   });
 });

@@ -20,7 +20,7 @@ export const WORKFLOW_ANSWER_TOOL_DESCRIPTION = 'Hand over your answer when your
 
 export const REPORT_PARAMETER_PROPERTIES = {
   state: { type: 'string', enum: [...REPORT_STATES, 'progress'], description: 'done: the work is finished. waiting: something you started will wake this session. needs-decision: you cannot go on without an answer. failed: something stopped you' },
-  summary: { type: 'string', description: 'For the agent that runs this session: brief and to the point, the result or where things stand, in plain words' },
+  summary: { type: 'string', description: 'Brief conclusion, evidence references and remaining risks or blockers. For done, the owner may see only this summary.' },
   waitingFor: { type: 'string', description: 'waiting: short phrase for what will wake this session, such as the background command or subagent you started' },
   waitingOn: { type: 'array', items: { type: 'string' }, description: 'waiting: the ids of what will wake this session: a background shell (sh_…), a subagent or session (ses_…), a wait or a workflow run. Left out, the wait is bound to everything this session runs now. You are woken when one of them ends or is gone' },
   minutes: { type: 'integer', minimum: 1, maximum: REPORT_MAX_MINUTES, description: 'waiting: how long that should take' },

@@ -344,8 +344,10 @@ describe('a lead whose reports are batched', () => {
     expect(openCode.fetchImpl.mock.calls.filter(([url]) => new URL(url).searchParams.get('type') === 'compaction')).toHaveLength(reads);
   });
 
-  it('gets the batch at once when the last session it runs stopped, and not while one still works', async () => {
+  it('releases the batch when the tracked sessions stop, even while a native subagent runs', async () => {
     const { openCode, sent, child, end, reported, watch } = await start();
+    openCode.state.sessions.ses_native = { id: 'ses_native', parentID: 'ses_parent' };
+    openCode.state.active.ses_native = { type: 'running' };
     openCode.state.active.ses_two = { type: 'running' };
     await child('ses_one');
     await child('ses_two');
@@ -365,7 +367,7 @@ describe('a lead whose reports are batched', () => {
     expect(sent).toEqual([]);
     end('ses_two');
     await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0].text).toMatch(/^Every agent this session runs has stopped\.\n/);
+    expect(sent[0].text).toMatch(/^All sessions tracked by Watch are idle\.\n/);
     expect(sent[0].metadata.count).toBe(2);
     const line = 'Context: 142k/200k (71%) · 2 compactions';
     expect(sent[0].text).toContain(line);
@@ -387,8 +389,7 @@ describe('a lead whose reports are batched', () => {
     await reported(2);
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].metadata.count).toBe(1);
-    expect(sent[0].text).not.toContain('has stopped');
-    expect(sent[0].text.split('\n')[0]).toBe('No agent this session runs is working. Stopped: ses_one. Waiting: ses_two for make (0 min so far, first estimate 20 min).');
+    expect(sent[0].text.split('\n')[0]).toBe('No session tracked by Watch is working. Stopped: ses_one. Waiting: ses_two for make (0 min so far, first estimate 20 min).');
   });
 
   it('counts a session as waiting from its report, while its turn is still open', async () => {
@@ -1903,6 +1904,17 @@ describe('dispatch results runtime', () => {
       };
       const times = (run, text) => run.sentTo('ses_parent').filter((message) => message.text.includes(text)).length;
 
+      it('keeps a long answer to a direct follow-up even with a done summary', async () => {
+        const run = await waitingChild();
+        await ask(run);
+        const evidence = 'Requested trace, line 42.\n'.repeat(40).trim();
+        run.end({ state: 'done', summary: 'Verified' }, evidence);
+        await run.reaches('ses_parent', 2);
+        const answer = run.sentTo('ses_parent')[1];
+        expect(answer).toMatchObject({ resume: true, metadata: { status: 'done', wakesLead: true } });
+        expect(answer.text).toContain(evidence);
+      });
+
       it.each([
         ['reports waiting again', { ...waitingOnVerify, minutes: 60 }],
         ['ends the turn without a status', null],
@@ -2167,6 +2179,24 @@ describe('dispatch results runtime', () => {
         expect(written[1].text).toContain('The answer');
         expect(written[1].text).toContain('Context: 17k · 0 compactions');
       });
+    });
+
+    it('sends a long routine result by summary and leaves decision and failure evidence intact', async () => {
+      const { end, sentTo, reaches } = await start();
+      const summary = 'Fixed toolbar.\n\nSee ui.ts:42. Keyboard untested.';
+      const details = 'Trace line 123\n'.repeat(500);
+      end({ state: 'done', summary }, details);
+      await reaches('ses_parent', 1);
+      const first = sentTo('ses_parent')[0];
+      expect(first.text).toContain(`Status: done\n${summary}\n\nFull answer: session.messages for ses_child.`);
+      expect(first.text).not.toContain('Trace line');
+      expect(first.resume).toBe(true);
+      end({ state: 'failed', summary: 'Build failed' }, details);
+      await reaches('ses_parent', 2);
+      expect(sentTo('ses_parent')[1].text).toContain(details.trim());
+      end({ state: 'needs-decision', summary: 'Trade-off', question: 'Ship?' }, details);
+      await reaches('ses_parent', 3);
+      expect(sentTo('ses_parent')[2].text).toContain(details.trim());
     });
 
     it('delivers done and a question at once and wakes the parent, whatever the child still runs', async () => {
@@ -2716,11 +2746,12 @@ describe('dispatch results runtime', () => {
 
     it('sends the turn that had no status along when the reminded child reports', async () => {
       const { end, sentTo, reaches } = await start({ waitGraceMs: 60_000 });
-      end(null, 'The real result');
+      const evidence = 'The real result with its original evidence.\n'.repeat(20).trim();
+      end(null, evidence);
       await reaches('ses_child', 1);
       end({ state: 'done', summary: 'Result is above' }, 'Reported');
       await reaches('ses_parent', 1);
-      expect(sentTo('ses_parent')[0].text).toContain('Status: done\nResult is above\n\nThe real result\n\nReported');
+      expect(sentTo('ses_parent')[0].text).toContain(`Status: done\nResult is above\n\n${evidence}\n\nReported`);
       expect(sentTo('ses_child')).toHaveLength(1);
     });
 
