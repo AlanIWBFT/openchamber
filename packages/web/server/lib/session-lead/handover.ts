@@ -9,7 +9,7 @@ import { createKeyedSerializer } from '../shared/keyed-serializer.js';
 export const HANDOVER_NOTE_SOURCE = 'openchamber-lead-handover';
 
 const linkSchema = z.object({ openchamber: z.object({ kind: z.string(), parentID: z.string() }) });
-const recordsSchema = z.object({ data: z.array(z.object({ id: z.string(), type: z.string() }).passthrough()).catch([]) });
+const idlePage = z.object({ data: z.array(z.object({ id: z.string().min(1), type: z.literal('idle') })) });
 
 interface LeadHandoverOptions {
   resolveSessionDirectory: (sessionId: string) => Promise<string | null>;
@@ -17,7 +17,7 @@ interface LeadHandoverOptions {
   updateMetadata: (sessionId: string, decide: MetadataDecider, directory: string) => Promise<{ changed: boolean }>;
   openCode: (directory: string) => SessionClient;
   isBusy: (sessionId: string) => Promise<boolean>;
-  registerResult: (entry: { parentSessionId: string; sessionId: string; dispatchedAt: number; afterIdleId?: string | null }) => Promise<{ id: string }>;
+  registerResult: (entry: { parentSessionId: string; sessionId: string; dispatchedAt: number; afterIdleId?: string | null; requiresOwner: true }) => Promise<{ id: string }>;
   createError: (message: string, status: number) => Error;
   warn?: (...args: unknown[]) => void;
   now?: () => number;
@@ -52,8 +52,8 @@ export const createLeadHandover = ({
   };
 
   const latestIdleId = async (client: SessionClient, sessionId: string) => {
-    const records = recordsSchema.parse(await client.message.list({ sessionID: sessionId, limit: 100, order: 'desc' })).data;
-    return records.find((record) => record.type === 'idle')?.id ?? null;
+    const page = await client.message.list({ sessionID: sessionId, type: 'idle', limit: 1, order: 'desc' });
+    return idlePage.parse(page).data[0]?.id ?? null;
   };
 
   const adopt = async (client: SessionClient, sessionId: string, leadId: string, directory: string) => {
@@ -116,7 +116,7 @@ export const createLeadHandover = ({
       throw error;
     }
     await admitOperatorChildNote(client, sessionId, leadId);
-    const registration: Parameters<typeof registerResult>[0] = { parentSessionId: leadId, sessionId, dispatchedAt: handedAt };
+    const registration: Parameters<typeof registerResult>[0] = { parentSessionId: leadId, sessionId, dispatchedAt: handedAt, requiresOwner: true };
     if (lastIdleId !== undefined) registration.afterIdleId = lastIdleId;
     await registerResult(registration)
       .catch((error: Error) => warn('[session-lead] the handed-over session\'s answer will not reach its lead:', error.message));

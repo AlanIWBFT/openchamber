@@ -474,10 +474,11 @@ default and when to set it. Field names and JSON types carry the rest.
   model sent it as a JSON string beside the action, where the schema gives it
   no type. No other field is revived, so prompts and titles that happen to look
   like JSON stay text.
-- The description draws the line against OpenCode's own `subagent` tool:
-  `subagent` when the agent delegates part of its own task and wants the
-  answer for itself, `session.*` when the user asks for a separate session
-  they will follow and talk to.
+- OpenCode's `subagent` starts fresh. For supervised work with `ownWork`,
+  `session.create` starts fresh and `session.fork` inherits the caller's
+  settled history. The field allowlist admits both. The report tool asks for
+  evidence references and unresolved issues in the summary because routine
+  completions can reach the parent by summary alone.
 - JSON Schema owns types, enums, and numeric ranges. Shared descriptions own
   cross-action scope and selection rules; action descriptions own only their
   distinctive dependencies and compact examples.

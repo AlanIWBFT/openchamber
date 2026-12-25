@@ -31,12 +31,12 @@ import { readObjective, writeObjective } from '../session-goal/objectives.js';
 import { worktreeSetupOf } from '../projects/worktree-setup.js';
 import { createArchiveStore } from './archive-store.js';
 import { createOpenCodeSessionArchive, createSessionArchive, registerSessionRetentionRoutes } from './session-archive.js';
-import { applyForkInheritance, listForkMessages } from './fork-inheritance.js';
+import { applyForkInheritance, listForkMessages, pendingForkOwner } from './fork-inheritance.js';
 import { assertOpenCodeDirectoryTrusted, createOpenCodeClient as defaultCreateOpenCodeClient, type DirectoryTrustCheck } from './opencode-client.js';
 import { createSessionMetadataStore, createOpenCodeSessionMetadata, isSessionNotFound, type SessionMetadata, type MetadataDecider } from './session-metadata-store.js';
 import { compareAndSetSessionMetadata, registerConditionalMetadataRoute, setSessionMetadata } from './session-metadata-route.js';
-import { createSession, type CreateSessionOptions } from './create-session.js';
-import { dispatchInitialPrompt, promptReceipt, type InitialPromptResult } from './initial-prompt.js';
+import { createSession, OPERATOR_CHILD_RULES, operatorChildNote, type CreateSessionOptions } from './create-session.js';
+import { dispatchInitialPrompt, promptReceipt, readPromptBaseline, type InitialPromptResult } from './initial-prompt.js';
 import { mayBeReloading, readCatalogListing } from './catalog-reload.js';
 import { findCatalogModel, isMissingFromCatalog, isModelHidden, requireListedDefault, resolveFallbackModel } from './catalog-models.js';
 import type { ModelSelection } from './catalog-models.js';
@@ -105,7 +105,6 @@ interface SessionProject { id: string; path: string }
 type MetadataStore = ReturnType<typeof createSessionMetadataStore>;
 type FeatureRoutesRuntime = ReturnType<typeof createFeatureRoutesRuntime>;
 type BootstrapStore = ReturnType<typeof createWorktreeBootstrapStore>;
-type Message = Awaited<ReturnType<SessionClient['message']['list']>>['data'][number];
 
 export interface SessionServiceDependencies {
   getSessionDirectoryCanonicalizer?: SessionDirectoryCanonicalizer | null;
@@ -120,7 +119,7 @@ export interface SessionServiceDependencies {
   broadcastGlobalUiEvent?: (event: { type: string; properties: { sessionID: string; archivedAt?: number | null; metadata?: SessionMetadata | undefined } }, options?: { directory?: string }) => void;
   onSessionArchived?: ((sessionID: string, archivedAt: number | null) => void) | null;
   createSessionGoal?: typeof createSessionGoal;
-  sessionKnowledgeRuntime?: { sync: (sessionID: string, directory: string, responseStyle?: string) => Promise<boolean | void> } | null;
+  sessionKnowledgeRuntime?: { sync: (sessionID: string, directory: string, responseStyle?: string, nextAgent?: string, forkOwner?: string) => Promise<boolean | void> } | null;
   worktreeBootstrapStore: BootstrapStore;
   hydrateWorktreeCheckout: FeatureRoutesRuntime['hydrateBoundCheckout'];
   createChangeRequestWorktree?: ((input: { directory: string; number: number; name?: string; branchName?: string; startCommand?: string; createCommand?: string }) => Promise<SessionMoveWorktree>) | null;
@@ -190,6 +189,7 @@ interface DispatchInput extends SessionSelectionInput {
   prompt: string;
   goalInput: Extract<GoalInput, { ok: true }>;
   clearResponseStyle?: boolean;
+  forkOwner?: string | null;
   promptedBySessionId?: string | null;
 }
 interface DispatchResult extends Selection, InitialPromptResult {
@@ -215,6 +215,7 @@ export interface ExistingResult extends CreateResult {
   sourceSessionId?: string;
   baselineAssistantMessageId?: string;
   baselineIdleRecordId?: string | null;
+  inheritedThrough?: string;
   resumedOwnWork?: true;
   model: ModelSelection;
 }
@@ -449,41 +450,6 @@ const forkSession = async ({ client, sessionID, messageID }: { client: SessionCl
   const session = await client.session.fork(input);
   if (!asNonEmptyString(session?.id)) throw new Error('failed to fork session');
   return session;
-};
-
-const listMessages = async ({ client, sessionID, limit }: { client: SessionClient; sessionID: string; limit: number }) => {
-  const response = await client.message.list({ sessionID, limit, order: 'desc' });
-  return asList(response?.data);
-};
-
-const latestCompletedAssistantMessageID = async ({ client, sessionID }: { client: SessionClient; sessionID: string }) => {
-  let messages;
-  try {
-    messages = await listMessages({ client, sessionID, limit: 100 });
-  } catch {
-    return null;
-  }
-  let latest: Message | null = null;
-  for (const message of messages) {
-    if (message?.type !== 'assistant' || !Number.isFinite(message?.time?.completed)) continue;
-    if (!latest || (message.time.created || 0) >= (latest.time?.created || 0)) latest = message;
-  }
-  return asNonEmptyString(latest?.id);
-};
-
-const latestIdleRecordID = async ({ client, sessionID }: { client: SessionClient; sessionID: string }) => {
-  let messages;
-  try {
-    messages = await listMessages({ client, sessionID, limit: 100 });
-  } catch {
-    return undefined;
-  }
-  let latest: Message | null = null;
-  for (const message of messages) {
-    if (message?.type !== 'idle' || !asNonEmptyString(message?.id)) continue;
-    if (!latest || (message.time?.created || 0) >= (latest.time?.created || 0)) latest = message;
-  }
-  return latest ? latest.id : null;
 };
 
 const MAX_ARCHIVE_BATCH = 500;
@@ -828,6 +794,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     requestedVariant,
     reuseSessionSelection = false,
     clearResponseStyle = true,
+    forkOwner,
     promptedBySessionId = null,
   }: DispatchInput): Promise<DispatchResult> => {
     let { model, agent, variant } = await selectForSession({
@@ -877,7 +844,13 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       throw markGoalPartial(error);
     }
 
-    if (sessionKnowledgeRuntime) {
+    if (forkOwner) {
+      if (!await sessionKnowledgeRuntime?.sync(sessionID, directory, '', agent ?? undefined, forkOwner)) {
+        throw new OpenChamberControlError('Could not refresh the supervised fork’s instructions. No prompt was sent.', 503);
+      }
+      const ready = await updateMetadata(sessionID, (current) => pendingForkOwner(current) === forkOwner ? { openchamber: { forkPending: null } } : null, directory);
+      if (!ready.changed) throw new OpenChamberControlError('The supervised fork changed owners. No prompt was sent.', 409);
+    } else if (sessionKnowledgeRuntime) {
       try {
         const session = await client.session.get({ sessionID });
         const sessionDirectory = asNonEmptyString(session?.location?.directory);
@@ -1243,6 +1216,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
 
   const runExisting = async (action: 'send' | 'fork', sourceSessionId: string | undefined, payload: SessionPayload | null = {}, senderSessionId: string | null = null) => {
     const sourceSessionID = asNonEmptyString(sourceSessionId);
+    const supervisedFork = action === 'fork' && senderSessionId !== null;
     if (payload === null) throw new TypeError("Cannot read properties of null (reading 'prompt')");
     const prompt = asNonEmptyString(payload.prompt);
     if (!sourceSessionID) throw new OpenChamberControlError('sessionId is required', 400);
@@ -1271,6 +1245,9 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       await validateRequestedSelection({ directory, requestedModel, requestedAgent: asNonEmptyString(payload.agent), requestedVariant: asNonEmptyString(payload.variant) });
 
       const client = clientFor(directory);
+      if (action === 'send' && pendingForkOwner(await sessionMetadataStore.get(targetSessionID, { directory }))) {
+        throw new OpenChamberControlError('This supervised fork has not finished setup. If setup failed, start a new fork from the parent session.', 409);
+      }
       if (action === 'fork') {
         targetSession = await forkSession({
           client,
@@ -1280,6 +1257,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         targetSessionID = targetSession.id;
         await applyForkInheritance({
           sourceSessionID,
+          ownWork: supervisedFork,
           fork: targetSession,
           readObjective,
           writeObjective,
@@ -1288,13 +1266,13 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
           readMessages: (sessionID) => listForkMessages(client, sessionID),
           updatePins: async (sessionID, decide) => { await updateMetadata(sessionID, decide, resolvedDirectory.directory); },
         });
+        if (supervisedFork) {
+          await client.session.update({ sessionID: targetSessionID, permissions: [...(targetSession.permissions ?? []), ...OPERATOR_CHILD_RULES] });
+          await client.session.synthetic(operatorChildNote(targetSessionID, sourceSessionID));
+        }
       }
 
-      const baselineAssistantMessageId = await latestCompletedAssistantMessageID({
-        client,
-        sessionID: targetSessionID,
-      });
-      const baselineIdleRecordId = await latestIdleRecordID({ client, sessionID: targetSessionID });
+      const { inheritedThrough, baselineAssistantMessageId, baselineIdleRecordId } = await readPromptBaseline(client, targetSessionID, supervisedFork);
 
       const dispatch = await dispatchPrompt({
         client,
@@ -1308,6 +1286,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         requestedVariant: asNonEmptyString(payload.variant),
         reuseSessionSelection: true,
         clearResponseStyle: action === 'fork',
+        forkOwner: supervisedFork ? sourceSessionID : null,
         promptedBySessionId: asNonEmptyString(payload.promptedBySessionId),
       });
       const result: ExistingResult = {
@@ -1326,6 +1305,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       if (title) result.title = title;
       if (baselineAssistantMessageId) result.baselineAssistantMessageId = baselineAssistantMessageId;
       if (baselineIdleRecordId !== undefined) result.baselineIdleRecordId = baselineIdleRecordId;
+      if (inheritedThrough) result.inheritedThrough = inheritedThrough;
       if (dispatch.agent) result.agent = dispatch.agent;
       if (dispatch.variant) result.variant = dispatch.variant;
       if (dispatch.promptError) result.promptError = dispatch.promptError;
@@ -1440,6 +1420,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     setSessionLinks,
     send: (sessionID: string | undefined, payload: SessionPayload | null | undefined, senderSessionId?: string) => runExisting('send', sessionID, payload, senderSessionId),
     fork: (sessionID: string | undefined, payload: SessionPayload | null | undefined) => runExisting('fork', sessionID, payload),
+    forkOwnWork: (caller: string, payload: SessionPayload) => runExisting('fork', caller, payload, caller),
     moveToWorktree,
   };
 };

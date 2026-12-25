@@ -582,13 +582,19 @@ constructor retains its existing `Object.assign` behavior.
   result carries `resultDelivery`: `pending` with a note for the agent, or
   `not-scheduled` with the reason (the prompt never landed, or registering
   failed); the session keeps running either way, so neither is thrown.
-  `result-returns.ts` holds this registration. A later `session.send` from the
+  `result-returns.ts` requires a matching owner from the first delivery check.
+  A fresh child has no prior turn, so delivery starts at the beginning of its
+  history even if several turns finished before the first read.
+  A later `session.send` from the
   parent without `returnResult` is only noted there, so the child's next answer
   still reaches the parent at once.
-- `session.create` with `ownWork: true` makes a session that is part of the
-  calling agent's own work (an operator's child), not one the user asked for.
-  It needs a calling session (400 without one) and applies to create only.
-  On send or fork the 400 from a calling session tells the agent to pass
+- `ownWork: true` creates an operator child. `session.create` starts fresh.
+  The local fork also supports `session.fork` from the calling primary chat
+  or lead with a prompt. The control service resolves the caller locally,
+  rejects alternate sources, directories, machines and boundaries, and enables
+  automatic result delivery. The assignment uses the copied idle record as
+  its baseline. An independent fork keeps its existing behavior.
+  On send the 400 from a calling session tells the agent to pass
   `returnResult: true` with the prompt instead; a send to the calling
   session itself is told to omit both flags, since `returnResult` cannot
   deliver a session's result to itself. A direct call without a calling
@@ -617,7 +623,7 @@ constructor retains its existing `Object.assign` behavior.
   before. The user takes a session over only from its sidebar menu or its
   worktree's (`packages/ui/src/sync/session-take-over.ts`): the link goes, the
   `question` rule goes and the session opens in In work. A fork of such a
-  session is the user's from the start: both fork repairs (`fork-inheritance.js`
+  session made as an independent chat is the user's from the start: both fork repairs (`fork-inheritance.js`
   here, `sessionForkInheritance.ts` in the UI) drop the link and the rule,
   which OpenCode copies into a fork. The metadata store's
   `onWritten` tells the lineage cache, which then reads the session again.

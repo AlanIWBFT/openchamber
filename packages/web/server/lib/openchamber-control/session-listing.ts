@@ -60,7 +60,7 @@ export const createSessionListing = ({
     readSession: async (sessionID) => assertSessionExists(await getClient(), sessionID),
     readWork: boundWaits?.readWork,
     readLastIdleId: async (sessionID) => {
-      const page = await (await getClient()).message.list({ sessionID, limit: 100, order: 'desc' });
+      const page = await (await getClient()).message.list({ sessionID, type: 'idle', limit: 1, order: 'desc' });
       return (Array.isArray(page?.data) ? page.data : []).find((record) => record?.type === 'idle')?.id ?? null;
     },
   });

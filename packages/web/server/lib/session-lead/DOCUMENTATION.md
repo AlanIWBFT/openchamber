@@ -232,8 +232,9 @@ their own assignment inherit that scope. A waiting report alone is not a
 signal. Remote jobs come from the machine's observed events, never from a
 local session with the same ID. A wait adds no active agent.
 
-Dispatch reads the existing newest-first result page through the target idle
-record. Only a single identifiable user prompt can own a turn. A later
+Dispatch reads newest-first from the target idle record. For supervised
+sessions it follows older pages to the saved delivery or fork boundary.
+Only a single identifiable user prompt can own a turn. A later
 synthetic wake can extend the measurement for that prompt. The latest
 cumulative measurement replaces previous ones; delivery retries never add
 usage twice. Missing prompt boundaries, incomplete counters and older nodes
@@ -437,7 +438,9 @@ page and lets other clients pay only for the digest they already show.
   `ownWork` child and wakes the lead with a note naming the session; when the
   link or the wake fails, the session gets its permissions and its place back.
   A session running at that moment returns its answer to the lead through
-  dispatch results, counted from its last idle record.
+  dispatch results. Handover queries the latest idle record directly so a
+  long running turn cannot hide it. If the read fails, delivery uses the
+  handover time. Only a valid empty page means there was no previous turn.
 - A lead whose agent has the `openchamber` tool gets two instruction entries:
   the lead rules (`leadGuidance`) and its brief. A session that is no
   lead, or whose agent has no tool, has both removed. Unknown metadata leaves

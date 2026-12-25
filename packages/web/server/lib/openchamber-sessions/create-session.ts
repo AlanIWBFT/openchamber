@@ -113,15 +113,17 @@ const admitRemotePlaceNote = async (client: OpenCodeClient, sessionID: string, p
   }
 };
 
+export const operatorChildNote = (sessionID: string, parentSessionId: string, remotePlace: { directory: string; hubLabel: string } | null = null) => ({
+  sessionID,
+  text: remotePlace ? `${OPERATOR_CHILD_NOTE}\n\n${remoteChildPlaceNote(remotePlace)}` : OPERATOR_CHILD_NOTE,
+  description: "Part of another session's work",
+  metadata: { source: OPERATOR_CHILD_NOTE_SOURCE, parentSessionID: parentSessionId },
+  resume: false,
+});
+
 export const admitOperatorChildNote = async (client: OpenCodeClient, sessionID: string, parentSessionId: string, remotePlace: { directory: string; hubLabel: string } | null = null) => {
   try {
-    await client.session.synthetic({
-      sessionID,
-      text: remotePlace ? `${OPERATOR_CHILD_NOTE}\n\n${remoteChildPlaceNote(remotePlace)}` : OPERATOR_CHILD_NOTE,
-      description: "Part of another session's work",
-      metadata: { source: OPERATOR_CHILD_NOTE_SOURCE, parentSessionID: parentSessionId },
-      resume: false,
-    });
+    await client.session.synthetic(operatorChildNote(sessionID, parentSessionId, remotePlace));
   } catch (error) {
     console.warn(`[OpenChamberSessions] could not tell ${sessionID} that the user does not interact with it:`, (hasMessage(error) ? error.message : undefined) ?? error);
   }

@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { REPORT_TOOL } from '../openchamber-control/actions.js';
 import { OPERATOR_CHILD_KIND } from '../session-lineage.js';
-import { withoutOperatorChildRules } from './create-session.js';
+import { operatorChildMetadata, withoutOperatorChildRules } from './create-session.js';
 import { hasMessage } from './contracts.js';
 import type { SessionInfo, SessionUpdateInput } from '@opencode/client';
 import type { MetadataDecider, SessionMetadata } from './session-metadata-store.js';
@@ -113,6 +113,11 @@ const openChamberNamespace = (metadata: SessionInfo['metadata']) => {
   return parsed.success ? parsed.data.openchamber : null;
 };
 
+const pendingFork = z.object({
+  openchamber: z.object({ kind: z.literal(OPERATOR_CHILD_KIND), parentID: z.string().min(1), forkPending: z.literal(true) }),
+});
+export const pendingForkOwner = (metadata: SessionMetadata | undefined) => pendingFork.safeParse(metadata).data?.openchamber.parentID;
+
 interface ForkGoalPatch {
   status?: 'paused';
   statusReason?: string;
@@ -132,7 +137,7 @@ export const sourceOwnedLinksPatch = (metadata: SessionInfo['metadata']) => {
   const namespace = openChamberNamespace(metadata);
   if (!namespace) return null;
   const patch: ForkNamespacePatch = {};
-  for (const key of ['btwSessionID', 'reviewSessionID', 'lead', 'report', 'movedTo', 'chosenByAuto', 'turnSigns']) {
+  for (const key of ['btwSessionID', 'reviewSessionID', 'lead', 'report', 'movedTo', 'chosenByAuto', 'turnSigns', 'forkPending']) {
     if (key in namespace) patch[key] = null;
   }
   if (namespace.kind === 'btw') {
@@ -190,16 +195,17 @@ const fileBackedGoal = (metadata: SessionInfo['metadata']) => {
 
 interface ForkInheritanceOptions<ObjectiveResult, MetadataResult, PermissionsResult> {
   sourceSessionID: string;
+  ownWork?: boolean;
   fork: Pick<SessionInfo, 'id' | 'metadata' | 'permissions'>;
   readObjective: (sessionID: string) => Promise<string | null>;
   writeObjective: (sessionID: string, content: string) => Promise<ObjectiveResult>;
-  writeMetadata: (sessionID: string, patch: { openchamber: ForkNamespacePatch }) => Promise<MetadataResult>;
+  writeMetadata: (sessionID: string, patch: SessionMetadata) => Promise<MetadataResult>;
   writePermissions?: ((sessionID: string, permissions: SessionUpdateInput['permissions']) => Promise<PermissionsResult>) | null;
   readMessages: (sessionID: string) => Promise<readonly ForkMessage[]>;
   updatePins: (sessionID: string, decide: MetadataDecider) => Promise<void>;
 }
 
-export const applyForkInheritance = async <ObjectiveResult, MetadataResult, PermissionsResult>({ sourceSessionID, fork, readObjective, writeObjective, writeMetadata, writePermissions = null, readMessages, updatePins }: ForkInheritanceOptions<ObjectiveResult, MetadataResult, PermissionsResult>) => {
+export const applyForkInheritance = async <ObjectiveResult, MetadataResult, PermissionsResult>({ sourceSessionID, ownWork, fork, readObjective, writeObjective, writeMetadata, writePermissions = null, readMessages, updatePins }: ForkInheritanceOptions<ObjectiveResult, MetadataResult, PermissionsResult>) => {
   const metadata = fork?.metadata;
   if (hasInheritedPin(metadata, sourceSessionID)) {
     try {
@@ -230,13 +236,17 @@ export const applyForkInheritance = async <ObjectiveResult, MetadataResult, Perm
     }
   }
 
-  if (openChamberNamespace(metadata)?.kind === OPERATOR_CHILD_KIND && writePermissions) {
+  if (!ownWork && openChamberNamespace(metadata)?.kind === OPERATOR_CHILD_KIND && writePermissions) {
     await writePermissions(fork.id, withoutOperatorChildRules(fork.permissions))
       .catch((cause: unknown) => console.warn('[fork] failed to give the fork an ordinary session\'s tools back', (hasMessage(cause) ? cause.message : undefined) ?? cause));
   }
   const namespacePatch = sourceOwnedLinksPatch(metadata) ?? {};
   if (inlineObjective !== null) {
     namespacePatch.goal = { ...namespacePatch.goal, objective: inlineObjective, objectiveFile: false };
+  }
+  if (ownWork) {
+    await writeMetadata(fork.id, { openchamber: { ...namespacePatch, remoteOwner: null, ...operatorChildMetadata(sourceSessionID), forkPending: true } });
+    return;
   }
   if (Object.keys(namespacePatch).length === 0) return;
   try {

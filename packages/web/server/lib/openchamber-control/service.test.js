@@ -503,6 +503,7 @@ const createService = (overrides = {}) => {
     }),
     send: vi.fn(),
     fork: vi.fn(),
+    forkOwnWork: vi.fn(),
   };
   const scheduledTaskService = {
     status: vi.fn(async () => ({ enabledScheduledTasksCount: 0 })),
@@ -2952,7 +2953,7 @@ describe('returning a dispatched session result', () => {
     const result = await service.execute('session.create', { prompt: 'Fix the parser', ownWork: true }, '/repo', { contextSessionId: 'ses_parent' });
 
     expect(sessionService.create).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Fix the parser' }), { operatorParentId: 'ses_parent' });
-    expect(dispatchResults.register).toHaveBeenCalledWith({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000 });
+    expect(dispatchResults.register).toHaveBeenCalledWith({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000, requiresOwner: true, afterIdleId: null });
     expect(result.resultDelivery.status).toBe('pending');
   });
 
@@ -2972,11 +2973,27 @@ describe('returning a dispatched session result', () => {
     expect(dispatchResults.register).not.toHaveBeenCalled();
   });
 
+  it('forks the caller locally and starts delivery after the copied history', async () => {
+    const machineWork = { route: vi.fn() };
+    const { service, client, sessionService, dispatchResults } = createReturningService({ machineWork });
+    client.session.get.mockResolvedValue({ id: 'ses_parent', location: { directory: '/repo' }, metadata: { openchamber: { lead: { at: 1 } } } });
+    sessionService.forkOwnWork.mockResolvedValue({ action: 'fork', sessionId: 'ses_branch', directory: '/repo', promptDispatched: true, baselineIdleRecordId: 'msg_copied', inheritedThrough: 'msg_tail' });
+    const result = await service.execute('session.fork', { ownWork: true, prompt: 'Reuse my investigation' }, '/other', { contextSessionId: 'ses_parent' });
+    expect(machineWork.route).not.toHaveBeenCalled();
+    expect(sessionService.forkOwnWork).toHaveBeenCalledWith('ses_parent', expect.objectContaining({ directory: '/repo', prompt: 'Reuse my investigation', promptedBySessionId: 'ses_parent' }));
+    expect(dispatchResults.register).toHaveBeenCalledWith({ parentSessionId: 'ses_parent', sessionId: 'ses_branch', dispatchedAt: 1000, requiresOwner: true, afterIdleId: 'msg_copied', inheritedThrough: 'msg_tail' });
+    expect(result).not.toHaveProperty('inheritedThrough');
+    expect(result.resultDelivery.status).toBe('pending');
+  });
+
   it.each([
     ['without a calling session', 'session.create', { prompt: 'x', ownWork: true }, {}, 'needs a calling session'],
     ['on a send', 'session.send', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'from session.send, pass returnResult: true with the prompt'],
     ['on a send to the calling session', 'session.send', { sessionId: 'ses_parent', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'omit both ownWork and returnResult'],
-    ['on a fork', 'session.fork', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'from session.fork, pass returnResult: true with the prompt'],
+    ['on another session’s fork', 'session.fork', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'only inherit the calling session'],
+    ['on a partial fork', 'session.fork', { messageId: 'msg_head', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'whole settled history'],
+    ['on a remote fork', 'session.fork', { target: { kind: 'node', node: 'other' }, prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'whole settled history'],
+    ['on a silent fork', 'session.fork', { returnResult: false, prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'reports back automatically'],
     ['as a string', 'session.create', { prompt: 'x', ownWork: 'true' }, { contextSessionId: 'ses_parent' }, 'ownWork must be a boolean'],
   ])('refuses ownWork %s before creating anything', async (_label, action, input, options, message) => {
     const { service, sessionService } = createReturningService();
@@ -2984,6 +3001,7 @@ describe('returning a dispatched session result', () => {
     expect(sessionService.create).not.toHaveBeenCalled();
     expect(sessionService.send).not.toHaveBeenCalled();
     expect(sessionService.fork).not.toHaveBeenCalled();
+    expect(sessionService.forkOwnWork).not.toHaveBeenCalled();
   });
 
   it('creates a lead the user asked for, with its answer still allowed back', async () => {
@@ -3011,7 +3029,7 @@ describe('returning a dispatched session result', () => {
     const { service, sessionService } = createReturningService();
     const error = await service.execute('session.send', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, '/repo').catch((caught) => caught);
 
-    expect(error).toMatchObject({ statusCode: 400, message: 'ownWork applies only to session.create' });
+    expect(error).toMatchObject({ statusCode: 400, message: expect.stringContaining('needs a calling session') });
     expect(sessionService.send).not.toHaveBeenCalled();
   });
 

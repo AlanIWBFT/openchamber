@@ -9,8 +9,10 @@ import {
 } from './runtime.js';
 import { ARCHIVED_NOTICE } from './result-text.js';
 import { readDispatchOutcome } from './turns.js';
+import { createResultReturns } from '../openchamber-control/result-returns.js';
 import { createSessionReport } from '../openchamber-control/session-report.js';
 import { mergeMetadataPatch } from '../openchamber-sessions/session-metadata-store.js';
+import { createLeadHandover } from '../session-lead/handover.js';
 import { createWatchRuntime } from '../watch/runtime.js';
 
 const temporaryDirectories = [];
@@ -124,8 +126,9 @@ const createOpenCode = () => {
       const type = query.get('type');
       if (type === 'compaction' && state.compactionsDown) return json({ error: 'down' }, 503);
       const rows = [...(state.records[id] ?? [])].reverse().filter(row => !type || row.type === type);
+      if (query.has('cursor') && query.has('order')) return json({ message: 'Cursor cannot be combined with order' }, 400);
       const from = Number(query.get('cursor') ?? 0);
-      const data = rows.slice(from, from + Number(query.get('limit') ?? 50));
+      const data = rows.slice(from, from + (state.pageSize ?? Number(query.get('limit') ?? 50)));
       return json({ data, cursor: data.length ? { previous: 'previous', next: String(from + data.length) } : { previous: null, next: null } });
     }
     const session = pathname.match(/^\/api\/session\/([^/]+)$/);
@@ -568,6 +571,137 @@ describe('dispatch results runtime', () => {
     openCode.state.records.ses_child.push(user(11), assistant('Answer while the run goes on', 12), idle('succeeded', 13));
     await runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 10 });
     await vi.waitFor(() => expect(openCode.state.synthetic).toEqual([expect.objectContaining({ text: expect.stringContaining('Answer while the run goes on') })]));
+  });
+
+  it.each(['failed', 'interrupted'])('excludes copied answers when the first fork turn %s before replying', async (outcome) => {
+    const { runtime, openCode } = await createRuntime();
+    openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
+    openCode.state.records.ses_child.push(user(1), assistant('Only the parent said this', 3), user(11), idle(outcome, 12));
+    await runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 10, afterIdleId: null, inheritedThrough: 'msg_a3' });
+    await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
+    expect(openCode.state.synthetic[0].text).not.toContain('Only the parent said this');
+    expect(openCode.state.synthetic[0].metadata.assignment).toMatchObject({ id: 'msg_u11' });
+  });
+
+  it('waits for the first new idle when a fork reports against an inherited idle', async () => {
+    const { runtime, openCode, emit } = await createRuntime();
+    const report = { state: 'done', summary: 'Checked', at: 20, afterIdleId: 'msg_i2' };
+    openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent', report } };
+    openCode.state.records.ses_child.push(idle('succeeded', 2), assistant('Copied', 3), user(11));
+    await runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 10, afterIdleId: 'msg_i2', inheritedThrough: 'msg_a3' });
+    await vi.waitFor(() => expect(runtime.pending()[0].follow).toBe(true));
+    await settle();
+    expect(openCode.state.synthetic).toEqual([]);
+    openCode.state.records.ses_child.push(assistant('New answer', 21), idle('succeeded', 22));
+    emit({ type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
+    expect(openCode.state.synthetic[0].text).toContain('Checked\n\nNew answer');
+  });
+
+  const startOwned = (runtime, kind) => {
+    const returns = createResultReturns({ dispatchResults: runtime });
+    const delivery = returns.assertReturnResult(kind === 'fork' ? 'session.fork' : 'session.create', { ownWork: true, prompt: 'Start' }, 'ses_parent');
+    const receipt = kind === 'fork' ? { action: 'fork', baselineIdleRecordId: 'msg_i2', inheritedThrough: 'msg_a3' } : {};
+    return returns.scheduleResultDelivery({ ...receipt, sessionId: 'ses_child', directory: '/repo', promptDispatched: true }, delivery, 10);
+  };
+
+  it.each(['fresh', 'fork'])('recovers every %s turn across pages after restart and excludes earlier history', async (kind) => {
+    const { runtime, openCode, dataDir } = await createRuntime({ quietMs: 60_000 });
+    openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
+    openCode.state.pageSize = 3;
+    const records = openCode.state.records.ses_child;
+    if (kind === 'fork') records.push(idle('succeeded', 2), assistant('Copied', 3));
+    records.push(user(11), assistant('First result', 12), idle('succeeded', 13), user(14), assistant('Working', 15), assistant('Second result', 16), idle('succeeded', 17));
+    expect(await startOwned(runtime, kind)).toMatchObject({ status: 'pending' });
+    runtime.stop();
+    await runtime.flush();
+    const next = await createRuntime({ openCode, dataDir });
+    next.runtime.start();
+    await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
+    const message = openCode.state.synthetic[0].text;
+    expect(message).toContain('First result');
+    expect(message).toContain('Second result');
+    expect(message).not.toContain('Copied');
+    expect(openCode.state.synthetic[0].metadata.assignment).toMatchObject({ id: 'msg_u14', started: 14, ended: 17 });
+  });
+
+  it.each(['fresh', 'fork', 'saved fork'])('drops a %s taken over before the first successful activity read', async (kind) => {
+    const retryDelayMs = vi.fn(() => 60_000);
+    const { runtime, openCode, dataDir } = await createRuntime({ retryDelayMs });
+    openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
+    openCode.state.activeFails = true;
+    if (kind === 'saved fork') {
+      await runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 10, afterIdleId: 'msg_i2', inheritedThrough: 'msg_a3' });
+    } else {
+      expect(await startOwned(runtime, kind)).toMatchObject({ status: 'pending' });
+    }
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    runtime.stop();
+    await runtime.flush();
+    delete openCode.state.sessions.ses_child.metadata;
+    openCode.state.activeFails = false;
+    if (kind !== 'fresh') openCode.state.records.ses_child.push(idle('succeeded', 2), assistant('Copied', 3));
+    openCode.state.records.ses_child.push(user(11), idle('interrupted', 12));
+    const next = await createRuntime({ openCode, dataDir });
+    await next.runtime.load();
+    expect(next.runtime.pending()).toHaveLength(1);
+    next.runtime.start();
+    await next.replayAfterDelivery();
+    expect(syntheticPosts(openCode)).toEqual([]);
+  });
+
+  it('retries an unreadable older page before acknowledging a long assignment and stops at the last delivery', async () => {
+    const openCode = createOpenCode();
+    const cursors = [];
+    const { runtime } = await createRuntime({ openCode, fetchImpl: (url, init) => {
+      const cursor = new URL(url).searchParams.get('cursor');
+      if (cursor) {
+        cursors.push(cursor);
+        if (cursors.length === 1) return json({ error: 'unavailable' }, 503);
+      }
+      return openCode.fetchImpl(url, init);
+    } });
+    openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
+    openCode.state.pageSize = 50;
+    const step = (i) => assistant('Step', i, { cost: 1, tokens: { input: 4, output: 2, reasoning: 1, cache: { read: 3, write: 0 } } });
+    openCode.state.records.ses_child.push(...Array.from({ length: 80 }, (_, i) => step(i)), idle('succeeded', 80), user(81),
+      ...Array.from({ length: 51 }, (_, i) => step(82 + i)), idle('succeeded', 133));
+    await runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 81, afterIdleId: 'msg_i80' });
+    await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
+    expect(cursors).toEqual(['50', '50']);
+    expect(openCode.state.synthetic[0].metadata.assignment).toMatchObject({ id: 'msg_u81', tokens: 510, cacheReadTokens: 153, cost: 51 });
+  });
+
+  it('delivers a pending failure once when the same lead adopts the session during backoff', async () => {
+    const retryDelayMs = vi.fn(() => 60_000);
+    const { runtime, openCode, dataDir } = await createRuntime({ retryDelayMs });
+    const child = openCode.state.sessions.ses_child;
+    openCode.state.activeFails = true;
+    openCode.state.pageSize = 2;
+    openCode.state.records.ses_child.push(idle('succeeded', 5), user(11), assistant('', 12, { error: { message: 'Build failed' } }), idle('failed', 13));
+    await runtime.register({ parentSessionId: 'ses_parent', sessionId: child.id, dispatchedAt: 10, afterIdleId: 'msg_i5', prompt: { id: 'msg_u11' } });
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    const handover = createLeadHandover({
+      resolveSessionDirectory: async () => '/repo',
+      readSessionMetadata: async (id) => id === child.id ? {} : { openchamber: { lead: { at: 1 } } },
+      updateMetadata: async (_, decide) => { child.metadata = decide({}); return { changed: true }; },
+      openCode: () => ({
+        session: { get: async () => ({}), update: async () => {}, synthetic: async () => {} },
+        message: { list: async () => ({ data: [idle('failed', 13)] }) },
+      }),
+      isBusy: async () => false, registerResult: runtime.register, now: () => 14,
+    });
+    await handover.handOver(child.id, 'ses_parent');
+    runtime.stop();
+    await runtime.flush();
+    openCode.state.activeFails = false;
+    const next = await createRuntime({ openCode, dataDir });
+    next.runtime.start();
+    await vi.waitFor(() => expect(openCode.state.synthetic).toMatchObject([{ metadata: { state: 'error' }, text: expect.stringContaining('Build failed') }]));
+    openCode.state.records.ses_child.push(user(15), assistant('Fixed', 16), idle('succeeded', 17));
+    next.emit({ type: 'session.status', properties: { sessionID: child.id, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(next.runtime.pending()).toMatchObject([{ follow: true, afterIdleId: 'msg_i17' }]));
+    expect(syntheticPosts(openCode).map((post) => post.metadata.state)).toEqual(['error', 'completed']);
   });
 
   it('keeps sending every later answer of a session the parent runs with ownWork, whatever started its turn', async () => {

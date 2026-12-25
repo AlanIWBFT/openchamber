@@ -108,7 +108,7 @@ its optional runtime behavior; passing `undefined` preserves the existing timeou
 
 ## Entry and persistence
 
-`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, messageId?, reportId?, follow?, awaitingTurn?, targetIdleId?, held?, watching?, outgoing?, reportAt?, silent?, waiting?, episode?, interim?, promptedAt?, checkIn?, reminded?, unreported?, statusNote? }` in
+`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, inheritedThrough?, messageId?, reportId?, requiresOwner?, follow?, awaitingTurn?, targetIdleId?, held?, watching?, outgoing?, reportAt?, silent?, waiting?, episode?, interim?, promptedAt?, checkIn?, reminded?, unreported?, statusNote? }` in
 `<data-dir>/dispatch-results.json`, written atomically through a serialized
 write chain, owner-readable only. A file lock serializes writers across server
 processes. Each write updates only the entries changed by that operation and
@@ -174,12 +174,19 @@ a malformed record all leave the entry waiting.
    the next one reported between the two reads), the page is read once more,
    so one tick works on one consistent pair. OpenCode appends an
    `idle` record with `outcome` (`succeeded`, `failed`, `interrupted`) when a
-   run ends. The dispatch route reads the newest one before the prompt goes
+   run ends. Both dispatch and child status lookup use `type: idle` in descending
+   record order so long turns keep their preceding idle. The dispatch route reads the newest one before the prompt goes
    out (`afterIdleId`, null when the session has none); a newer idle record
    ends the dispatched turn, and the answer is the newest assistant reply
    between the two. Matching by record order keeps OpenChamber's clock out of
    it, so a remote OpenCode whose clock lags still matches; only an entry
    stored without the baseline compares `time.created` with `dispatchedAt`.
+   For a supervised session with a known baseline, follow older pages back
+   to the saved idle or the start of a fresh session. A local supervised
+   fork also stops before `inheritedThrough`, the last copied record id.
+   The source can have completed steps after its last idle. Exclude copied
+   records from both the result and the assignment measurement, including
+   after a restart and when the child was interrupted before replying.
    No newer record yet → not over; three 2 s rechecks cover a record trailing
    its event, then events take over. A `session.send` into a session that is
    already running can end on that running turn when OpenCode steers the
@@ -194,6 +201,13 @@ Idle events arrive in bursts around a turn boundary. A tick on each event asks
 OpenCode several times about the same boundary, and the first tick can still see
 the session busy. One 500 ms quiet timer per session collapses the burst into a
 single confirmation.
+
+### Why every supervised session reads back to its cursor
+
+After a restart several turns can be waiting for one delivery. Advancing the
+cursor from the newest page alone loses earlier replies and can miss the
+prompt that identifies a long assignment. Use the same owner's cursor that
+will survive registration merging. A failed page leaves it in place for retry.
 
 ### Why an answer of a session the parent does not run goes out while its children still run
 
@@ -316,13 +330,17 @@ since a native subagent may still be running.
 A session that is the parent's `operator-child` (created with `ownWork`, or
 handed to a lead) reports every turn it ends, not only the one after a
 prompt: a turn its own subagents' reports, a wait or a pull request event
-started reaches the parent the same way. Every tick reads the session's
-record first, running or not; while its link names the entry's parent and it
-is not archived, the entry is marked `follow`, so a session taken over or
-archived before its first turn ended is already known as followed. How each
-turn is delivered depends on the status the session states (*Delivery by
-status*). One
-follower per parent and session carries the cursor (`afterIdleId`); other
+started reaches the parent the same way. Local supervised creates, forks and
+handovers register with `requiresOwner`. A fresh child starts with
+`afterIdleId: null`. Each tick checks the owner even while the session runs.
+It drops an entry that requires a missing link, including a saved fork
+identified by `inheritedThrough`. For a matching link, the tick chooses the
+entry that carries the cursor before setting `follow` and clearing
+`requiresOwner`. Marking a handover as a follower at registration would
+give its newer cursor priority over a pending answer to the same lead.
+
+The session's status determines how each turn is delivered (*Delivery by
+status*). One follower per parent and session carries the cursor (`afterIdleId`); other
 entries of the pair fold into it. The tick delivers every turn that ended
 after the cursor: turns that ended before one read go out together in one
 message, each with its own body, so a failed turn still says it failed, and the message's state is `error` when any of them failed. Before posting, the follower persists the minted `messageId` with the

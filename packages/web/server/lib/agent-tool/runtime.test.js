@@ -134,6 +134,7 @@ describe('agent tool action allowlist', () => {
     ['session.create', { projectId: 'project-1' }],
     ['session.send', { sessionId: 'ses_1', prompt: 'Next step' }],
     ['session.fork', { sessionId: 'ses_1', messageId: 'msg_1' }],
+    ['session.fork', { ownWork: true, prompt: 'Check the evidence' }],
     ['session.status', { sessionId: 'ses_1' }],
     ['session.messages', { sessionId: 'ses_1', limit: 1 }],
     ['session.markDone', { sessionId: 'ses_1' }],
@@ -509,9 +510,9 @@ describe('managed agent tool runtime', () => {
     expect(controlEnum).not.toContain('create');
     expect(tool.openchamber.input.properties.action.enum).not.toContain('schedule.status');
     expect(tool.openchamber.description).toContain('A dispatch returns at once');
-    expect(tool.openchamber.description).toContain('returnResult brings its final answer back here');
-    expect(tool.openchamber.description).toContain('A session you start to get work done and collect its answer takes ownWork');
-    expect(tool.openchamber.description).toContain('go to the subagent tool');
+    expect(tool.openchamber.description).toContain('returnResult brings the result back under your Watch policy');
+    expect(tool.openchamber.description).toContain('ownWork on create or fork');
+    expect(tool.openchamber.input.properties.parameters.properties.ownWork.description).toContain('session.fork inherits your settled history');
     expect(tool.openchamber.input.properties.parameters.properties.ownWork).toMatchObject({ type: 'boolean' });
     expect(tool.openchamber.input.properties.action.enum).toContain('session.messages');
     expect(tool.openchamber.input.properties.action.description).toContain('Answer rows have synthetic IDs and cannot be used as session.fork boundaries');

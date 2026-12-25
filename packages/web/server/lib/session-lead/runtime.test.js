@@ -1213,9 +1213,11 @@ describe('brief entry', () => {
 });
 
 describe('handing a session to a lead', () => {
-  const setup = ({ sessions = {}, busy = false, failMetadata = false, failWake = false, revert = undefined } = {}) => {
+  const setup = ({ sessions = {}, busy = false, failMetadata = false, failWake = false, revert = undefined, malformed = false } = {}) => {
     const metadata = { ses_lead: LEAD, ses_old: {}, ...sessions };
     const calls = [];
+    const records = Array.from({ length: busy ? 101 : 0 }, (_, i) => ({ id: `msg_turn${i}`, type: 'assistant' }));
+    records.push({ id: 'msg_idle', type: 'idle' });
     const client = {
       session: {
         get: async ({ sessionID }) => ({ id: sessionID, title: 'Old work', revert: sessionID === 'ses_lead' ? revert : undefined, permissions: [{ action: 'edit', resource: '*', effect: 'allow' }] }),
@@ -1225,7 +1227,7 @@ describe('handing a session to a lead', () => {
           calls.push(['synthetic', input.sessionID, input.resume === true, input.text]);
         },
       },
-      message: { list: async () => ({ data: [{ id: 'msg_turn', type: 'assistant' }, { id: 'msg_idle', type: 'idle' }] }) },
+      message: { list: async ({ type, limit }) => ({ data: malformed ? null : records.filter((record) => !type || record.type === type).slice(0, limit) }) },
     };
     const handover = createLeadHandover({
       resolveSessionDirectory: async () => '/repo',
@@ -1238,7 +1240,7 @@ describe('handing a session to a lead', () => {
       },
       openCode: () => client,
       isBusy: async () => busy,
-      registerResult: async (entry) => { calls.push(['register', entry.parentSessionId, entry.sessionId, entry.afterIdleId]); },
+      registerResult: async (entry) => { calls.push(['register', entry.parentSessionId, entry.sessionId, entry.afterIdleId, entry.requiresOwner]); },
       createError,
       now: () => 7,
     });
@@ -1250,7 +1252,7 @@ describe('handing a session to a lead', () => {
     await handover.handOver('ses_old', 'ses_lead');
     expect(metadata.ses_old).toEqual({ openchamber: { kind: 'operator-child', parentID: 'ses_lead' } });
     expect(calls[0]).toEqual(['update', 'ses_old', ['edit', 'question', 'openchamber_secret', 'openchamber_report']]);
-    expect(calls).toContainEqual(['register', 'ses_lead', 'ses_old', 'msg_idle']);
+    expect(calls).toContainEqual(['register', 'ses_lead', 'ses_old', 'msg_idle', true]);
     const wake = calls.find(([kind, id]) => kind === 'synthetic' && id === 'ses_lead');
     expect(wake[2]).toBe(true);
     expect(wake[3]).toContain('"Old work" (ses_old)');
@@ -1260,7 +1262,13 @@ describe('handing a session to a lead', () => {
   it('starts following an idle session too, so every later answer of it reaches the lead', async () => {
     const { handover, calls } = setup({ busy: false });
     await handover.handOver('ses_old', 'ses_lead');
-    expect(calls).toContainEqual(['register', 'ses_lead', 'ses_old', 'msg_idle']);
+    expect(calls).toContainEqual(['register', 'ses_lead', 'ses_old', 'msg_idle', true]);
+  });
+
+  it('keeps the handover time as the boundary when the idle page is unreadable', async () => {
+    const { handover, calls } = setup({ malformed: true });
+    await handover.handOver('ses_old', 'ses_lead');
+    expect(calls).toContainEqual(['register', 'ses_lead', 'ses_old', undefined, true]);
   });
 
   it('refuses a lead, a session another one runs and the lead itself, and undoes the permissions when the link fails', async () => {

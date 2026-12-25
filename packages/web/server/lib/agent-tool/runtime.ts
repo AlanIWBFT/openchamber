@@ -166,9 +166,9 @@ const ALL_PARAMETER_PROPERTIES = {
   pullRequest: { type: 'integer', minimum: 1, description: "session.create only, when the user asks to work on that pull or merge request: the session starts in a new worktree on its branch. worktree and branch then only rename the folder and local branch" },
   goal: { type: 'boolean', description: 'Goal Mode; requires prompt. Only when the user explicitly asks' },
   goalTokenBudget: { type: 'integer', minimum: 1000, maximum: 100_000_000, description: 'Requires goal' },
-  returnResult: { type: 'boolean', description: 'Return this prompt’s result under your Watch policy. Defaults on for ownWork creation with a prompt. False skips registration, not existing deliveries. Use watch.start to reduce noise.' },
-  ownWork: { type: 'boolean', description: 'session.create: nest a worker under this session. You handle user questions. Once registered, reports continue across turns. Omit for a session the user will run.' },
-  lead: { type: 'boolean', description: 'session.create: start the session as a lead, one that owns a direction of work and hands it to its own sessions. Only when the user asks for a lead; not with ownWork' },
+  returnResult: { type: 'boolean', description: 'Return this prompt’s result under your Watch policy. On by default for ownWork creation with a prompt, required for an ownWork fork. False skips new registration where optional. Use watch.start to reduce noise.' },
+  ownWork: { type: 'boolean', description: 'Nest a worker here. session.create starts fresh; session.fork inherits your settled history. You handle user questions. Once registered, reports continue across turns. Omit for user chats.' },
+  lead: { type: 'boolean', description: 'session.create: start a lead to own an ongoing goal. Only when the user asks for a lead; not with ownWork' },
   lastAssistant: { type: 'boolean', description: 'Only the last assistant message' },
   limit: { type: 'integer', minimum: 1, description: 'Default 10' },
   all: { type: 'boolean', description: 'Include archived sessions, all messages, or older model versions' },
@@ -316,7 +316,7 @@ const TERMINAL_PARAMETER_PROPERTIES = {
 export { managedPermissionRules } from './gated-tools.js';
 
 const CONTROL_TOOL_DESCRIPTION = "OpenChamber projects, sessions and worktrees. One action per call; projectId or directory scope it, default this session's directory. "
-  + "Leave ownWork out for sessions the user will follow. A session you start to get work done and collect its answer takes ownWork on create. Smaller pieces go to the subagent tool. A dispatch returns at once. session.send starts a new prompt. On send or fork, returnResult brings its final answer back here under this session's Watch policy. watch.start can defer routine reports. "
+  + 'Leave ownWork out for user chats. For supervised work set ownWork on create or fork. A dispatch returns at once. session.send starts a new prompt. On send or fork, returnResult brings the result back under your Watch policy. watch.start can defer routine reports. '
   + "session.moveToWorktree moves this session into a new worktree on a new branch from the default branch, taking the changed files you name in carry. It can help when the checkout looks busy: someone's pull request branch, uncommitted changes, another session here, a branch changed between your messages. Whether that fits depends on how the user works: ask, unless the request already calls for separate work, such as a pull request of its own. Unlike git worktree add, the session moves along and the branch starts from the default branch. "
   + "This tool cannot delete sessions or worktrees.";
 

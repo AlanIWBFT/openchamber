@@ -20,12 +20,12 @@ export const createResultReturns = ({ dispatchResults, readSession }: ResultRetu
     if (action === 'session.send' && asNonEmptyString(input.sessionId) === parentSessionID) {
       throw new OpenChamberControlError('returnResult cannot deliver a session\'s result to itself', 400);
     }
-    return { dispatchResults, parentSessionID };
+    return { dispatchResults, parentSessionID, ownedStart: input.ownWork === true ? action : undefined };
   };
 
   const scheduleResultDelivery = async (result: SessionActionResult, delivery: ReturnType<typeof assertReturnResult>, dispatchedAt: number, chosenByAuto?: true) => {
-    const { parentSessionID } = delivery;
-    const afterIdleId = result.baselineIdleRecordId;
+    const { parentSessionID, ownedStart } = delivery;
+    const afterIdleId = ownedStart === 'session.create' ? null : result.baselineIdleRecordId;
     if (result.promptDispatched !== true) {
       return { status: 'not-scheduled', reason: 'The prompt was not dispatched, so there is no result to return.' };
     }
@@ -38,7 +38,9 @@ export const createResultReturns = ({ dispatchResults, readSession }: ResultRetu
         sessionId: result.sessionId,
         dispatchedAt,
       };
+      if (ownedStart) registration.requiresOwner = true;
       if (afterIdleId !== undefined) registration.afterIdleId = afterIdleId;
+      if (result.inheritedThrough) registration.inheritedThrough = result.inheritedThrough;
       const prompt = sent ? sentPromptOf(result) : undefined;
       if (prompt) registration.prompt = prompt;
       if (chosenByAuto || (isRecord(placement) && placement.chosenByAuto === true)) registration.chosenByAuto = true;

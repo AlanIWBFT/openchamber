@@ -36,7 +36,7 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'session.track': ['sessionId'],
   'session.create': [...project, ...dispatch, ...checkout, 'title', 'setUpstream', 'pullRequest', 'ownWork', 'lead', 'target'],
   'session.send': [...session, ...dispatch],
-  'session.fork': [...session, ...dispatch, 'messageId'],
+  'session.fork': [...session, ...dispatch, 'messageId', 'ownWork'],
   'session.status': session,
   'session.messages': [...session, 'lastAssistant', 'all', 'last', 'limit', 'role'],
   'session.moveToWorktree': [...session, ...checkout, 'carry'],

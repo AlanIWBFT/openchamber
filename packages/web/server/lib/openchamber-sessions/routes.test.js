@@ -2741,6 +2741,58 @@ describe('openchamber session routes', () => {
     }));
   });
 
+  it('turns a full fork into an operator child before sending its first prompt', async () => {
+    const sync = vi.fn(async () => true);
+    const { sessionService, sessionMetadataStore } = createApp({ sessionKnowledgeRuntime: { sync } });
+    const metadata = { openchamber: { lead: { at: 1 }, report: { state: 'done' }, goal: { status: 'active' }, assist: { recap: 'keep' } } };
+    const rule = { action: 'shell', resource: '*', effect: 'deny' };
+    sessionForkMock.mockResolvedValueOnce({ id: 'ses_fork', metadata, permissions: [rule] });
+    sessionMetadataStore.entries.set('ses_fork', metadata);
+    setSessionMessages([{ id: 'msg_tail', type: 'assistant', time: { created: 2, completed: 3 } }, { id: 'msg_copy', type: 'idle', time: { created: 1 } }]);
+    const result = await sessionService.forkOwnWork('ses_source', { directory: '/repo/app', prompt: 'Check the evidence', model: 'openai/gpt-5.5' });
+    expect(sessionForkMock).toHaveBeenCalledWith({ sessionID: 'ses_source' });
+    expect(sessionMetadataStore.entries.get('ses_fork').openchamber).toEqual({
+      kind: 'operator-child', parentID: 'ses_source', goal: { status: 'paused', statusReason: 'paused in fork' }, assist: { recap: 'keep' },
+    });
+    expect(sessionUpdateMock).toHaveBeenCalledWith({ sessionID: 'ses_fork', permissions: [rule,
+      { action: 'question', resource: '*', effect: 'deny' }, { action: 'openchamber_secret', resource: '*', effect: 'deny' },
+      { action: 'openchamber_report', resource: '*', effect: 'allow' },
+    ] });
+    expect(sessionSyntheticMock).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 'ses_fork', resume: false, metadata: expect.objectContaining({ parentSessionID: 'ses_source' }) }));
+    expect(sessionSyntheticMock).toHaveBeenCalledBefore(sessionPromptMock);
+    expect(sync).toHaveBeenCalledBefore(sessionPromptMock);
+    expect(sessionMessagesMock).toHaveBeenCalledWith({ sessionID: 'ses_fork', type: 'idle', order: 'desc', limit: 1 });
+    expect(result).toMatchObject({ sessionId: 'ses_fork', promptDispatched: true, baselineIdleRecordId: 'msg_copy', inheritedThrough: 'msg_tail' });
+    await expect(sessionService.send('ses_fork', { directory: '/repo/app', prompt: 'Follow up', model: 'openai/gpt-5.5' }, 'ses_source')).resolves.toMatchObject({ promptDispatched: true });
+  });
+
+  it('withholds the first prompt if ownership changes during the last instruction refresh', async () => {
+    const sessionMetadataStore = createMemorySessionMetadataStore();
+    const sync = async (id) => {
+      await sessionMetadataStore.setSessionMetadata(id, { openchamber: { parentID: 'ses_other' } });
+      return true;
+    };
+    const { sessionService } = createApp({ sessionMetadataStore, sessionKnowledgeRuntime: { sync } });
+    await expect(sessionService.forkOwnWork('ses_source', { directory: '/repo/app', prompt: 'Do the work', model: 'openai/gpt-5.5' }))
+      .rejects.toMatchObject({ statusCode: 409, partialAction: 'fork-created', sessionId: 'ses_fork' });
+    expect(sessionPromptMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['metadata', 'permissions', 'note', 'instructions'])('withholds the prompt when supervised fork %s fails', async (stage) => {
+    const { sessionService, sessionMetadataStore } = createApp({ sessionKnowledgeRuntime: { sync: async () => stage !== 'instructions' } });
+    if (stage === 'metadata') sessionMetadataStore.setSessionMetadata = async () => { throw new Error('write failed'); };
+    if (stage === 'permissions') sessionUpdateMock.mockRejectedValueOnce(new Error('rules failed'));
+    if (stage === 'note') sessionSyntheticMock.mockRejectedValueOnce(new Error('note failed'));
+    await expect(sessionService.forkOwnWork('ses_source', { directory: '/repo/app', prompt: 'Do the work', model: 'openai/gpt-5.5' }))
+      .rejects.toMatchObject({ partialAction: 'fork-created', sessionId: 'ses_fork' });
+    if (stage !== 'metadata') {
+      const restarted = createApp({ sessionMetadataStore });
+      await expect(restarted.sessionService.send('ses_fork', { directory: '/repo/app', prompt: 'Retry', model: 'openai/gpt-5.5' }, 'ses_source'))
+        .rejects.toMatchObject({ statusCode: 409 });
+    }
+    expect(sessionPromptMock).not.toHaveBeenCalled();
+  });
+
   it('strips source-owned links from a fork before dispatching', async () => {
     sessionForkMock.mockImplementationOnce(async () => ({
       id: 'ses_fork',

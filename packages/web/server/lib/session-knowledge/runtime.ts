@@ -19,6 +19,7 @@ import type { PinCopy } from './contracts.js';
 import { UI_BLOCKS_ASKING_GUIDANCE, UI_BLOCKS_GUIDANCE } from './ui-blocks-guidance.js';
 import { leadBriefEntry, leadGuidance } from '../session-lead/guidance.js';
 import { readLead } from '../session-lead/metadata.js';
+import { childOwnerOf } from '../session-lineage.js';
 import { isActionDenied } from '../opencode/permission-rules.js';
 import { workerGuidance, workerLink } from '../pools/worker-policy.js';
 import { createKeyedSerializer } from '../shared/keyed-serializer.js';
@@ -443,11 +444,13 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
     return summary;
   };
 
-  const syncOnce = async (sessionId: string, directory: string, responseStyleInstruction?: string | null, nextAgent?: string) => {
+  const syncOnce = async (sessionId: string, directory: string, responseStyleInstruction?: string | null, nextAgent?: string, forkOwner?: string) => {
     if (!instructionEntries || !sessionId) return false;
     try {
       const session = await readStoredSession(sessionId).catch(() => null);
       const { toolHost, ...collected } = await collect(directory, session ? readPins(session) : null, { sessionId, nextAgent });
+      const owner = childOwnerOf(session);
+      if (forkOwner && (owner?.kind !== 'local' || owner.sessionId !== forkOwner || toolHost !== true || readLead(session?.metadata))) return false;
       const entries: Partial<KnowledgeEntries> = buildKnowledgeEntries({
         ...collected,
         responseStyleInstruction,
@@ -496,12 +499,12 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
   };
 
   const syncTails = new Map<string, Promise<boolean>>();
-  const sync = (sessionId: string, directory: string, responseStyleInstruction?: string | null, nextAgent?: string) => {
+  const sync = (sessionId: string, directory: string, responseStyleInstruction?: string | null, nextAgent?: string, forkOwner?: string) => {
     if (!sessionId) return Promise.resolve(false);
     const previous = syncTails.get(sessionId) ?? Promise.resolve(false);
     const current = previous
       .catch(() => false)
-      .then(() => syncOnce(sessionId, directory, responseStyleInstruction, nextAgent));
+      .then(() => syncOnce(sessionId, directory, responseStyleInstruction, nextAgent, forkOwner));
     syncTails.set(sessionId, current);
     return current.finally(() => {
       if (syncTails.get(sessionId) === current) syncTails.delete(sessionId);

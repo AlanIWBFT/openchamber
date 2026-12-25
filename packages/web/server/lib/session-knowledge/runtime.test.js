@@ -126,6 +126,20 @@ test('a Squad worker gets review ownership and no ordinary delegation or user pr
   expect(text).not.toMatch(/session\.create|squad\.create|openchamber_workflow|openchamber_render/);
 });
 
+test('a supervised fork must replace the inherited role under the confirmed owner before dispatch', async () => {
+  const instructionEntries = createEntriesStub();
+  instructionEntries.held.set(KNOWLEDGE_ENTRY_KEYS.lead, 'parent role');
+  const owner = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
+  const sync = (metadata, host = true) => createRuntime({
+    instructionEntries, readSessionMetadata: async () => metadata, isToolHost: () => host, isSessionLinkingAvailable: () => true,
+  }).sync('ses_child', DIRECTORY, '', undefined, 'ses_parent');
+  expect(await sync({})).toBe(false);
+  expect(await sync(owner, null)).toBe(false);
+  expect(await sync({ openchamber: { ...owner.openchamber, lead: { at: 1 } } })).toBe(false);
+  expect(await sync(owner)).toBe(true);
+  expect(instructionEntries.held.has(KNOWLEDGE_ENTRY_KEYS.lead)).toBe(false);
+});
+
 test('a machine session includes the selected hub copies on send and drops them on unpin', async () => {
   const instructionEntries = createEntriesStub();
   const runtime = createRuntime({ ...createMetadataStub(), instructionEntries });

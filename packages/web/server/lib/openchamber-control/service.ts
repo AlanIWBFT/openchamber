@@ -4,7 +4,7 @@ import nodeFsPromises from 'node:fs/promises';
 import { OpenCode } from '@opencode/client';
 import { OpenChamberControlError, asControlError, controlErrorFields } from './error.js';
 import { assertSessionActionExistingBranch } from './existing-branch.js';
-import { checkDispatchFlags } from './dispatch-flags.js';
+import { checkDispatchFlags, dispatchMessageId, dispatchSessions, resolveOwnFork } from './dispatch-flags.js';
 import { OPENCHAMBER_ALL_ACTIONS, OPENCHAMBER_KNOWLEDGE_ACTIONS } from './actions.js';
 import { writeScreenshot } from './screenshots.js';
 import { createProjectKnowledgeActions } from './project-knowledge.js';
@@ -567,11 +567,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       throw new OpenChamberControlError('folder applies only to session.create, session.moveToWorktree, and folder.move', 400);
     }
     assertSessionActionExistingBranch(action, input);
-    const sessionID = asNonEmptyString(input.sessionId);
-    const parentSessionID = asNonEmptyString(contextSessionId);
-    const ownWork = input.ownWork === true;
-    if (ownWork && action !== 'session.create') throw new OpenChamberControlError(`ownWork applies only to session.create${!parentSessionID ? '' : action === 'session.send' && sessionID === parentSessionID ? '. returnResult works only when sending to another session; to prompt your own session, omit both ownWork and returnResult' : `. To get this session's answer back from ${action}, pass returnResult: true with the prompt`}`, 400);
-    if (ownWork && !parentSessionID) throw new OpenChamberControlError('ownWork needs a calling session to nest the new session under', 400);
+    const { sessionID, parentSessionID, ownWork } = dispatchSessions(action, input, contextSessionId);
     const returnResult = input.returnResult === true
       || (ownWork && input.returnResult === undefined && input.wait !== true && Boolean(dispatchResults) && Boolean(asNonEmptyString(input.prompt)));
     let delivery = returnResult ? assertReturnResult(action, input, parentSessionID) : null;
@@ -580,13 +576,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       const resolvedSessionDirectory = await resolveSessionDirectory(sessionID);
       if (resolvedSessionDirectory) directory = resolvedSessionDirectory;
     }
-    const messageID = asNonEmptyString(input.messageId);
-    if (action === 'session.fork' && messageID?.startsWith('question-answer:')) {
-      throw new OpenChamberControlError('question-answer IDs are synthetic and cannot be used as session.fork messageId', 400);
-    }
-    if (action === 'session.fork' && messageID?.startsWith('page-answer:')) {
-      throw new OpenChamberControlError('page-answer IDs are synthetic and cannot be used as session.fork messageId', 400);
-    }
+    const messageID = dispatchMessageId(action, input);
     const payload: SessionPayload = {};
     if (directory) payload.directory = directory;
     if (hasText(input.projectId)) payload.projectId = input.projectId.trim();
@@ -606,7 +596,6 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       payload.worktree = worktree;
     }
     if (isBoolean(input.setUpstream)) payload.setUpstream = input.setUpstream;
-    if (hasText(input.messageId)) payload.messageId = input.messageId.trim();
     if (input.pullRequest !== undefined) payload.pullRequest = input.pullRequest;
     if (parentSessionID && !(action === 'session.send' && sessionID === parentSessionID)) {
       payload.promptedBySessionId = parentSessionID;
@@ -639,11 +628,12 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
           delivery = assertReturnResult(action, input, parentSessionID);
         }
       } else {
-        result = await sessionService.fork(sessionID, payload);
+        result = ownWork ? await sessionService.forkOwnWork(sessionID, payload) : await sessionService.fork(sessionID, payload);
       }
     }
     const publicResult = { ...result };
     delete publicResult.baselineAssistantMessageId;
+    delete publicResult.inheritedThrough;
     if (input.remoteOwner === undefined) delete publicResult.commandPosition;
     if (delivery || input.remoteOwner === undefined) delete publicResult.baselineIdleRecordId;
     if (delivery) return { ...publicResult, resultDelivery: await scheduleResultDelivery(result, delivery, startedAt, chosenByAuto) };
@@ -873,6 +863,10 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const worker = createWorkerGate(poolRuntime);
   const execute = async (action: string, input: ControlInput = {}, contextDirectory?: ControlInput['directory'], options: ControlOptions = {}) => {
     await worker.assertAllowed(action, options);
+    if (action === 'session.fork' && input.ownWork === true) {
+      const local = await resolveOwnFork(input, options.hubCaller ? undefined : options.contextSessionId, readSession);
+      return withAssignment(action, local, options, leadActions, now, () => executeHere(action, local, local.directory, options));
+    }
     return withAssignment(action, input, options, leadActions, now, async () => machineWork && !options.hubCaller
       ? machineWork.route(action, input, contextDirectory, options, (next = input, chosenByAuto) => executeHere(action, next, contextDirectory, options, chosenByAuto))
       : executeHere(action, input, contextDirectory, options));

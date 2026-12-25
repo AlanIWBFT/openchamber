@@ -15,7 +15,7 @@ import { archivedEventSchema, deletedEventSchema, dispatchEventSchema, statusEve
 import { REPORT_STATES, sessionReportMetadataSchema, waitNoteSchema, type SessionReport } from './report.js';
 import { assignmentSchema, idleRecordSchema, measureAssignment } from './assignment.js';
 import { mergeAsked, owesAnswerNow, type SentPrompt } from './asked.js';
-import { latestIdleId, readDispatchOutcome, realIdleId, turnsAfter, withOlderRecords, type FollowedTurn } from './turns.js';
+import { latestIdleId, readDispatchOutcome, realIdleId, turnsAfter, type FollowedTurn } from './turns.js';
 import { createTickTimers } from './tick-timers.js';
 import { createParentDelivery } from './parent-delivery.js';
 import { createStatusDelivery, openTurnDeadline, statusEntryFields } from './status-delivery.js';
@@ -54,8 +54,10 @@ const entrySchema = z.object({
   sessionId: sessionIdSchema,
   dispatchedAt: timeSchema,
   afterIdleId: afterIdleSchema.optional(),
+  inheritedThrough: z.string().min(1).optional(),
   messageId: messageIdSchema.optional(),
   reportId: messageIdSchema.optional(),
+  requiresOwner: z.literal(true).optional(),
   follow: z.literal(true).optional(),
   awaitingTurn: z.literal(true).optional(),
   targetIdleId: z.string().min(1).optional(),
@@ -88,7 +90,31 @@ const sessionRecordSchema = z.object({
 });
 export type DispatchPermissionRule = NonNullable<z.output<typeof sessionRecordSchema>['permissions']>[number];
 
-const messagePageSchema = z.object({ data: z.array(z.unknown()), cursor: z.object({ next: z.string().nullish() }).optional().catch(undefined) });
+const messagePageSchema = z.object({ data: z.array(z.unknown()), cursor: z.object({ next: z.string().nullish() }).optional() });
+type MessagePage = z.infer<typeof messagePageSchema>;
+
+const followerOrder = (left: DispatchEntry, right: DispatchEntry) =>
+  Number(Boolean(right.follow)) - Number(Boolean(left.follow)) ||
+  Number(Boolean(right.messageId)) - Number(Boolean(left.messageId)) ||
+  left.dispatchedAt - right.dispatchedAt;
+
+const readFollowedRecords = async (page: MessagePage, entry: DispatchEntry, readPage: (cursor: string) => Promise<MessagePage | null>) => {
+  if (entry.afterIdleId === undefined && !entry.inheritedThrough) return page.data;
+  const records: unknown[] = [];
+  const seen = new Set<string>();
+  for (;;) {
+    const ids = page.data.map((record) => recordIdSchema.safeParse(record).data?.id);
+    const boundary = entry.inheritedThrough ? ids.indexOf(entry.inheritedThrough) : -1;
+    records.push(...(boundary < 0 ? page.data : page.data.slice(0, boundary)));
+    const next = page.cursor?.next;
+    if (boundary >= 0 || (entry.afterIdleId && ids.includes(entry.afterIdleId)) || !next) return records;
+    if (seen.has(next)) return null;
+    seen.add(next);
+    const older = await readPage(next);
+    if (!older) return null;
+    page = older;
+  }
+};
 
 const errorCodeSchema = z.object({ code: z.string() });
 
@@ -99,7 +125,9 @@ export interface DispatchRegistration {
   sessionId: string;
   dispatchedAt: number;
   afterIdleId?: string | null;
+  inheritedThrough?: string;
   remoteOwner?: RemoteEntryOwner;
+  requiresOwner?: true;
   follow?: boolean;
   chosenByAuto?: true;
   prompt?: SentPrompt;
@@ -245,9 +273,10 @@ export function createDispatchResultsRuntime({
   const readWatchedSession = async (sessionId: string): Promise<WatchedSession | null> => {
     const statuses = await activityProbe.fetchActiveSessionStatuses();
     if (!statuses) return null;
-    const readPage = (from: Record<string, string> = { order: 'desc' }) => openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/message`, messagePageSchema, {
-      query: { limit: String(MESSAGE_PAGE_LIMIT), ...from },
-    });
+    const readPage = (cursor?: string) => {
+      const limit = String(MESSAGE_PAGE_LIMIT);
+      return openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/message`, messagePageSchema, { query: cursor ? { limit, cursor } : { limit, order: 'desc' } });
+    };
     try {
       const active = new Set(Object.keys(statuses));
       if (statuses[sessionId]) {
@@ -263,10 +292,13 @@ export function createDispatchResultsRuntime({
         page = await readPage();
       }
       if (!page) return null;
-      const records = await withOlderRecords(page, MESSAGE_PAGE_LIMIT, pendingFor(sessionId).map((entry) => entry.afterIdleId), (cursor) => readPage({ cursor }));
+      const ownerId = ownerKeyOfSession({ metadata: session.metadata });
+      const follower = pendingFor(sessionId).sort(followerOrder).find((entry) => ownerKeyOf(entry) === ownerId);
+      const records = follower ? await readFollowedRecords(page, follower, readPage) : page.data;
       if (!records) return null;
       const newestIdle = records.map((record) => parsedData(idleRecordSchema.safeParse(record))?.id).find(Boolean);
-      const newestIdleId = newestIdle ? realIdleId(records, newestIdle) : null;
+      const inheritedIdle = follower?.inheritedThrough ? follower.afterIdleId : null;
+      const newestIdleId = newestIdle ? realIdleId(records, newestIdle) : inheritedIdle ?? null;
       const directory = session.location?.directory;
       const readings = new Map<string, Promise<string | undefined>>();
       const context = async (idleId: string) => {
@@ -278,7 +310,7 @@ export function createDispatchResultsRuntime({
         readings.set(idleId, reading);
         return reading;
       };
-      return { kind: 'ended', title: session.title?.trim() ?? '', records, ownerId: ownerKeyOfSession({ metadata: session.metadata }), archived: Boolean(session.time?.archived), active, report, newestIdleId, context };
+      return { kind: 'ended', title: session.title?.trim() ?? '', records, ownerId, archived: Boolean(session.time?.archived), active, report, newestIdleId, context };
     } catch (error) {
       if (hasStatus(error) && error.status === 404) return { kind: 'deleted' };
       return null;
@@ -397,14 +429,11 @@ export function createDispatchResultsRuntime({
   const reconcileFollowers = (sessionId: string, ownerId: string | null, archived: boolean) => {
     const changed: string[] = [];
     const kept = new Map<string, DispatchEntry>();
-    const ordered = pendingFor(sessionId).sort((left, right) =>
-      Number(Boolean(right.follow)) - Number(Boolean(left.follow)) ||
-      Number(Boolean(right.messageId)) - Number(Boolean(left.messageId)) ||
-      left.dispatchedAt - right.dispatchedAt);
+    const ordered = pendingFor(sessionId).sort(followerOrder);
     for (const entry of ordered) {
       const owned = ownerId === ownerKeyOf(entry);
       if (!owned) {
-        if (!entry.follow || isRefused(entry)) continue;
+        if (isRefused(entry) || (!entry.follow && !entry.requiresOwner && !entry.inheritedThrough)) continue;
         entries.delete(entry.id);
         changed.push(entry.id);
         console.log(`[dispatch-results] ${sessionId} no longer reports to ${entry.parentSessionId}`);
@@ -421,6 +450,7 @@ export function createDispatchResultsRuntime({
       }
       if (!entry.follow) {
         if (archived) continue;
+        delete entry.requiresOwner;
         entry.follow = true;
         changed.push(entry.id);
       }
@@ -673,7 +703,7 @@ export function createDispatchResultsRuntime({
     }
   };
 
-  const register = async ({ parentSessionId, sessionId, dispatchedAt, afterIdleId, remoteOwner, follow, chosenByAuto, prompt }: DispatchRegistration) => {
+  const register = async ({ parentSessionId, sessionId, dispatchedAt, afterIdleId, inheritedThrough, remoteOwner, requiresOwner, follow, chosenByAuto, prompt }: DispatchRegistration) => {
     const parent = parsedData(sessionIdSchema.safeParse(parentSessionId));
     const watched = parsedData(sessionIdSchema.safeParse(sessionId));
     if (!parent || !watched) throw new TypeError('parentSessionId and sessionId must be session ids');
@@ -684,10 +714,12 @@ export function createDispatchResultsRuntime({
     const entry: DispatchEntry = { id: `dispatch-${now()}-${Math.random().toString(36).slice(2, 9)}`, parentSessionId: parent, sessionId: watched, dispatchedAt: at, awaitingTurn: true };
     if (remoteOwner) entry.remoteOwner = remoteEntryOwnerSchema.parse(remoteOwner);
     if (follow) entry.follow = true;
+    else if (requiresOwner) entry.requiresOwner = true;
     if (chosenByAuto) entry.chosenByAuto = true;
     if (prompt) entry.asked = [prompt];
     const baseline = afterIdleSchema.safeParse(afterIdleId);
     if (afterIdleId !== undefined && baseline.success) entry.afterIdleId = baseline.data;
+    if (inheritedThrough) entry.inheritedThrough = inheritedThrough;
     const registration = await saveRegistration(entry);
     arm(watched);
     return registration;
