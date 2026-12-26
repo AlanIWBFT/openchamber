@@ -124,7 +124,7 @@ export function createRoster(journal: LeadJournal, changed: (owner: string) => v
       if (updated) invalidate?.member(owner, key);
     },
     live: (owner: string) => active.get(owner) ?? new Map<string, number>(),
-    ready: () => { connected = true; invalidate?.reset(); },
+    setReady: (ready: boolean) => { connected = ready; invalidate?.reset(); },
     hasSnapshot: () => connected,
     observe: (key: string) => {
       if (!key.includes(':') || observed.has(key)) return;

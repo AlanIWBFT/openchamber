@@ -342,7 +342,7 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
       const team = await readTeam(session.id, readLead(session.metadata)?.digest);
       const resources = { ...team.resources, contextWindow: contextWindow ?? null, leadGoal: leadGoal(session) };
       if (!input.compact) return { ...team, resources };
-      const members = team.members.filter(({ state, stalled }) => stalled || state === 'blocked' || state === 'failed' || state === 'needs-decision' || state === 'unknown');
+      const members = team.members.filter(({ state, stalled, retry }) => retry || stalled || state === 'blocked' || state === 'failed' || state === 'needs-decision' || state === 'unknown');
       return { ...team, resources, members, membersOmitted: team.members.length - members.length };
     }
     if (action === 'lead.poolDetails') {

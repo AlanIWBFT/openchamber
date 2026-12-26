@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { JsonValue } from '../event-stream/contracts.js';
+import { isNumber } from '../event-stream/guards.js';
 import { isString } from '../shared/guards.js';
 import type { IndexedSession } from '../session-index/index.js';
 import type { PendingRequests } from '../opencode/session-runtime.js';
@@ -20,6 +21,9 @@ const inbox = z.object({
     type: z.string(), payload: z.object({ metadata: z.looseObject({}).optional() }).optional(),
   }) }),
 });
+const retryNumber = (value: JsonValue | undefined) => isNumber(value) && Number.isSafeInteger(value) && value >= 0 ? value : null;
+type Retry = { attempt: number | null; next: number | null };
+
 export interface TeamSources {
   hasLeads?: (() => boolean) | undefined;
   executing?: ReturnType<typeof createPoolRuntime>['executing'] | undefined;
@@ -45,7 +49,7 @@ export function createLeadTeam({ journal, strategy, overview, indexed, ready, is
   const participants = new Map<string, string>();
   const continuing = new Map<string, string>();
   const members = new Map<string, Set<string>>();
-  const busy = new Map<string, { id: string; parent?: string | undefined }>();
+  const busy = new Map<string, { id: string; parent?: string | undefined; retry?: Retry }>();
   const held = new Map<string, Set<string>>();
   const internal = new Set<string>();
   const poolMembers = new Map<string, Map<string, Set<string>>>();
@@ -208,8 +212,11 @@ export function createLeadTeam({ journal, strategy, overview, indexed, ready, is
           roster?.record(owner, { nodeId: node.id, sessionId: id, parentSessionId: parent, settled: false });
           roster?.observe(key);
         }
-        if (!('status' in props) || props.status?.type !== 'busy') return forget(key);
-        busy.set(key, { id, parent });
+        if (!('status' in props)) return forget(key);
+        if (props.status?.type === 'retry') {
+          busy.set(key, { id, parent, retry: { attempt: retryNumber(props.status.attempt), next: retryNumber(props.status.next) } });
+        } else if (props.status?.type === 'busy') busy.set(key, { id, parent });
+        else return forget(key);
         break;
       case 'session.deleted':
       case 'session.archived':
@@ -292,10 +299,18 @@ export function createLeadTeam({ journal, strategy, overview, indexed, ready, is
     }
     if (id && indexed(id)?.leadDirectory) poolChanged(id);
   };
-  const disconnect = () => {
+  const cancelRecovery = () => {
     recovery?.abort();
     recovery = undefined;
     changed.clear();
+  };
+  const rebind = () => {
+    cancelRecovery();
+    roster?.setReady(false);
+    for (const [key, session] of busy) if (key === session.id) forget(key);
+  };
+  const disconnect = () => {
+    cancelRecovery();
     overview.stop();
     background?.stop();
     strategy.stop();
@@ -311,10 +326,9 @@ export function createLeadTeam({ journal, strategy, overview, indexed, ready, is
     members.clear();
   };
   const recover = async () => {
-    recovery?.abort();
+    cancelRecovery();
     const controller = new AbortController();
     recovery = controller;
-    changed.clear();
     try {
       if (!await ready() || controller.signal.aborted) return;
       if (!hasLeads()) return;
@@ -324,13 +338,13 @@ export function createLeadTeam({ journal, strategy, overview, indexed, ready, is
       if (controller.signal.aborted) return;
       const pending = pendingRequests();
       for (const id of ids) {
-        if (!changed.has(id)) busy.set(id, { id });
+        if (!changed.has(id) && !busy.has(id)) busy.set(id, { id });
         const requests = pending[id];
         if (!requests || !busy.has(id)) continue;
         const blocked = [...requests.permissions, ...requests.forms, ...requests.pages ?? []].map((request) => request.id).filter(isString);
         if (blocked.length) held.set(id, new Set(blocked));
       }
-      roster?.ready();
+      roster?.setReady(true);
       indexChanged();
       for (const { id } of owners) poolChanged(id);
     } finally {
@@ -370,5 +384,8 @@ export function createLeadTeam({ journal, strategy, overview, indexed, ready, is
     waitingForHuman: [...held.keys()].filter((key) => ownerOf(key) === owner).length,
     executing: [...members.get(owner) ?? []].filter((key) => !key.startsWith('job:') && !key.startsWith('pool:')).length,
   });
-  return { observe, onInbox, poolChanged, indexChanged, disconnect, recover, dropNode, remotePending, page, ownerOf, forget, background, activity, continuing, isBusy: (key: string) => busy.has(key), isHeld: (key: string) => held.has(key) };
+  return {
+    observe, onInbox, poolChanged, indexChanged, disconnect, rebind, recover, dropNode, remotePending, page, ownerOf, forget, background, activity, continuing,
+    isBusy: (key: string) => busy.has(key), isHeld: (key: string) => held.has(key), retryOf: (key: string) => busy.get(key)?.retry,
+  };
 }

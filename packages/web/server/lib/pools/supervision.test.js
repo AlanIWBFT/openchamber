@@ -68,7 +68,7 @@ async function exercise(check) {
     };
     const restart = async () => { runtime.shutdown(); runtime = open(); runtime.wake(); await tick(0); };
     const status = squadId => runtime.executeAction('squad.status', { squadId }, 'owner');
-    await check({ machine, resolve: (squadId, squad) => runtime.executeAction('squad.resolve', { squadId, squad }, 'owner'), create, sent, emit, report, restart, status, delivery });
+    await check({ machine, resolve: (squadId, squad) => runtime.executeAction('squad.resolve', { squadId, squad }, 'owner'), create, sent, emit, report, restart, status, delivery, turns, runtime });
   } finally {
     runtime.shutdown();
     vi.useRealTimers();
@@ -114,17 +114,49 @@ it('keeps a silent reservation and alerts once across restart while another work
     expect(sent[1].id).not.toBe(sent[0].id);
   }));
 
+it('shows only the owner current stalls, including phase reservations while paused, until live progress', () =>
+  exercise(async ({ create, runtime, turns, sent, emit, restart, status, report }) => {
+    const phases = [{ name: 'build', brief: 'Build', resources: ['tree', 'compiler'] }, { name: 'test', brief: 'Test', resources: ['device'] }];
+    const squadId = await create([{ key: 'work', resources: ['tree'], phases }]);
+    await runtime.executeAction('squad.pause', { squadId }, 'owner');
+    await tick(14);
+    expect((await status(squadId)).stalls).toEqual([]);
+    await tick(1);
+    const stalls = [{ key: 'work', stallAt: Date.now(), resources: ['tree', 'compiler'] }];
+    expect((await status(squadId)).stalls).toEqual(stalls);
+    expect(runtime.openStatuses('owner')[0].stalls).toEqual(stalls);
+    expect(runtime.openStatuses('other')).toEqual([]);
+    const turn = turns.get('work');
+    expect(await runtime.executeAction('squad.status', { squadId, poolFence: turn.requestId }, turn.sessionId)).not.toHaveProperty('stalls');
+    expect(await runtime.executeAction('squad.result', { squadId }, 'owner')).not.toHaveProperty('stalls');
+    await restart();
+    expect(await status(squadId)).toMatchObject({ state: 'paused', stalls });
+    expect(sent).toHaveLength(1);
+    emit('ses_work', nodeId);
+    expect((await status(squadId)).stalls).toEqual(stalls);
+    emit('ses_work', null, 'session.text.delta');
+    expect((await status(squadId)).stalls).toEqual([]);
+    await tick(1);
+    await report('work', { state: 'progress', summary: 'Compiling' });
+    await tick(15);
+    expect((await status(squadId)).stalls[0].stallAt).toBe(Date.now());
+    await report('work', { state: 'progress', summary: 'Linking' });
+    expect((await status(squadId)).stalls).toEqual([]);
+  }));
+
 it('uses the remote machine activity only and honors a long background wait', () =>
-  exercise(async ({ create, sent, emit, report }) => {
-    await create([{ key: 'remote', role: 'remote' }, { key: 'job' }]);
+  exercise(async ({ create, sent, emit, report, status }) => {
+    const id = await create([{ key: 'remote', role: 'remote' }, { key: 'job' }]);
     await report('job', { state: 'waiting', summary: 'Running tests', minutes: 25 });
     await tick(10);
     emit('ses_remote', nodeId);
     await tick(10);
     expect(sent).toEqual([]);
+    expect((await status(id)).stalls).toEqual([]);
     emit('ses_remote');
     await tick(5);
     expect(sent).toMatchObject([{ text: expect.stringContaining('Linux') }]);
+    expect((await status(id)).stalls.map(row => row.key)).toEqual(['remote']);
     await tick(25);
     expect(sent).toHaveLength(2);
     expect(sent[1].text).toContain('job');

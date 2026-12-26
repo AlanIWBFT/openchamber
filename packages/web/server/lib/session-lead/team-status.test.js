@@ -64,6 +64,12 @@ const start = async ({ rows = [], waits = [], pools = [], delegations = [], read
 };
 const status = (sessionID, type) => ({ type: 'session.status', properties: { sessionID, status: { type } } });
 const busy = (id) => server.processPayload(status(id, 'busy'), dataDir);
+const wireStatus = (type, data = {}, remote = false) => {
+  for (const event of translateWireEvent({ type, created: Date.now(), data: { sessionID: 'ses_a', ...data } })) {
+    if (remote) server.observeRemote(event, node.id, owner);
+    else server.processPayload(event, dataDir);
+  }
+};
 const report = (sessionID, state, { text = 'Result', origin, wait, id = `${sessionID}-${state}-${Date.now()}` } = {}) => server.recordReport(owner, id, {
   text: `<openchamber-session sessionID="${sessionID}">\nStatus: ${state}\n${text}\n</openchamber-session>`,
   metadata: { source: 'openchamber-session', sessionID, state: 'completed', status: state, origin, wait },
@@ -255,6 +261,69 @@ it('keeps a machine\'s child apart from a local one with the same id, and never 
   expect(await member('ses_a')).toMatchObject({ state: 'idle', tokens: 10 });
 });
 
+it('keeps retries active by machine without restarting the clock or exposing the provider error', async () => {
+  const { read, member } = await start({ rows: [child('ses_a')], delegations: [delegation('ses_a')] });
+  wireStatus('session.execution.started');
+  vi.setSystemTime(NOW + 10);
+  wireStatus('session.retry.scheduled', { attempt: 1, at: NOW + 100 });
+  wireStatus('session.retry.scheduled', {}, true);
+  expect(await member('ses_a')).toMatchObject({ state: 'working', stateSince: NOW, retry: { attempt: 1, next: NOW + 100 } });
+  expect((await member('ses_a', node.id)).retry).toEqual({ attempt: null, next: null });
+  vi.setSystemTime(NOW + 200);
+  wireStatus('session.retry.scheduled', { attempt: 2, at: NOW + 400, error: { message: 'private' } });
+  const compact = await server.actions.execute('lead.team', { compact: true }, owner);
+  expect(compact.members).toHaveLength(2);
+  expect(compact.resources).toMatchObject({ activeAgents: 2, activeMs: 200 });
+  expect(JSON.stringify(compact)).not.toContain('private');
+  expect(await member('ses_a')).toMatchObject({ stateSince: NOW, retry: { attempt: 2, next: NOW + 400 } });
+  server.waitingPage({ type: 'waiting', sessionId: 'ses_a', callId: 'page' });
+  wireStatus('session.retry.scheduled', { attempt: 3, at: NOW + 500 });
+  expect(await member('ses_a')).toMatchObject({ state: 'blocked', retry: { attempt: 3 } });
+  expect((await read()).resources.activeAgents).toBe(1);
+  server.waitingPage({ type: 'settled', sessionId: 'ses_a', callId: 'page' });
+  wireStatus('session.step.started', { assistantMessageID: 'msg_retry' });
+  expect(await member('ses_a')).toMatchObject({ state: 'working', retry: undefined });
+  wireStatus('session.execution.failed', {}, true);
+  expect(await member('ses_a', node.id)).toMatchObject({ state: 'idle', retry: undefined });
+  wireStatus('session.retry.scheduled', { attempt: -1, at: 10.5 });
+  expect((await member('ses_a')).retry).toEqual({ attempt: null, next: null });
+  wireStatus('session.execution.succeeded');
+  expect((await read()).resources.activeAgents).toBe(0);
+  expect((await member('ses_a')).retry).toBeUndefined();
+});
+
+it('drops retry details on node loss, disconnect and active rebind, keeping newer stream evidence', async () => {
+  const { read, member } = await start({ rows: [child('ses_a')], delegations: [delegation('ses_a')] });
+  const retry = { attempt: 2, at: NOW + 500 };
+  wireStatus('session.retry.scheduled', retry, true);
+  server.dropNode(node.id);
+  expect((await member('ses_a', node.id)).state).toBe('unknown');
+  expect((await member('ses_a', node.id)).retry).toBeUndefined();
+  for (const gap of ['disconnect', 'rebind', 'connect']) {
+    wireStatus('session.retry.scheduled', retry);
+    expect((await member('ses_a')).retry?.attempt).toBe(2);
+    if (gap === 'disconnect') server.onStreamStatus({ type: 'disconnect' });
+    if (gap === 'rebind') {
+      wireStatus('session.retry.scheduled', retry, true);
+      server.pauseForStreamGap();
+      expect((await member('ses_a')).state).toBe('unknown');
+      expect(await member('ses_a', node.id)).toMatchObject({ state: 'working', retry: { attempt: 2 } });
+    }
+    if (gap !== 'connect') expect((await member('ses_a')).retry).toBeUndefined();
+    fetch.mockImplementation(async () => Response.json({ data: gap === 'rebind' ? { ses_a: {} } : {} }));
+    server.onStreamStatus({ type: 'connect' });
+    await vi.waitFor(async () => expect((await read()).complete).toBe(true));
+    expect(await member('ses_a')).toMatchObject({ state: gap === 'rebind' ? 'working' : 'idle', retry: undefined });
+  }
+  server.onStreamStatus({ type: 'disconnect' });
+  expect((await member('ses_a', node.id)).retry).toBeUndefined();
+  fetch.mockImplementation(async () => Response.json({ data: { ses_a: {} } }));
+  server.onStreamStatus({ type: 'connect' });
+  wireStatus('session.retry.scheduled', retry);
+  await vi.waitFor(async () => expect((await read()).complete).toBe(true));
+  expect((await member('ses_a')).retry).toEqual({ attempt: 2, next: retry.at });
+});
+
 it('reads a remote wait from the report that carries it and leaves the estimate unknown without it', async () => {
   const { member } = await start({ delegations: [delegation('ses_new'), delegation('ses_older')] });
   const wait = { since: NOW - 40 * MINUTE, at: NOW, minutes: 60, first: 20, reports: 2, waitingFor: 'the build' };
@@ -290,6 +359,19 @@ it('carries a squad\'s free slots and why its tasks wait without adding its spen
   expect(team.resources).toMatchObject({ agents: 1, tokens: 1007, costUsd: 51 });
   expect(team.squads).toMatchObject([{ squadId: pool.poolId.replace('pool_', 'squad_'), free: 1, queued: 1, claimable: 0, tokens: 7,
     waiting: [{ key: 'check', reasons: [{ reason: 'dependency', key: 'build', state: 'running' }] }] }]);
+});
+
+it('bounds the reserved resources in both team views without counting a squad stall as a member wait', async () => {
+  const resources = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const pool = create(owner, '/project', { goal: 'Ship', approvedModels: ['p/m'], tasks: [{ key: 'build', brief: 'Build', resources }] });
+  const item = claim(pool, new Map());
+  vi.setSystemTime(NOW + 15 * MINUTE);
+  item.attempt.stallAt = Date.now();
+  const { read } = await start({ pools: [poolStatus(pool, [], () => null, Date.now())] });
+  const full = await read();
+  expect(full.squads[0].stalls).toEqual([{ key: 'build', stallAt: item.attempt.stallAt, resources: resources.slice(0, 6), resourcesOmitted: 1 }]);
+  expect(full.totals.stalled).toBe(0);
+  expect((await server.actions.execute('lead.team', { compact: true }, owner)).squads).toEqual(full.squads);
 });
 
 it('shows exceptions with whole-team spend and dependency information on a compact read', async () => {

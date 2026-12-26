@@ -1,5 +1,5 @@
 import type { Item, Pool, Spent } from './contracts.js';
-import { blockers, heldResources, projection, type Held } from './queue.js';
+import { blockers, heldResources, projection, resourcesFor, type Held } from './queue.js';
 import { shown } from './names.js';
 import type { PoolPlan } from './store.js';
 import { delta } from './workers.js';
@@ -51,6 +51,12 @@ export function poolStatus(pool: Pool, plans: PoolPlan[], usageOf: UsageOf, now:
   const queued = tasks.filter(task => task.state === 'queued');
   const times = queued.flatMap(task => task.queuedAt ?? []);
   const summary = shown(projection(pool));
+  const stalls = pool.state === 'running' || pool.state === 'paused' ? pool.tasks.flatMap(item => {
+    const { attempt } = item;
+    if (item.state !== 'running' || !attempt || attempt.delivered || attempt.stallAt === undefined) return [];
+    if (attempt.stallAt <= (attempt.progressAt ?? attempt.claimedAt ?? 0)) return [];
+    return [{ key: item.key, stallAt: attempt.stallAt, resources: resourcesFor(item) }];
+  }) : [];
   return {
     ...summary, now, limit: pool.limit,
     free: Math.max(0, pool.limit - pool.tasks.filter(task => task.attempt).length),
@@ -60,6 +66,6 @@ export function poolStatus(pool: Pool, plans: PoolPlan[], usageOf: UsageOf, now:
     tokens: tasks.reduce((sum, task) => sum + task.spent.tokens, 0),
     cost: tasks.reduce((sum, task) => sum + task.spent.cost, 0),
     spendMissing: tasks.some(task => task.spent.missing),
-    tasks,
+    tasks, stalls,
   };
 }

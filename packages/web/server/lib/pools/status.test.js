@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { claim, create, eligibleTasks, heldResources, mutate, projection } from './queue.js';
+import { claim, create, eligibleTasks, heldResources, mutate, projection, settle } from './queue.js';
 import { poolStatus } from './status.js';
 
 const goal = { goal: 'Inspect the release', approvedModels: ['provider/approved'] };
@@ -40,6 +40,24 @@ it('names every reason a queued task waits, and calls claimable exactly what the
   mutate(pool, 'squad.pause');
   expect(waits(read()).free).toEqual([{ reason: 'paused' }]);
   expect(scheduled()).toEqual([]);
+});
+
+it('retires a stall on delivery, replacement or stop and ignores unrelated usage timestamps', () => {
+  const pool = create('owner', '/project', { ...goal, tasks: [{ key: 'build', brief: 'Build' }] });
+  const stalls = () => poolStatus(pool, [], () => ({ updatedAt: Date.now() }), Date.now()).stalls;
+  const item = claim(pool, new Map());
+  const stallAt = Date.now() - 100;
+  Object.assign(item.attempt, { sessionId: 'ses_worker', claimedAt: stallAt - 900_000, stallAt });
+  expect(stalls()).toEqual([{ key: 'build', stallAt, resources: [] }]);
+  item.attempt.delivered = { turn: 'ses_worker:', outcome: { state: 'completed', text: '', errorMessage: '' } };
+  expect(stalls()).toEqual([]);
+  settle(pool, item, '', 'Choose a target');
+  mutate(pool, 'squad.answer', { key: item.key, answer: 'Try again' });
+  const next = claim(pool, new Map());
+  expect(stalls()).toEqual([]);
+  Object.assign(next.attempt, { claimedAt: stallAt - 900_000, stallAt });
+  mutate(pool, 'squad.stop');
+  expect(stalls()).toEqual([]);
 });
 
 it('adds the live spend of running workers and says when some of it is unknown', () => {

@@ -9,9 +9,11 @@ import type { LeadJournal } from './journal.js';
 import type { LeadDigest } from './metadata.js';
 import { evidenceSchema } from './overview.js';
 import type { createRoster } from './roster.js';
+import type { createLeadTeam } from './team.js';
 
 const TEXT_SHOWN = 240;
 const WAITING_TASKS_SHOWN = 20;
+const RESOURCES_SHOWN = 6;
 const MINUTE_MS = 60_000;
 
 type PoolStatus = ReturnType<typeof poolStatus>;
@@ -30,7 +32,7 @@ interface Options extends TeamStatusSources {
   directions: Pick<ReturnType<typeof createDirections>, 'inventory' | 'loadRemote' | 'read'>;
   roster: Pick<ReturnType<typeof createRoster>, 'live' | 'known' | 'hasSnapshot'>;
   steps: ReadonlyMap<string, number>;
-  isHeld: (key: string) => boolean;
+  team: Pick<ReturnType<typeof createLeadTeam>, 'isHeld' | 'retryOf'>;
   complete: () => boolean;
   clock: (owner: string) => { activeMs: number };
 }
@@ -69,10 +71,13 @@ const poolRow = (pool: PoolStatus) => {
     claimable: pool.claimable, oldestQueuedAt: pool.oldestQueuedAt ?? null,
     tokens: pool.tokens, cost: pool.cost, spendMissing: pool.spendMissing,
     waiting: waiting.slice(0, WAITING_TASKS_SHOWN), waitingOmitted: Math.max(0, waiting.length - WAITING_TASKS_SHOWN),
+    stalls: pool.stalls.map(({ key, stallAt, resources }) => ({
+      key, stallAt, resources: resources.slice(0, RESOURCES_SHOWN), resourcesOmitted: Math.max(0, resources.length - RESOURCES_SHOWN),
+    })),
   };
 };
 
-export const createTeamStatus = ({ journal, directions, roster, steps, isHeld, complete, readWaits, readPoolStatus, clock, localContext }: Options) => {
+export const createTeamStatus = ({ journal, directions, roster, steps, team, complete, readWaits, readPoolStatus, clock, localContext }: Options) => {
   const latestReports = (owner: string, sessions: string[]) => {
     const rows = journal.database().all(`SELECT MAX(sequence),body FROM lead_facts
       WHERE owner=? AND json_extract(body,'$.source')='session' AND json_extract(body,'$.sessionId') IN (SELECT value FROM json_each(?))
@@ -118,7 +123,7 @@ export const createTeamStatus = ({ journal, directions, roster, steps, isHeld, c
       const wait = measured ? waitOf(measured, now) : entry || noted ? waitWithoutEstimate(entry?.held?.since ?? null, now) : undefined;
 
       const placed = (): Placement => {
-        if (isHeld(key) || entry?.waiting?.blocked) return { state: 'blocked', stateSince: null };
+        if (team.isHeld(key) || entry?.waiting?.blocked) return { state: 'blocked', stateSince: null };
         const since = live.get(key);
         if (since !== undefined) return { state: 'working', stateSince: since };
         if (stands) return { state: 'waiting', stateSince: wait?.since ?? noted?.at ?? null };
@@ -131,7 +136,7 @@ export const createTeamStatus = ({ journal, directions, roster, steps, isHeld, c
       const { state, stateSince } = placed();
       return [{
         sessionId: worker.sessionId, title: worker.title ?? title, machine: worker.machine, model: worker.model ?? null,
-        state, stateSince,
+        state, stateSince, retry: team.retryOf(key),
         lastProgressAt: steps.get(key) ?? (Math.max(worker.idle ?? 0, report?.at ?? 0) || null),
         lastReport: report ? { state: report.state, at: report.at, summary: shorten(report.text) } : null,
         wait, idle: state === 'idle', stalled: measured ? isOverEstimate(measured, now) : wait ? null : false,

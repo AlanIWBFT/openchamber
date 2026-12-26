@@ -182,6 +182,15 @@ attempt ends, so a wake meanwhile starts no second post. New progress allows
 a later alert and cancels stale
 delivery. A crash can lose events since the last durable progress record.
 
+The owner's `squad.status` and `lead.team` show `stalls` for running claims
+in running or paused Squads. `stallAt` is when supervision recorded silence
+(Unix ms). `resources` combines the task and current phase, once per name.
+The read uses the supervisor's in-memory progress before the next save. The
+quiet interval puts the marker strictly after the previous progress, so even
+progress in the same millisecond as the marker clears it from the view.
+Delivery, replacement and stopping also clear the entry.
+Worker reads and `squad.result` omit this list.
+
 ### Why a transaction per transition
 
 One SQLite writer claims the task and its named resources across squads.

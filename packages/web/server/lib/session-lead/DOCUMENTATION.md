@@ -105,9 +105,8 @@ entries (`../session-knowledge/`), the control service routes the actions
 
 `lead.team` projects the caller's team locally without writes, model calls or chat history reads.
 
-- `compact: true` keeps `complete`, `totals`, `resources` and open Squads with
-  capacity and dependencies. It lists blocked, failed, stalled, unknown and
-  decision-seeking members and counts the rest in `membersOmitted`.
+- `compact: true` keeps `complete`, `totals`, `resources` and open Squads with capacity and dependencies.
+  It lists retrying, blocked, failed, stalled, unknown and decision-seeking members and counts the rest in `membersOmitted`.
 - Members are direct unarchived local `operator-child` sessions and open
   delegations. `subtree` sums their descendants. Remote `model` is null.
 - `totals` counts members by state and sums usage across all descendants once
@@ -131,18 +130,18 @@ entries (`../session-knowledge/`), the control service routes the actions
 - `resources.leadGoal` gives only the caller's stored `status`, `tokenBudget`, `tokensUsed`, `tokensRemaining` and `updatedAt` (Unix ms).
   Goal accounts by segment at idle and limits automatic continuation in that session. Team usage accumulates separately.
   Missing goals and unavailable values return null. Remaining tokens require both counters and stop at zero. Live work may still be uncounted.
-- First match wins: `blocked` by a request or wait needing an answer, `working`,
-  `waiting`, a report since the latest assignment (`done`, `failed`,
-  `needs-decision`), `unknown`, then `idle`. A failed turn without a status
-  counts as `failed`. An otherwise idle member with a background job or active
-  descendant is `waiting`. Escalated waits no longer hold the member.
+- First match wins: `blocked` by a request or wait needing an answer, `working`, `waiting`, a report since the latest assignment
+  (`done`, `failed`, `needs-decision`), `unknown`, then `idle`. A failed turn without a status counts as `failed`.
+  Background jobs and active descendants move idle members to `waiting`. Escalated waits no longer hold the member.
+- A scheduled `retry` keeps the execution active unless blocked. `attempt` and `next` (scheduled Unix ms) are null when unknown.
+  The next busy or terminal event clears it. Rebinding drops local activity until fresh evidence arrives. Active IDs alone cannot confirm retries.
 - `stalled` can overlap any state. It marks a wait at least twice its first
   estimate old and is null for a wait without an estimate. `wait` ages from
   the first report even in an open local turn. Bindings refresh about once a
   minute. A remote wait reflects its last delivered note.
-- `lastProgressAt` uses observed usage updates, falling back to report or idle
-  time after restart. Squad `waiting` lists 20 tasks and `waitingOmitted`
-  counts the rest.
+- `lastProgressAt` uses observed usage updates, falling back to report or idle time after restart.
+- Squad `waiting` lists 20 tasks and `waitingOmitted` counts the rest. `stalls` lists current supervision markers by task key
+  with `stallAt` (Unix ms), six reserved resource names and `resourcesOmitted`. Read `squad.status` for all names.
 
 ### Why an outdated summary stays visible
 

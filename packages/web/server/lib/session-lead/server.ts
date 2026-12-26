@@ -267,14 +267,16 @@ export const createSessionLeadServer = ({
       }
     }
   };
-  const pauseForStreamGap = () => {
+  const pauseForStreamGap = (reason: 'rebind' | 'disconnect' = 'rebind') => {
+    recovery?.abort();
+    clearTimeout(activityRetry);
     localContext.reset();
     runtime.pauseResume();
+    safely(reason === 'rebind' ? team.rebind : team.disconnect);
   };
   const onStreamStatus = (status: GlobalStreamStatus) => {
     if (status.type === 'connect') {
-      if (recovery) localContext.reset();
-      recovery?.abort();
+      if (recovery && !recovery.signal.aborted) pauseForStreamGap();
       recovery = new AbortController();
       safely(publications.recover);
       reviews.connect(recovery.signal);
@@ -282,10 +284,7 @@ export const createSessionLeadServer = ({
       void runtime.resumeSleep();
       if (complete()) void recoverActivity(recovery.signal);
     } else if (status.type === 'disconnect' || status.type === 'error') {
-      recovery?.abort();
-      clearTimeout(activityRetry);
-      pauseForStreamGap();
-      safely(team.disconnect);
+      pauseForStreamGap('disconnect');
     }
   };
 
@@ -307,7 +306,7 @@ export const createSessionLeadServer = ({
     changedBrief: sessionId => broadcast?.({ type: 'openchamber:lead-brief-changed', properties: { sessionId } }),
     answerAdmitted,
     journal, readPool,
-    readTeam: createTeamStatus({ journal, directions, roster, steps, isHeld: team.isHeld, complete, readWaits, readPoolStatus, clock: strategy.clock, localContext }),
+    readTeam: createTeamStatus({ journal, directions, roster, steps, team, complete, readWaits, readPoolStatus, clock: strategy.clock, localContext }),
     overview: async (id, digest, before, compact, directionId, locale) => projection(id, digest, before, compact, directionId,
       directionId ? DEFAULT_LANGUAGE : await overviewLanguage(locale)),
     refreshOverview: async (id, directory, digest, compact, locale) => {

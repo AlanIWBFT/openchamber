@@ -45,13 +45,14 @@ export function createWorkerAccess({ store, wake, status, changed, postSynthetic
       }
       if (!pool || (!owner && (!task || !open))) throw new OpenChamberControlError('Squad not found. Access requires the owner or a current claim', 403);
       if (action === 'squad.status' || action === 'squad.result') {
-        const overview = status(pool, store.plans());
+        const { stalls, ...overview } = status(pool, store.plans());
         const query = action === 'squad.result' ? resultInput.parse(raw) : undefined;
         const view = query ? { ...overview, ...taskResults(pool, overview.tasks, query) } : overview;
         if (owner) {
           if (query && Object.keys(query).length) return view;
-          return { ...view, roles: action === 'squad.status' ? pool.roles.map(({ name, worker, model, limit }) => ({ name, worker, model, limit })) : pool.roles,
-            approvedModels: pool.approvedModels, knowledge: store.latest(id) };
+          const details = { approvedModels: pool.approvedModels, knowledge: store.latest(id) };
+          if (query) return { ...view, ...details, roles: pool.roles };
+          return { ...view, ...details, stalls, roles: pool.roles.map(({ name, worker, model, limit }) => ({ name, worker, model, limit })) };
         }
         return { ...view, tasks: view.tasks.map(t => ({ ...t, waitingFor: t.waitingFor?.map(blocker =>
           blocker.reason === 'resource' && blocker.squadId !== view.squadId ? { reason: blocker.reason, name: blocker.name } : blocker) })) };

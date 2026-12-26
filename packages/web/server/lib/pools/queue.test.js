@@ -230,26 +230,32 @@ it('keeps the first claim, the latest queueing and the spend of every attempt ac
 it('frees a resource held in another pool and loads a pool saved before times and spend existed', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pool-'));
   const store = createPoolStore(dir);
+  const db = openOrchestrator(dir);
+  const runtime = createPoolRuntime({ dataDir: dir, local: {}, machines: () => null, changed: () => {} });
   try {
     const holder = create('someone', dir, { ...goal, tasks: [{ key: 'migrate', brief: 'Migrate', resources: ['db'] }] });
     const waiter = create('owner', dir, { ...goal, tasks: [{ key: 'seed', brief: 'Seed', resources: ['db'] }] });
     const running = claim(holder, new Map());
+    const stallAt = Date.now();
+    Object.assign(running.attempt, { claimedAt: stallAt - 900_000, stallAt });
     store.transaction(save => { save(holder); save(waiter); });
     const held = () => heldResources(store.plans());
     expect(held().get('db')).toEqual({ poolId: holder.poolId, key: 'migrate' });
     expect(claim(store.get(waiter.poolId), held())).toBeUndefined();
-    expect(poolDemand(openOrchestrator(dir), 'owner', waiter.poolId, waiter.revision).ready).toBe(0);
+    expect(poolDemand(db, 'owner', waiter.poolId, waiter.revision).ready).toBe(0);
+    expect(runtime.openStatuses('someone')[0].stalls).toEqual([{ key: 'migrate', stallAt, resources: ['db'] }]);
+    expect(runtime.openStatuses('owner')[0]).toMatchObject({ stalls: [], claimable: 0 });
     settle(holder, running, reported);
     store.transaction(save => save(holder));
     expect(claim(store.get(waiter.poolId), held()).key).toBe('seed');
 
     const old = JSON.parse(JSON.stringify(waiter));
     for (const task of old.tasks) delete task.queuedAt;
-    const db = openOrchestrator(dir);
     db.run('UPDATE pools SET body=? WHERE id=?', [JSON.stringify(old), waiter.poolId]);
-    db.close();
     expect(store.get(waiter.poolId).tasks[0]).toMatchObject({ key: 'seed', state: 'queued' });
   } finally {
+    runtime.shutdown();
+    db.close();
     store.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
