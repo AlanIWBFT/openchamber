@@ -65,12 +65,7 @@ out of results.
 - `bound-wait.ts` — what a waiting report is bound to: binding the ids a child
   names to what it runs, and what became of an item that ended (*Bound
   waits*).
-- `runtime.test.js` — delivery, bound waits, waiting on running sessions, not waiting on
-  their children,
-  archived and deleted parents, a deleted dispatched session, idempotent
-  retries, one result for several sends into one run, unknown versus idle,
-  restart, a corrupt file, delivery by status, check-ins and the upgrade of
-  older children.
+- `runtime.test.js` covers delivery, recovery, ownership, bound waits and check-ins.
 
 Wiring: created in `server/index.js` after the message queue, handed to the
 control service as `dispatchResults`, stopped by
@@ -162,12 +157,9 @@ session arms a 500 ms quiet timer, busy clears it, and startup and hub
 reconnects reconcile watched sessions once the hub is connected (`isConnected()`
 when provided). On hub `connect`, retry backoff timers and failure counts are
 cleared so failed sessions re-arm immediately without clobbering intentional
-`holdMs` wait timers. `register` arms once too, because a short turn can end
-before its entry exists. An idle event that lands while a tick is reading
-re-arms that session: the tick may have seen the session busy a moment earlier,
-and the event would otherwise be lost. The tick then asks OpenCode, and unknown
-is never "over": a failed status read, a message page that does not parse, and
-a malformed record all leave the entry waiting.
+`holdMs` wait timers. Registration and idle events during a read both arm a tick so a turn ending around either boundary is seen.
+A follower yields after five deliveries. If it still has turns or a wait to supervise, schedule another tick after serving the other requests.
+Failed status reads, malformed records and unreadable pages leave the entry waiting.
 
 1. `/api/session/active` lists it → running; its next idle event re-arms.
 2. The newest page of its records (`order: desc`, 50), then the session
@@ -198,6 +190,11 @@ a malformed record all leave the entry waiting.
 3. The session itself answers 404 → it was deleted; reported as stopped.
 
 A failed read retries with backoff (2 s doubling to 60 s).
+
+### Why the idle record supplies the limit reason
+
+OpenCode can exhaust output continuations after the last assistant step ends. Map known limit types on failed idles to fixed text to keep provider messages and bodies private.
+After reconnect, only assistants since the preceding idle can supply a fallback error or reply.
 
 ### Why the tick waits for a quiet period
 
@@ -347,11 +344,9 @@ when known, while `afterIdleId` advances. Fold an unsent receipt into
 the follower only when its turn falls within that supervision period,
 including when registration arrives after the answer was sent.
 
-The session's status determines how each turn is delivered (*Delivery by
-status*). One follower per parent and session carries the cursor (`afterIdleId`); other
-supervised entries of the pair fold into it. The tick delivers every turn that ended
-after the cursor: turns that ended before one read go out together in one
-message, each with its own body, so a failed turn still says it failed, and the message's state is `error` when any of them failed. Before posting, the follower persists the minted `messageId` with the
+One follower per parent and session carries the cursor (`afterIdleId`); other supervised entries of the pair fold into it.
+Each delivery combines the turns it covers, keeping each body and setting `error` if any failed (*Delivery by status*).
+Before posting, the follower persists the minted `messageId` with the
 idle record it covers (`targetIdleId`); a retry after a crash resends exactly
 those turns under that id, so OpenCode's idempotent 200 acknowledges them, and newer
 turns follow under a new id in the same tick. An idle record whose records since the previous idle record hold a `compaction` and no `assistant`, `user` or `synthetic` record, whatever its outcome, is OpenCode compacting the idle session, not a turn of the child: it is not delivered, gets no status check-in and is no turn after the cursor. A compaction that also started a reply or took in input is a turn as any other, so a failed or stopped turn that took in input is still reported. An idle record with no older idle record in view is never treated as compaction-only. With a known dispatch boundary the reader follows as many cursors as needed to cover it, including earlier turns beyond a full page of assistant steps. A failed page read retries the tick. Without a boundary, `withOlderRecords` adds one older page if the oldest visible idle lacks enough context. Workflows and auto-review also use this helper. A compaction-only idle record stands for the newest idle record before it that is a turn (`realIdleId` in `turns.ts`): a report's `afterIdleId`, the newest idle record and a saved cursor are resolved that way where they are compared (the raw cursor still bounds history and retries), since the report tool records the compaction's id when a compaction came just before its turn. `readDispatchOutcome` looks past such records too, down to the caller's baseline, so a compaction neither uses up a one-answer entry nor ends a workflow or auto-review step, and an answer it followed is still found. When the link goes (the user
@@ -436,9 +431,11 @@ A report speaks only for its own turn. The session keeps one report, so a
 child that ends two turns before a tick has replaced the first turn's report
 with the second. Turns the report does not belong to, and turns kept for a
 reminder, go out as turns without a status: full answers, waking the parent.
-Under a `done`, `needs-decision` or `failed` report they share its message;
-before a `waiting` report they go in a message of their own, so the silent
-waiting note only ever stands for the waiting report's own turn.
+Normally they share the report's message, except before a silent `waiting` note.
+When `afterIdleId` locates a successful `waiting` or `needs-decision` turn, any earlier failure or stop goes out with the preceding turns first.
+Acknowledgment advances the cursor only through those earlier turns. After a restart the follower can still deliver the report unless the child replaced it.
+A later failure or stop ends a wait. Keep that batch together so a silent note cannot delay the failure while the parent is busy.
+An open turn must still end before its report goes out. Without a known boundary a mixed batch keeps its single failure delivery.
 
 The follower then delivers by `state`:
 
@@ -456,17 +453,14 @@ The follower then delivers by `state`:
   Held or combined answers, errors, questions, replies to a parent follow-up
   and older entries without a boundary retain their full delivery semantics.
   The child's transcript remains the source for answers beyond the report cap.
-- `waiting`: a short note with `resume: false`, sent only while the parent is
-  idle (rechecked every few seconds while it runs): a steered item that lands
-  in a running parent, even in the last milliseconds of its turn, is drained by
-  that run and starts another turn, which `resume: false` does not prevent. A
-  busy lead answered such notes with a turn of "nothing new" dozens of times an
-  hour. The note carries `Status: waiting`, the summary,
-  `Waiting for: <waitingFor> (about <minutes> min)` and a pointer to
-  `session.messages` in place of the answer. The parent reads it with whatever
-  wakes it next. When something the child runs waits on an answer or an
-  approval at that moment, the note says so and wakes the parent, because
-  nobody else can answer it.
+- `waiting`: a short note with `resume: false`, `Status: waiting`, the summary, `Waiting for: <waitingFor> (about <minutes> min)` and a pointer to `session.messages`.
+  A running parent can drain a steered note and start another turn even with `resume: false`. Outside Watch, hold the silent note until the parent is idle.
+  If a later successful turn answers this busy local parent, the unsent note and that first answer can travel together under the note's id.
+  Keep the wait and label the later reply separately. Only the answer wakes the parent. Intervening quiet replies stay in `passed`.
+  A newer report or a failed or stopped turn between the two precludes combining them.
+  `unsent` marks a local silent note until the follower saves the exact delivery before offering it to Watch or OpenCode.
+  Without that marker, including on older snapshots, an acknowledgment may be missing. Retry the saved message unchanged before later replies.
+  Watch still records ordinary waits silently. When something the child runs needs an answer or approval, the note says so and wakes the parent.
 - No report in the turns: the turns are kept (`held`, as below), the child gets
   one reminder to call the tool, and `reminded` is set. When its next turn
   reports, the kept turns go out with it. When that turn has no report either,

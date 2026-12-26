@@ -74,6 +74,17 @@ export const withOlderRecords = async <Item>(page: RecordPage<Item>, limit: numb
   const older = await readOlder(next);
   return older && [...page.data, ...older.data];
 };
+const limitReasons = new Map([
+  ['output-limit', 'Output token limit reached.'],
+  ['provider.rate-limit', 'Provider rate limit reached.'],
+  ['provider.quota', 'Provider quota exhausted.'],
+  ['provider.free-limit', 'Free usage limit reached.'],
+  ['provider.budget-limit', 'Workspace usage limit reached.'],
+  ['provider.model-budget-limit', 'Model spend limit reached.'],
+  ['provider.go-limit', 'OpenCode Go usage limit reached.'],
+  ['provider.chatgpt-limit', 'ChatGPT usage limit reached.'],
+  ['provider.chatgpt-workspace-limit', 'ChatGPT workspace usage limit reached.'],
+]);
 
 export const readDispatchOutcome = (records: unknown[], dispatchedAt: number, afterIdleId?: string | null, { withText = false }: { withText?: boolean } = {}): DispatchOutcome | null => {
   const idles = idleRecords(records);
@@ -82,19 +93,20 @@ export const readDispatchOutcome = (records: unknown[], dispatchedAt: number, af
   const idle = turnIdle(records, idles, newest, afterIdleId);
   const byOrder = afterIdleId !== undefined;
   if (byOrder ? idle.id === afterIdleId : idle.time.created < dispatchedAt) return null;
-  const baselineIndex = byOrder && afterIdleId !== null
-    ? records.findIndex((record) => parsedData(recordIdSchema.safeParse(record))?.id === afterIdleId)
-    : -1;
-  const turnRecords = records.slice(idle.index + 1, baselineIndex === -1 ? undefined : baselineIndex);
+  const previous = records.findIndex((record, index) => index > idle.index && (
+    parsedData(recordTypeSchema.safeParse(record))?.type === 'idle' || (afterIdleId && parsedData(recordIdSchema.safeParse(record))?.id === afterIdleId)
+  ));
+  const turnRecords = records.slice(idle.index + 1, previous === -1 ? undefined : previous);
   const replies = turnRecords
     .map((record) => parsedData(assistantRecordSchema.safeParse(record)))
     .filter((assistant): assistant is z.infer<typeof assistantRecordSchema> => assistant !== null && (byOrder || assistant.time.created >= dispatchedAt));
   const reply = replies[0];
   const textReply = withText ? replies.find((assistant) => assistantText(assistant)) : reply;
+  const limit = idle.outcome === 'failed' && idle.error ? limitReasons.get(idle.error.type) : undefined;
   return {
     state: OUTCOME_STATES[idle.outcome],
     text: textReply ? assistantText(textReply) : '',
-    errorMessage: reply?.error?.message?.trim() ?? '',
+    errorMessage: limit ?? reply?.error?.message?.trim() ?? '',
   };
 };
 

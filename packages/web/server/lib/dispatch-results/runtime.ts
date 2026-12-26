@@ -424,14 +424,18 @@ export function createDispatchResultsRuntime({
   };
 
   const parentIsBusy = createBusyParentGate(activityProbe);
-  const sendFollowed = async (entry: DispatchEntry, title: string, records: unknown[]): Promise<'sent' | 'aborted' | { hold: number; newTurn: false }> => {
+  const sendFollowed = async (entry: DispatchEntry, title: string, records: unknown[], report: SessionReport | null = null): Promise<'sent' | 'aborted' | { hold: number; newTurn: false }> => {
     if (entry.silent && !entry.remoteOwner && !watchReports?.matches(entry.parentSessionId, entry.sessionId) && await parentIsBusy(entry)) {
-      return { hold: Math.min(waitCheckMs, BUSY_PARENT_RECHECK_MS), newTurn: false };
+      if (!await statusDelivery.joinWaitingAnswer(entry, title, records, report)) return { hold: Math.min(waitCheckMs, BUSY_PARENT_RECHECK_MS), newTurn: false };
     }
     const message = entry.outgoing
       ?? buildDispatchResultMessage({ sessionId: entry.sessionId, title, ...combinedOutcome(turnsAfter(records, entry, entry.targetIdleId), entry, '') });
-    if (!message.metadata.assignment && entry.targetIdleId) message.metadata.assignment = measureAssignment(records, entry.targetIdleId);
-    if (entry.closing) await persist([entry.id]);
+    const assignment = message.metadata.assignment ?? (entry.targetIdleId && measureAssignment(records, entry.targetIdleId));
+    if (assignment) message.metadata.assignment = assignment;
+    if (entry.closing || entry.unsent) {
+      delete entry.unsent;
+      await persist([entry.id]);
+    }
     const result = await deliver(entry, message);
     if (result === 'aborted') return 'aborted' as const;
     nothingRunsSince.delete(entry.id);
@@ -490,7 +494,7 @@ export function createDispatchResultsRuntime({
       }
       await persist([entry.id]);
     }
-    return sendFollowed(entry, watched.title, watched.records);
+    return sendFollowed(entry, watched.title, watched.records, watched.report);
   };
 
   const releaseWhileRunning = async (entry: DispatchEntry, { title, active }: Extract<WatchedSession, { kind: 'running' }>) => {
@@ -566,6 +570,7 @@ export function createDispatchResultsRuntime({
       }
 
       let waiting = false;
+      let resume = false;
       if (watched.kind === 'ended') {
         for (const entry of sendable(sessionId).filter((candidate) => candidate.follow)) {
           let deliveries = 0;
@@ -586,6 +591,7 @@ export function createDispatchResultsRuntime({
             }
             break;
           }
+          if (deliveries === MAX_FOLLOWED_DELIVERIES && entries.has(entry.id) && (entry.waiting || entry.afterIdleId !== watched.newestIdleId)) resume = true;
         }
       }
 
@@ -621,6 +627,7 @@ export function createDispatchResultsRuntime({
         await persist(group.map(({ entry }) => entry.id));
         console.log(`[dispatch-results] delivered the ${outcome.state} result of ${sessionId} to ${entry.parentSessionId}`);
       }
+      if (resume) return arm(sessionId, 0);
       scheduleNext(sessionId, holdMs);
       if (!waiting) {
         settleChecks.delete(sessionId);

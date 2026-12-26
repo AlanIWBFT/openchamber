@@ -43,7 +43,7 @@ const assistant = (text, created, extra = {}) => ({
   time: { created, completed: created + 1 },
   ...extra,
 });
-const idle = (outcome, created) => ({ type: 'idle', id: `msg_i${created}`, outcome, time: { created } });
+const idle = (outcome, created, error) => ({ type: 'idle', id: `msg_i${created}`, outcome, time: { created }, error });
 const user = (created) => ({ type: 'user', id: `msg_u${created}`, text: 'go', time: { created } });
 const compaction = (created) => ({ type: 'compaction', id: `msg_c${created}`, status: 'completed', reason: 'manual', time: { created } });
 
@@ -152,10 +152,11 @@ const createOpenCode = () => {
   return { state, fetchImpl };
 };
 
-const createRuntime = async ({ dataDir, openCode = createOpenCode(), ...overrides } = {}) => {
+const createRuntime = async ({ dataDir, openCode = createOpenCode(), isConnected, ...overrides } = {}) => {
   const directory = dataDir ?? await makeDataDir();
   const listeners = { event: [], status: [] };
   const globalEventHub = {
+    isConnected,
     subscribeEvent: (listener) => { listeners.event.push(listener); return () => {}; },
     subscribeStatus: (listener) => { listeners.status.push(listener); return () => {}; },
   };
@@ -239,24 +240,25 @@ describe('readDispatchOutcome', () => {
   });
 
   it('matches the turn by record order when the baseline is known, whatever the clocks say', () => {
-    // OpenCode's clock lags OpenChamber's: every record looks older than the
-    // dispatch at 1000, yet a newer idle record than the baseline ended the turn.
+    // OpenCode's clock lags the dispatch at 1000. A newer idle than the baseline ended the turn.
     const records = [idle('succeeded', 30), assistant('Done on the remote', 20), user(15), idle('succeeded', 5), assistant('older', 4)];
     expect(readDispatchOutcome(records, 1000, 'msg_i5')).toEqual({ state: 'completed', text: 'Done on the remote', errorMessage: '' });
-    // The baseline is still the newest idle record: the turn has not ended.
     expect(readDispatchOutcome([idle('succeeded', 5), assistant('older', 4)], 1000, 'msg_i5')).toBeNull();
-    // A session with no run before the dispatch: its first idle record ends the turn.
-    expect(readDispatchOutcome([idle('succeeded', 30), assistant('first', 20), user(15)], 1000, null))
-      .toEqual({ state: 'completed', text: 'first', errorMessage: '' });
-    // A reply from before the baseline is never this turn's answer.
-    expect(readDispatchOutcome([idle('succeeded', 30), user(15), idle('succeeded', 5), assistant('older', 4)], 1000, 'msg_i5'))
-      .toEqual({ state: 'completed', text: '', errorMessage: '' });
+    expect(readDispatchOutcome([idle('succeeded', 30), assistant('first', 20), user(15)], 1000, null)).toEqual({ state: 'completed', text: 'first', errorMessage: '' });
+    for (const boundary of [idle('succeeded', 5), { id: 'msg_i5' }]) {
+      expect(readDispatchOutcome([idle('succeeded', 30), user(15), boundary, assistant('older', 4)], 1000, 'msg_i5')).toEqual({ state: 'completed', text: '', errorMessage: '' });
+    }
   });
 
-  it('reports a failed and a stopped turn as their states', () => {
-    expect(readDispatchOutcome([idle('failed', 30), assistant('', 20, { error: { type: 'APIError', message: 'rate limited' } })], 10))
-      .toEqual({ state: 'error', text: '', errorMessage: 'rate limited' });
-    expect(readDispatchOutcome([idle('interrupted', 30), assistant('half', 20)], 10)?.state).toBe('cancelled');
+  it('keeps the assistant fallback for old or unrecognized failures and ignores limits on other outcomes', () => {
+    const reply = assistant('', 20, { error: { type: 'APIError', message: 'rate limited' } });
+    for (const error of [undefined, { type: 42 }, { type: 'provider.invalid-request', message: 'private detail' }]) {
+      expect(readDispatchOutcome([idle('failed', 30, error), reply], 10)).toEqual({ state: 'error', text: '', errorMessage: 'rate limited' });
+    }
+    const limit = { type: 'provider.quota', message: 'private detail' };
+    expect(readDispatchOutcome([idle('failed', 30, limit), reply], 10)?.errorMessage).toBe('Provider quota exhausted.');
+    expect(readDispatchOutcome([idle('interrupted', 30, limit), assistant('half', 20)], 10)).toEqual({ state: 'cancelled', text: 'half', errorMessage: '' });
+    expect(readDispatchOutcome([idle('succeeded', 30), assistant('Recovered', 25), reply], 10)).toEqual({ state: 'completed', text: 'Recovered', errorMessage: '' });
   });
 
   it.each([['the baseline', 1_000, 'msg_i5'], ['the time of the dispatch', 10, undefined]])('looks past a compaction of the idle session, matching by %s', (_by, dispatchedAt, baseline) => {
@@ -347,6 +349,44 @@ describe('a lead whose reports are batched', () => {
     await reported(1);
     expect(watch.read('ses_parent', {}).events[0].text.split('\n')).toContain(`Context: 42k${suffix}`);
     expect(openCode.fetchImpl.mock.calls.filter(([url]) => new URL(url).searchParams.get('type') === 'compaction')).toHaveLength(reads);
+  });
+
+  it.each(['needs-decision', 'waiting', 'parent reply', 'pending decision'])('recovers %s after a failed turn and a lost acknowledgement', async (kind) => {
+    let connected = false;
+    const { runtime, openCode, dataDir, watch, child, listeners, sent } = await start({ isConnected: () => connected, retryDelayMs: () => 60_000 });
+    runtime.start();
+    await child('ses_child');
+    const { records, sessions, synthetic } = openCode.state;
+    const reply = kind === 'parent reply';
+    const decision = kind === 'needs-decision' || kind === 'pending decision';
+    if (reply) await runtime.noteParentMessage({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 20, prompt: { id: 'msg_u21' } });
+    records.ses_child.push(user(11), idle('failed', 13, { type: 'output-limit', message: 'private' }), user(21), assistant('Second reply', 22));
+    if (kind !== 'pending decision') records.ses_child.push(idle('succeeded', 23));
+    const report = decision ? { state: 'needs-decision', question: 'Retry?' } : { state: 'waiting', waitingFor: 'build', minutes: 5 };
+    sessions.ses_child.metadata.openchamber.report = { ...report, summary: 'Next step', at: 22, afterIdleId: 'msg_i13' };
+    openCode.state.afterSynthetic = () => { throw new Error('ACK lost'); };
+    connected = true;
+    listeners.status[0]({ type: 'connect' });
+    await vi.waitFor(() => expect(synthetic).toHaveLength(1));
+    runtime.stop();
+    await runtime.flush();
+    if (kind === 'pending decision') records.ses_child.push(idle('succeeded', 23));
+    const next = await createRuntime({ openCode, dataDir, watchReports: watch.reports, now: () => 1_000, waitCheckMs: 10, waitGraceMs: 0 });
+    next.runtime.start();
+    await vi.waitFor(() => expect(next.runtime.pending()[0]?.afterIdleId).toBe('msg_i23'));
+    const events = watch.read('ses_parent', {}).events;
+    expect(events.map(event => event.state)).toEqual(['error', report.state]);
+    expect(synthetic[0]).toMatchObject({ resume: true, metadata: { state: 'error', assignment: { id: 'msg_u11' } }, text: expect.stringContaining('Output token limit reached.') });
+    expect(synthetic[0].text).not.toContain('Second reply');
+    expect(synthetic[0].metadata.wakesLead).toBeUndefined();
+    const [first, replay] = syntheticPosts(openCode);
+    expect(replay).toMatchObject({ id: first.id, text: first.text, resume: true });
+    if (!decision) await vi.waitFor(() => expect(synthetic.at(-1)).toMatchObject({ sessionID: 'ses_child', metadata: { reason: 'nothing-runs' } }));
+    const direct = synthetic.filter(note => note.sessionID === 'ses_parent');
+    expect(direct).toHaveLength(decision || reply ? 2 : 1);
+    if (decision || reply) expect(direct[1]).toMatchObject({ resume: true, metadata: { status: report.state, assignment: { id: 'msg_u21' } },
+      text: expect.stringContaining(decision ? 'Question: Retry?' : 'Second reply') });
+    expect(sent).toEqual([]);
   });
 
   it('releases the batch when the tracked sessions stop, even while a native subagent runs', async () => {
@@ -1282,14 +1322,23 @@ describe('dispatch results runtime', () => {
     expect(runtime.pending()).toEqual([expect.objectContaining({ follow: true, afterIdleId: 'msg_i21' })]);
   });
 
-  it('keeps a failed turn in the report when a later one succeeded before the read', async () => {
+  it.each([
+    ['missing', undefined], ['unanchored', { state: 'needs-decision', summary: 'Unknown turn', at: 20 }],
+    ['done', { state: 'done', summary: 'Done', at: 20, afterIdleId: 'msg_i13' }],
+    ['on the failed turn', { state: 'needs-decision', summary: 'Superseded', at: 12, afterIdleId: 'msg_i5' }],
+    ['a wait ended by another failure', { state: 'waiting', summary: 'Building', waitingFor: 'build', minutes: 5, at: 20, afterIdleId: 'msg_i13' }],
+  ])('keeps a failure with a later success when the report is %s', async (_, report) => {
     const { runtime, openCode } = await createRuntime();
-    openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
+    openCode.state.unreported.add('ses_child');
+    openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent', report } };
     openCode.state.records.ses_child.push(idle('succeeded', 5), assistant('', 12, { error: { message: 'timed out' } }), idle('failed', 13), assistant('Recovered', 20), idle('succeeded', 21));
+    openCode.state.active.ses_parent = { type: 'running' };
+    if (report?.state === 'waiting') openCode.state.records.ses_child.push(idle('failed', 30, { type: 'provider.quota', message: 'Quota' }));
     await runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 10, afterIdleId: 'msg_i5' });
     await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
-    expect(openCode.state.synthetic[0].text).toContain('The session failed: timed out');
-    expect(openCode.state.synthetic[0].text).toContain('Recovered');
+    expect(openCode.state.synthetic[0].text).toContain('The session failed: timed out\n\nRecovered');
+    if (report?.state === 'waiting') expect(openCode.state.synthetic[0].text).toContain('Provider quota exhausted.');
+    expect(openCode.state.synthetic[0].metadata.status).toBeUndefined();
   });
 
   const answeredFollowers = (count, parentSessionId = 'ses_lead') => Array.from({ length: count }, (_, index) => ({
@@ -2895,10 +2944,11 @@ describe('dispatch results runtime', () => {
       const { end, sentTo, reaches, openCode, emit, runtime } = await start();
       end(waitingOnVerify, 'Started verify');
       await reaches('ses_parent', 1);
-      openCode.state.records.ses_child.push(assistant('', 5_000, { error: { message: 'SIGKILL' } }), idle('failed', 5_001));
+      const truncated = [4_996, 4_998, 5_000].map((at) => assistant(`Partial ${at}`, at, { finish: 'length' }));
+      openCode.state.records.ses_child.push(...truncated, idle('failed', 5_001, { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' }));
       emit({ type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'idle' } } });
       await reaches('ses_parent', 2);
-      expect(sentTo('ses_parent')[1]).toMatchObject({ resume: true, metadata: { state: 'error' }, text: expect.stringContaining('The session failed: SIGKILL') });
+      expect(sentTo('ses_parent')[1]).toMatchObject({ resume: true, metadata: { state: 'error' }, text: expect.stringContaining('The session failed: Output token limit reached.\n\nIts last reply:\nPartial 5000') });
       expect(runtime.pending()).toEqual([expect.not.objectContaining({ waiting: expect.anything() })]);
     });
 
@@ -3121,16 +3171,21 @@ describe('dispatch results runtime', () => {
     });
   });
 
-  it('says a failed turn failed, also when a later turn it is sent with succeeded', async () => {
+  it.each([false, true])('combines failures with later answers unless a decision separates them (decision: %s)', async (decision) => {
     const { runtime, openCode } = await createRuntime();
     openCode.state.sessions.ses_child.metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
     openCode.state.records.ses_child.push(assistant('', 12, { error: { message: 'SIGKILL' } }), idle('failed', 13), assistant('The net runs alone', 20), idle('succeeded', 21));
+    if (decision) {
+      openCode.state.sessions.ses_child.metadata.openchamber.report = { state: 'needs-decision', summary: 'Blocked', question: 'Retry?', at: 20, afterIdleId: 'msg_i13' };
+      openCode.state.records.ses_child.push(idle('failed', 30, { type: 'provider.quota', message: 'Quota' }));
+    }
     await runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 10, afterIdleId: null });
-    await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
+    await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(decision ? 3 : 1));
     const [note] = openCode.state.synthetic;
     expect(note.metadata.state).toBe('error');
     expect(note.text).toContain('state="error"');
-    expect(note.text).toContain('The session failed: SIGKILL\n\nThe net runs alone');
+    if (!decision) expect(note.text).toContain('The session failed: SIGKILL\n\nThe net runs alone');
+    else expect(openCode.state.synthetic.map(({ text }) => text)).toEqual(['SIGKILL', 'Question: Retry?\n\nThe net runs alone', 'Provider quota exhausted.'].map(text => expect.stringContaining(text)));
   });
 
   it('records the answer in an archived parent without waking it', async () => {
@@ -3238,7 +3293,7 @@ describe('dispatch results runtime', () => {
     await run.runtime.flush();
     records.ses_child.push(idle('succeeded', 5),
       user(11), assistant('First answer', 12), idle('succeeded', 13),
-      user(21), assistant('', 22, { error: { message: 'Other failure' } }), idle('failed', 23),
+      user(21), idle('failed', 23, { type: 'provider.quota', message: 'private detail', response: { body: 'private body' } }),
       user(31), user(32), assistant('Shared answer', 33), idle('succeeded', 34),
       user(41), assistant('Owner only', 42), idle('succeeded', 43));
     const next = await createRuntime({ openCode, dataDir });
@@ -3246,8 +3301,9 @@ describe('dispatch results runtime', () => {
     await vi.waitFor(() => expect(next.runtime.pending()).toMatchObject([{ parentSessionId: 'ses_owner', afterIdleId: 'msg_i43' }]));
     const replies = (parent) => synthetic.filter((message) => message.sessionID === parent);
     expect(replies('ses_other')).toMatchObject([{
-      text: expect.stringContaining('Other failure'), metadata: { state: 'error', assignment: { id: 'msg_u21', ended: 23 } },
+      text: expect.stringContaining('The session failed: Provider quota exhausted.\n</openchamber-session>'), metadata: { state: 'error', assignment: { id: 'msg_u21', ended: 23 } },
     }]);
+    expect(JSON.stringify(synthetic)).not.toContain('private');
     expect(replies('ses_peer')).toMatchObject([
       { text: expect.stringContaining('First answer'), metadata: { assignment: { id: 'msg_u11', ended: 13 } } },
       { text: expect.stringContaining('Shared answer') },
@@ -3599,94 +3655,41 @@ describe('dispatch results runtime', () => {
   });
 
   it('gates startup reconcile until hub connect, resets retry backoff on connect, and preserves intentional holdMs timers', async () => {
-    const dataDir = await makeDataDir();
-    const seed = await createRuntime({ dataDir });
-    seed.openCode.state.active.ses_child = { type: 'running' };
+    const seed = await createRuntime({ isConnected: () => false });
     await seed.runtime.register({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 10 });
     seed.runtime.stop();
     await seed.runtime.flush();
-
     const openCode = createOpenCode();
     openCode.state.records.ses_child.push(user(11), assistant('Recovered', 12), idle('succeeded', 13));
     let connected = false;
-    const statusListeners = [];
-    const hub = {
-      isConnected: () => connected,
-      subscribeEvent: () => () => {},
-      subscribeStatus: (listener) => { statusListeners.push(listener); return () => {}; },
-    };
-
-    const failFirst = openCode.fetchImpl;
-    let failCount = 1;
-    const wrappedFetch = vi.fn(async (url, init) => {
-      if (failCount > 0 && String(url).includes('/api/session/active')) {
-        failCount -= 1;
-        return new Response('unavailable', { status: 503 });
-      }
-      return failFirst(url, init);
-    });
-
-    const runtime = createDispatchResultsRuntime({
-      globalEventHub: hub,
-      buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
-      getOpenCodeAuthHeaders: () => ({}),
-      dataDir,
-      fetchImpl: wrappedFetch,
-      quietMs: 0,
-      retryDelayMs: () => 60_000,
-      settleRecheckMs: 10,
-    });
-    runtimes.push(runtime);
+    const { runtime, listeners } = await createRuntime({ dataDir: seed.dataDir, openCode, isConnected: () => connected, retryDelayMs: () => 60_000 });
     runtime.start();
     await runtime.load();
     for (let tick = 0; tick < 10; tick += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(openCode.fetchImpl).not.toHaveBeenCalled();
 
-    expect(wrappedFetch).not.toHaveBeenCalled();
-
-    // First connect hits the 503 and enters a 60s retry backoff.
+    // The first connect hits a 503. The next connect clears the 60s backoff.
     connected = true;
-    for (const listener of statusListeners) listener({ type: 'connect' });
-    await vi.waitFor(() => expect(wrappedFetch).toHaveBeenCalledTimes(1));
+    openCode.state.activeFails = true;
+    listeners.status[0]({ type: 'connect' });
+    await vi.waitFor(() => expect(openCode.fetchImpl).toHaveBeenCalledTimes(1));
     expect(openCode.state.synthetic).toEqual([]);
 
-    // Second connect clears the 60s retry backoff timer and delivers immediately.
-    for (const listener of statusListeners) listener({ type: 'connect' });
+    openCode.state.activeFails = false;
+    listeners.status[0]({ type: 'connect' });
     await vi.waitFor(() => expect(openCode.state.synthetic).toHaveLength(1));
     expect(openCode.state.synthetic[0].text).toContain('Recovered');
 
-    // Intentional holdMs wait timer (no failure) must NOT be clobbered on reconnect.
-    const holdDir = await seedUnreported({ sessionId: 'ses_held' });
-    const holdOpenCode = createOpenCode();
+    const { runtime: holdRuntime, listeners: held, openCode: holdOpenCode } = await createRuntime({ dataDir: await seedUnreported({ sessionId: 'ses_held' }), waitCheckMs: 60_000 });
     holdOpenCode.state.unreported.add('ses_held');
     holdOpenCode.state.jobs = [{ id: 'sh_verify', kind: 'shell', sessionID: 'ses_held', status: 'running', command: 'bun run verify', time: { started: 1 } }];
-    holdOpenCode.state.sessions.ses_held = {
-      title: 'Held',
-      metadata: { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } },
-      permissions: [{ action: 'openchamber_report', resource: '*', effect: 'allow' }],
-    };
+    holdOpenCode.state.sessions.ses_held = { title: 'Held', metadata: { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } } };
     holdOpenCode.state.records.ses_held = [user(1), assistant('Working', 2), idle('succeeded', 3)];
-    const holdStatusListeners = [];
-    const holdHub = {
-      isConnected: () => true,
-      subscribeEvent: () => () => {},
-      subscribeStatus: (listener) => { holdStatusListeners.push(listener); return () => {}; },
-    };
-    const holdRuntime = createDispatchResultsRuntime({
-      globalEventHub: holdHub,
-      buildOpenCodeUrl: (fetchPath) => `http://opencode.test${fetchPath}`,
-      getOpenCodeAuthHeaders: () => ({}),
-      dataDir: holdDir,
-      fetchImpl: holdOpenCode.fetchImpl,
-      quietMs: 0,
-      waitCheckMs: 60_000,
-    });
-    runtimes.push(holdRuntime);
     holdRuntime.start();
     await vi.waitFor(() => expect(holdRuntime.pending()[0]?.held?.bodies).toEqual(['Working']));
     await holdRuntime.flush();
     const callsBeforeReconnect = holdOpenCode.fetchImpl.mock.calls.length;
-
-    for (const listener of holdStatusListeners) listener({ type: 'connect' });
+    held.status[0]({ type: 'connect' });
     for (let tick = 0; tick < 10; tick += 1) await new Promise((resolve) => setImmediate(resolve));
     // Reconnect must not immediately re-tick the held session whose 60s holdMs timer is active.
     expect(holdOpenCode.fetchImpl.mock.calls.length).toBe(callsBeforeReconnect);

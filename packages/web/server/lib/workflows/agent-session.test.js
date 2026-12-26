@@ -699,6 +699,17 @@ describe('a pool worker turn that ends while its background command runs', () =>
     expect(opencode.state.cancelled).toEqual([]);
   });
 
+  it('passes only the final turn and its safe limit reason to the squad', async () => {
+    const opencode = createFakeOpenCode();
+    opencode.endTurn('Earlier reply', 'failed');
+    opencode.state.records[1].error = { type: 'unknown', message: 'Earlier failure' };
+    opencode.state.records.unshift({ id: 'idle_2', type: 'idle', time: { created: Date.now() }, outcome: 'failed',
+      error: { type: 'provider.model-budget-limit', message: 'private detail', response: { body: 'private body' } } });
+    const { seen } = follow(opencode);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen.outcome).toEqual({ state: 'error', text: '', errorMessage: 'Model spend limit reached.', idleId: 'idle_2' });
+  });
+
   it.each([['failed', 'error'], ['interrupted', 'cancelled']])('cancels the running command of a turn that ended as %s, and holds until it is gone', async (ending, state) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const opencode = createFakeOpenCode();

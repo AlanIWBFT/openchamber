@@ -5,6 +5,7 @@ export const idleRecordSchema = z.object({
   id: z.string().min(1),
   type: z.literal('idle'),
   outcome: z.enum(['succeeded', 'failed', 'interrupted']),
+  error: z.object({ type: z.string() }).optional().catch(undefined),
   time: z.object({ created: amount }),
 });
 export const assignmentSchema = z.object({
