@@ -128,9 +128,9 @@ constructor retains its existing `Object.assign` behavior.
   status*); the calling session comes from OpenCode, never from the payload. `session.archive` archives only
   such a session of the caller (`403` for any other), so an agent never
   archives the user's sessions. Its description states what it can do and
-  sets no workflow; when to clean up is the lead rules' call
-  (`../session-lead/guidance.ts`). `lead.brief` and
+  leaves cleanup timing to `../session-lead/guidance.ts`. `lead.brief`,
   `lead.digest`, `lead.decisions` and `lead.team` go to `../session-lead/` (`leadActions`).
+  `lead.team` gets the calling step's window from `ControlOptions` and the lead's Goal from its authorization read.
   The user reads `lead.overview` and `lead.readBrief`, requests `lead.refreshOverview` while viewing
   it and opts into independent review through `lead.strategy`.
 - `interrupt-child.ts` handles `session.interrupt` for the current turn of a local

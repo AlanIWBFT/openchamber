@@ -5,7 +5,8 @@ import { answeredAfter, applyDigestChanges, DIGEST_SECTIONS, digestForLead, dige
 import type { AppliedDigest, LeadDigest } from './metadata.js';
 import type { createDirections } from './directions.js';
 import type { MetadataDecider, SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
-import type { ControlInput } from '../openchamber-control/contracts.js';
+import type { ControlInput, ControlOptions } from '../openchamber-control/contracts.js';
+import { parseGoalMetadata } from '../session-goal/runtime.js';
 import type { LeadBriefStore } from './brief-store.js';
 import { decisionInput, pageInput, replySchema, type LeadJournal } from './journal.js';
 import { answeredKey } from './metadata.js';
@@ -15,7 +16,7 @@ import type { createStrategy } from './strategy.js';
 import type { createTeamStatus } from './team-status.js';
 import type { createPoolStore } from '../pools/store.js';
 import { createKeyedSerializer } from '../shared/keyed-serializer.js';
-import { isBoolean } from '../shared/guards.js';
+import { isBoolean, isRecord, isSafeInteger } from '../shared/object-guards.js';
 
 type Projection = ReturnType<ReturnType<typeof createLeadOverview>['overview']> & {
   strategy: ReturnType<ReturnType<typeof createStrategy>['state']>;
@@ -26,6 +27,20 @@ interface LeadSession {
   metadata: SessionMetadata | null | undefined;
   directory: string;
 }
+
+const leadGoal = (session: LeadSession) => {
+  const goal = parseGoalMetadata(session);
+  const namespace = session.metadata?.openchamber;
+  if (!goal || !isRecord(namespace) || !isRecord(namespace.goal)) return null;
+  const stored = namespace.goal;
+  const tokenBudget = isSafeInteger(goal.tokenBudget) && goal.tokenBudget > 0 ? goal.tokenBudget : null;
+  const tokensUsed = isSafeInteger(stored.tokensUsed) && stored.tokensUsed >= 0 ? stored.tokensUsed : null;
+  return {
+    status: goal.status, tokenBudget, tokensUsed,
+    tokensRemaining: tokenBudget !== null && tokensUsed !== null ? Math.max(0, tokenBudget - tokensUsed) : null,
+    updatedAt: isSafeInteger(stored.updatedAt) && stored.updatedAt >= 0 ? stored.updatedAt : null,
+  };
+};
 
 export interface LeadActionDependencies {
   readPool: ReturnType<typeof createPoolStore>['details'];
@@ -312,7 +327,7 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
     return { sessionId: session.id, avatar: { icon, color } };
   };
 
-  const execute = async (action: string, input: LeadActionInput, contextSessionId: string | null, anchor?: string) => {
+  const execute = async (action: string, input: LeadActionInput, contextSessionId: string | null, anchor?: string, contextWindow?: ControlOptions['contextWindow']) => {
     if (action === 'lead.publish') {
       if (!anchor || !contextSessionId || input.sessionId !== undefined) throw createError('Call lead.publish without a target from the lead itself', 403);
       const session = await requireLead(contextSessionId);
@@ -325,9 +340,10 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
       const session = await requireLead(contextSessionId);
       if (input.compact !== undefined && !isBoolean(input.compact)) throw createError('compact must be a boolean', 400);
       const team = await readTeam(session.id, readLead(session.metadata)?.digest);
-      if (!input.compact) return team;
+      const resources = { ...team.resources, contextWindow: contextWindow ?? null, leadGoal: leadGoal(session) };
+      if (!input.compact) return { ...team, resources };
       const members = team.members.filter(({ state, stalled }) => stalled || state === 'blocked' || state === 'failed' || state === 'needs-decision' || state === 'unknown');
-      return { ...team, members, membersOmitted: team.members.length - members.length };
+      return { ...team, resources, members, membersOmitted: team.members.length - members.length };
     }
     if (action === 'lead.poolDetails') {
       if (contextSessionId) throw createError('Only the user reads squad details by session', 403);

@@ -634,6 +634,13 @@ a card's progress to its row (`packages/web/opencode-server/DOCUMENTATION.md`).
 
 ## Security invariants
 
+- Only `openchamber` calling `lead.team` (also `team`) sends `contextWindow`
+  beside `input`. Managed and external plugins copy the initiating step's
+  `Tool.Context` fields through `readWindow`. The authenticated callback repeats
+  that projection for the calling session, message and call. Tool arguments
+  cannot supply the snapshot. An older loaded plugin leaves the window unknown
+  until OpenCode loads the regenerated plugin.
+
 - `session.interrupt` takes only `sessionId`. The local control service
   checks the direct owner against the calling session from OpenCode.
   Squad workers cannot invoke the action.

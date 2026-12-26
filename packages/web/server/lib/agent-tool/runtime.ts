@@ -67,7 +67,7 @@ import { KNOWLEDGE_TOOL_DESCRIPTION, PLAN_SAVE_NOTE_HELPER } from './knowledge-g
 import { controlErrorFields } from '../openchamber-control/error.js';
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import type { ControlOptions, createOpenChamberControlService } from '../openchamber-control/service.js';
-import { callContext, type AgentToolPayload } from './call-context.js';
+import { callContext, TEAM_WINDOW, type AgentToolPayload } from './call-context.js';
 export type { AgentToolPayload } from './call-context.js';
 import type { Application, ExpressFactory, Request } from '../shared/http-contracts.js';
 import { WEB_PARAMETER_NAMES, WEB_TOOL_DESCRIPTION } from './browser-tool-contract.js';
@@ -518,11 +518,11 @@ ${secretRun ? SECRET_RUN_PERMISSION : ''}${answers ? answerWaitSetup(answers.wai
               authorization: "Bearer " + token,
               "content-type": "application/json",
             },
-            // OpenCode 2 no longer hands a tool its session directory, so the
-            // session id goes over instead and OpenChamber resolves the
-            // directory on its own side. The signal fires when the session is
-            // aborted, so the OpenChamber side stops the action too.
-            body: JSON.stringify({ input: args, sessionID: context.sessionID, messageID: context.messageID, callID: context.id, ${carriesClaim ? 'poolFence, ' : ''}tool: ${JSON.stringify(name)} }),
+            // OpenChamber resolves the directory from the session id.
+            body: JSON.stringify({
+              input: args, sessionID: context.sessionID, messageID: context.messageID, callID: context.id,
+              ${carriesClaim ? 'poolFence, ' : ''}tool: ${JSON.stringify(name)}, ${name === 'openchamber' ? TEAM_WINDOW : ''}
+            }),
             signal: ${answers ? 'waitSignal' : 'context.signal'},${answers ? ANSWER_FETCH_TIMEOUT : ''}
           })${name === 'openchamber_render' ? REPORT_RENDER_ACCEPTED : ''}
           const content = (await response.text()).trim()

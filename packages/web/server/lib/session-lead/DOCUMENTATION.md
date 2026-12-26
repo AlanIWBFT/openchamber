@@ -121,11 +121,16 @@ entries (`../session-knowledge/`), the control service routes the actions
 - `agents` counts descendants, `activeAgents` those observed running and `unknownActive`
   those unsettled and unobserved. `activeMs` includes the lead and counts overlapping
   activity once. `complete: false` flags an incomplete index or live roster.
-- `resources.leadContext` and member `context` give the last measured local
-  step at `observedAt` in Unix ms. `inputTokens` includes cache reads and
-  writes. `tokens` also includes output and reasoning. Both describe that
-  step before later tool results. A remote session, an unseen or incomplete
-  sample, compaction, a failed step or a stream gap leaves null until measured.
+- `resources.leadContext` and member `context` describe the last measured local step at `observedAt` in Unix ms.
+  `inputTokens` includes cache reads and writes. `tokens` adds output and reasoning. Both exclude later tool results.
+  Remote, missing or incomplete samples return null. Compaction, failed steps and stream gaps clear local samples.
+- `resources.contextWindow` follows the step that called the tool, even for delayed Code Mode work. Without a snapshot it is null.
+  `inputLimit` is the resolved input window. `estimatedPromptTokens` is the estimate before request hooks.
+  `autoCompact` gives the switch. `compactionThreshold` is a policy trigger, never a hard input limit.
+  Unknown numbers and disabled thresholds are omitted. The last measurement may describe a different model.
+- `resources.leadGoal` gives only the caller's stored `status`, `tokenBudget`, `tokensUsed`, `tokensRemaining` and `updatedAt` (Unix ms).
+  Goal accounts by segment at idle and limits automatic continuation in that session. Team usage accumulates separately.
+  Missing goals and unavailable values return null. Remaining tokens require both counters and stop at zero. Live work may still be uncounted.
 - First match wins: `blocked` by a request or wait needing an answer, `working`,
   `waiting`, a report since the latest assignment (`done`, `failed`,
   `needs-decision`), `unknown`, then `idle`. A failed turn without a status
@@ -138,11 +143,6 @@ entries (`../session-knowledge/`), the control service routes the actions
 - `lastProgressAt` uses observed usage updates, falling back to report or idle
   time after restart. Squad `waiting` lists 20 tasks and `waitingOmitted`
   counts the rest.
-
-### Why context comes from the local stream
-
-The step reports usage without its model limits. A catalog read could describe
-a different model, and loading each session's history would slow a team read.
 
 ### Why an outdated summary stays visible
 

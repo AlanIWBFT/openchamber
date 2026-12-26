@@ -1,8 +1,14 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import crypto from 'node:crypto';
+import fs, { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import express from 'express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createAgentToolRuntime } from '../agent-tool/runtime.js';
 import { translateWireEvent } from '../event-stream/translate-v2.js';
+import { createOpenChamberControlService } from '../openchamber-control/service.js';
+import { createOpenCodeSessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
 import { createSessionRuntime } from '../opencode/session-runtime.js';
 import { claim, create } from '../pools/queue.js';
 import { poolStatus } from '../pools/status.js';
@@ -30,7 +36,7 @@ afterEach(async () => {
 });
 
 const child = (id, extra = {}) => ({ id, parentID: owner, kind: 'operator-child', title: id, leadDirectory: null, created: 1, idle: 0, tokens: 10, cost: 1, ...extra });
-const start = async ({ rows = [], waits = [], pools = [], delegations = [], ready = true, connect = true, lead = {} } = {}) => {
+const start = async ({ rows = [], waits = [], pools = [], delegations = [], ready = true, connect = true, lead = {}, readSessionMetadata } = {}) => {
   const state = { ready };
   const all = [{ id: owner, parentID: null, kind: null, title: 'Lead', leadDirectory: dataDir, tokens: 1000, cost: 50, ...lead }, ...rows];
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: {} })));
@@ -40,7 +46,7 @@ const start = async ({ rows = [], waits = [], pools = [], delegations = [], read
     listPools: () => [], readWatch: () => [], isQuiet: () => false,
     entries: () => all, complete: () => state.ready, ready: async () => state.ready, indexed: (id) => all.find((row) => row.id === id) ?? null,
     resolveSessionDirectory: async () => dataDir,
-    readSessionMetadata: async (id) => (id === owner ? { openchamber: { lead: { at: 1 } } } : {}),
+    readSessionMetadata: readSessionMetadata ?? (async (id) => (id === owner ? { openchamber: { lead: { at: 1 } } } : {})),
     buildOpenCodeUrl: (route) => `http://localhost${route}`, getOpenCodeAuthHeaders: () => ({}),
     listLeads: async () => [{ id: owner, directory: dataDir }], pendingRequests: () => ({}),
     readInstanceSettings: async () => ({ leadsAutoCompact: false }),
@@ -173,7 +179,7 @@ it('reads the latest local step without fetching, and requires a new measurement
   const tokens = { input: 11, output: 3, reasoning: 4, cache: { read: 20, write: 2 } };
   const sample = { tokens: 40, inputTokens: 33, observedAt: NOW };
   fetch.mockClear();
-  expect((await read()).resources.leadContext).toBeNull();
+  expect((await read()).resources).toMatchObject({ leadContext: null, contextWindow: null, leadGoal: null });
   wire(owner, 'session.step.ended', tokens);
   wire('ses_a', 'session.step.ended', tokens);
   vi.setSystemTime(NOW + 100);
@@ -184,8 +190,10 @@ it('reads the latest local step without fetching, and requires a new measurement
   wire('ses_a', 'session.deleted', undefined, node.id);
   expect((await member('ses_a')).context).toEqual(sample);
   expect(sessions.getSessionContextSnapshot()).not.toHaveProperty('ses_a');
-  const compact = await server.actions.execute('lead.team', { compact: true }, owner);
-  expect(compact.resources.leadContext).toEqual(sample);
+  const contextWindow = { autoCompact: true, inputLimit: 100, compactionThreshold: 90, estimatedPromptTokens: 52 };
+  const compact = await server.actions.execute('lead.team', { compact: true }, owner, undefined, contextWindow);
+  expect(compact.resources).toMatchObject({ leadContext: sample, contextWindow });
+  expect((await read()).resources.contextWindow).toBeNull();
   expect(compact.members.map(m => m.machine)).toEqual([node.id]);
   wire('ses_a', 'session.compaction.ended');
   expect((await member('ses_a')).context).toBeNull();
@@ -309,4 +317,97 @@ it('says its answer is incomplete before the index is ready and refuses a sessio
   expect(await read()).toMatchObject({ complete: false, totals: { unknown: 1, idle: 0 } });
   await expect(server.actions.execute('lead.team', {}, 'ses_a')).rejects.toMatchObject({ status: 409 });
   await expect(server.actions.execute('lead.team', { sessionId: owner }, null)).rejects.toMatchObject({ status: 400 });
+});
+
+it('binds full and compact resources to the authenticated plugin call and its single Lead metadata read', async ({ onTestFinished }) => {
+  const app = express();
+  const listener = await new Promise((resolve) => {
+    const http = app.listen(0, '127.0.0.1', () => resolve(http));
+  });
+  onTestFinished(() => new Promise((resolve) => listener.close(resolve)));
+  const port = listener.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const goal = { id: 'private-id', objective: 'private-text', statusReason: 'private-reason', status: 'paused', tokenBudget: 200, tokensUsed: 14, updatedAt: 90 };
+  app.get('/api/session/:id', (req, res) => {
+    const openchamber = req.params.id === owner ? { lead: { at: 1 }, goal } : { goal: { ...goal, tokensUsed: 99 } };
+    res.json({ data: { id: req.params.id, metadata: { openchamber } } });
+  });
+  const metadata = createOpenCodeSessionMetadata({ buildOpenCodeUrl: () => origin, getOpenCodeAuthHeaders: () => ({}) });
+  const localFetch = globalThis.fetch;
+  await start({ connect: false, rows: [child('ses_other')], readSessionMetadata: metadata.read });
+  const requests = [];
+  const bodies = [];
+  vi.stubGlobal('fetch', async (url, init) => {
+    const target = new URL(url instanceof Request ? url.url : url);
+    requests.push(target.pathname);
+    if (target.origin !== origin) throw new Error('Unexpected network request');
+    if (target.pathname === '/api/openchamber/agent-tool') bodies.push(JSON.parse(init.body));
+    return localFetch(url, init);
+  });
+  const control = createOpenChamberControlService({ leadActions: server.actions });
+  const bridge = createAgentToolRuntime({ crypto, path, fsPromises: fs, instanceDir: dataDir, getActivePort: () => port, executeAction: control.execute });
+  bridge.registerRoutes(app, express);
+  const directory = await bridge.materializePlugin({ includeWeb: false, includeMemory: false });
+  const env = bridge.createChildEnv();
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+  for (const name of ['NO_PROXY', 'no_proxy']) vi.stubEnv(name, '127.0.0.1');
+  onTestFinished(() => vi.unstubAllEnvs());
+  const plugin = await import(pathToFileURL(path.join(directory, 'index.js')).href);
+  const tools = {};
+  const get = vi.fn();
+  await plugin.default.setup({
+    tool: { transform: (edit) => edit({ add: (tool) => { tools[tool.name] = tool; }, remove() {}, namespace() {} }) },
+    session: { hook() {}, get },
+  });
+  const window = { autoCompact: true, inputLimit: 100_002, compactionThreshold: 75_001, estimatedPromptTokens: 51_000 };
+  const call = async (input, context = {}) => {
+    const result = await tools.openchamber.execute(input, {
+      sessionID: owner, messageID: 'msg_step', id: 'call_1', progress() {}, contextWindow: { ...window, unknown: 'private-extra' }, ...context,
+    });
+    expect(JSON.stringify(result)).not.toContain('private-');
+    expect(JSON.stringify(result.metadata)).not.toContain('contextWindow');
+    return JSON.parse(result.content);
+  };
+  const full = await call({ action: 'lead.team' });
+  const compact = await call({ action: 'team', parameters: { compact: true } }, { codemode: true, contextWindow: { autoCompact: false, inputLimit: 42, compactionThreshold: 41 } });
+  expect(requests).toEqual(Array(2).fill(['/api/openchamber/agent-tool', `/api/session/${owner}`]).flat());
+  expect(get).not.toHaveBeenCalled();
+  expect(bodies[0]).toEqual({ input: { action: 'lead.team' }, sessionID: owner, messageID: 'msg_step', callID: 'call_1', tool: 'openchamber', contextWindow: window });
+  expect(bodies[1].contextWindow).toEqual({ autoCompact: false, inputLimit: 42 });
+  expect(full.data.resources).toMatchObject({ contextWindow: window, leadContext: null, tokens: 1010 });
+  expect(full.data.resources.leadGoal).toEqual({ status: 'paused', tokenBudget: 200, tokensUsed: 14, tokensRemaining: 186, updatedAt: 90 });
+  expect(compact.data).toMatchObject({ membersOmitted: 0, resources: { contextWindow: bodies[1].contextWindow, leadGoal: full.data.resources.leadGoal } });
+  expect((await call({ action: 'lead.team' }, { contextWindow: undefined })).data.resources.contextWindow).toBeNull();
+  expect((await call({ action: 'lead.team' }, { contextWindow: { autoCompact: 'false' } })).data.resources.contextWindow).toBeNull();
+  expect((await call({ action: 'lead.team' }, { contextWindow: { autoCompact: true } })).data.resources.contextWindow).toEqual({ autoCompact: true });
+  expect((await call({ action: 'lead.team' }, { sessionID: 'ses_other' })).error.message).toContain('not a lead');
+  for (const input of [{ contextWindow: window }, { parameters: { contextWindow: window } }, { leadGoal: goal }]) {
+    expect(await call({ action: 'lead.team', ...input })).toMatchObject({ ok: false, error: { kind: 'usage' } });
+  }
+  await call({ action: 'lead.brief', typo: true });
+  expect(bodies.at(-1)).not.toHaveProperty('contextWindow');
+  const post = (token, extra) => fetch(env.OPENCHAMBER_AGENT_TOOL_URL, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ ...bodies[0], ...extra }),
+  });
+  expect((await post('wrong')).status).toBe(401);
+  const token = env.OPENCHAMBER_AGENT_TOOL_TOKEN;
+  const filtered = await (await post(token, { contextWindow: { ...window, unknown: 'private-extra', estimatedPromptTokens: -1, inputLimit: 'bad' } })).json();
+  expect(filtered.data.resources.contextWindow).toEqual({ autoCompact: true });
+  const unbound = await (await post(token, { messageID: null })).json();
+  expect(unbound.data.resources.contextWindow).toBeNull();
+});
+
+it.each([
+  [{ status: 'invalid' }, null],
+  [{ tokensUsed: 9 }, { tokenBudget: null, tokensUsed: 9, tokensRemaining: null }],
+  [{ tokenBudget: 0, tokensUsed: 9 }, { tokenBudget: null, tokensUsed: 9, tokensRemaining: null }],
+  [{ tokenBudget: 100, tokensUsed: 0 }, { tokenBudget: 100, tokensUsed: 0, tokensRemaining: 100 }],
+  [{ tokenBudget: 100 }, { tokenBudget: 100, tokensUsed: null, tokensRemaining: null }],
+  [{ tokenBudget: 100, tokensUsed: -1 }, { tokenBudget: 100, tokensUsed: null, tokensRemaining: null }],
+  [{ tokenBudget: 100, tokensUsed: 105 }, { tokenBudget: 100, tokensUsed: 105, tokensRemaining: 0 }],
+])('reports only settled Lead goal counters for %j', async (fields, expected) => {
+  const goal = { id: 'g', objectiveFile: true, status: 'active', ...fields };
+  const { read } = await start({ connect: false, readSessionMetadata: async () => ({ openchamber: { lead: { at: 1 }, goal } }) });
+  expect((await read()).resources.leadGoal).toEqual(expected && { status: 'active', updatedAt: null, ...expected });
 });

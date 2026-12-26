@@ -1,3 +1,4 @@
+import type { Tool } from '@opencode/schema/tool';
 import type { CommandPosition } from '../openchamber-sessions/command-position.js';
 import type { HubCaller } from '../node-self/routes.js';
 import type { HubStanding } from '../client-auth/hub-clients.js';
@@ -13,6 +14,7 @@ export interface ControlOptions {
   contextCallId?: string;
   contextPoolFence?: string;
   contextMessageId?: string;
+  contextWindow?: Tool.ContextWindow;
   startedByExtension?: string;
   secretRunAuthorized?: boolean;
   onAccepted?: () => void;
