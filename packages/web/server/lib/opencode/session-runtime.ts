@@ -1,7 +1,7 @@
 import { createMessageId } from '../dispatch-results/runtime.js';
-import { isNumber, isString } from '../shared/object-guards.js';
+import { isString } from '../shared/object-guards.js';
 import type { JsonValue } from '../shared/json-values.js';
-import { eventFields, extractSessionStatusUpdate, isEventObject, isFiniteNumber, readRequestId, type EventFields } from './session-events.js';
+import { contextUsage, eventFields, extractSessionStatusUpdate, isEventObject, isFiniteNumber, readRequestId, type EventFields } from './session-events.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from './synthetic-conflict.js';
 const hasResumeErrorFields = (value: unknown): value is { status?: unknown; message?: unknown } => value != null;
 const resumeErrorFields = <Value>(value: Value) => hasResumeErrorFields(value) ? value : undefined;
@@ -87,17 +87,7 @@ const RESTART_RESUME_TEXT =
   'OpenChamber restarted OpenCode while a response was still running. Continue from where you left off without repeating completed work.';
 
 const CONTEXT_READINGS_MAX = 2000;
-
-const finiteCount = <Value>(value: Value) => (isNumber(value) && Number.isFinite(value) && value > 0 ? value : 0);
-
-const contextTokensOf = <Value>(tokens: Value) => {
-  if (!isEventObject(tokens)) return 0;
-  const total = finiteCount(tokens.total);
-  if (total > 0) return total;
-  const cache = isEventObject(tokens.cache) ? tokens.cache : {};
-  return finiteCount(tokens.input) + finiteCount(tokens.output) + finiteCount(tokens.reasoning)
-    + finiteCount(cache.read) + finiteCount(cache.write);
-};
+type LocalMeasurement = { tokens: number; inputTokens: number; observedAt: number };
 
 export const createSessionRuntime = ({
   broadcastEvent,
@@ -115,10 +105,10 @@ export const createSessionRuntime = ({
   const restartResumeTimers = new Map<string, ResumeCheck>();
   const restartResumes = new Map<string, Resume>();
   const latestUserMessages = new Map<string, string>();
-  const contextReadings = new Map<string, SessionContextReading>();
-  const recordContext = (sessionId: string, reading: SessionContextReading) => {
+  const contextReadings = new Map<string, { reading: SessionContextReading | null; local: LocalMeasurement | null }>();
+  const recordContext = (sessionId: string, reading: SessionContextReading, local: LocalMeasurement | null) => {
     contextReadings.delete(sessionId);
-    contextReadings.set(sessionId, reading);
+    contextReadings.set(sessionId, { reading, local });
     if (contextReadings.size > CONTEXT_READINGS_MAX) {
       const oldest = contextReadings.keys().next().value;
       if (oldest !== undefined) contextReadings.delete(oldest);
@@ -664,16 +654,24 @@ export const createSessionRuntime = ({
     processBlockingRequestPayload(input);
     if (payload?.type === 'session.compacted') {
       const sessionId = readRequestId(properties?.sessionID);
-      if (sessionId) recordContext(sessionId, { state: 'compacted' });
+      if (sessionId) recordContext(sessionId, { state: 'compacted' }, spaceId ? contextReadings.get(sessionId)?.local ?? null : null);
     } else if (payload?.type === 'session.deleted') {
       const sessionId = readRequestId(properties?.sessionID);
-      if (sessionId) contextReadings.delete(sessionId);
+      const previous = contextReadings.get(sessionId);
+      if (spaceId && previous?.local) previous.reading = null;
+      else contextReadings.delete(sessionId);
     }
     if (payload?.type === 'message.updated') {
       const info = eventFields(properties?.info);
       const sessionId = readRequestId(info?.sessionID);
-      const tokens = info?.role === 'assistant' ? contextTokensOf(info.tokens) : 0;
-      if (sessionId && tokens > 0) recordContext(sessionId, { state: 'measured', tokens });
+      if (sessionId && info?.role === 'assistant' && (info.tokens || info.error)) {
+        const previous = contextReadings.get(sessionId);
+        const usage = isEventObject(info.tokens) ? contextUsage(info.tokens) : null;
+        if (usage && usage.total > 0) {
+          const sample = !info.error && usage.inputTokens !== null ? { tokens: usage.total, inputTokens: usage.inputTokens, observedAt: Date.now() } : null;
+          recordContext(sessionId, { state: 'measured', tokens: usage.total }, spaceId ? previous?.local ?? null : sample);
+        } else if (!spaceId && previous) previous.local = null;
+      }
       const messageId = readRequestId(info?.id);
       if (info?.role === 'user' && sessionId && messageId && latestUserMessages.get(sessionId) !== messageId) {
         latestUserMessages.set(sessionId, messageId);
@@ -740,6 +738,7 @@ export const createSessionRuntime = ({
     restartResumeTimers.clear();
     restartResumes.clear();
     latestUserMessages.clear();
+    contextReadings.clear();
     isolatedSessionIds.clear();
     sessionActivityCooldowns.clear();
     sessionActivityPhases.clear();
@@ -774,7 +773,13 @@ export const createSessionRuntime = ({
       state.lastUpdateAt = state.lastEventAt = readStartedAt;
       return true;
     },
-    getSessionContextSnapshot: () => Object.fromEntries(contextReadings),
+    getSessionContextSnapshot: () => Object.fromEntries(function* () {
+      for (const [id, { reading }] of contextReadings) if (reading) yield [id, reading] as const;
+    }()),
+    localContext: {
+      read: (id: string) => contextReadings.get(id)?.local ?? null,
+      reset: () => { for (const value of contextReadings.values()) value.local = null; },
+    },
     isRemoteSession: (sessionId: string) => isolatedSessionIds.has(sessionId),
     remoteOriginOf: (sessionId: string) => isolatedSessionIds.get(sessionId),
     trackWaitingPage,

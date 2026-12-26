@@ -2,6 +2,7 @@ import { describeItem } from '../dispatch-results/bound-wait.js';
 import type { DispatchEntry } from '../dispatch-results/runtime.js';
 import { currentWait, firstEstimate, isOverEstimate } from '../dispatch-results/status-delivery.js';
 import type { poolStatus } from '../pools/status.js';
+import type { createSessionRuntime } from '../opencode/session-runtime.js';
 import { isString } from '../shared/guards.js';
 import type { createDirections } from './directions.js';
 import type { LeadJournal } from './journal.js';
@@ -20,6 +21,7 @@ type MemberState = 'blocked' | 'working' | 'waiting' | 'done' | 'failed' | 'need
 interface Placement { state: MemberState; stateSince: number | null }
 
 export interface TeamStatusSources {
+  localContext: ReturnType<typeof createSessionRuntime>['localContext'];
   readWaits: () => Promise<readonly DispatchEntry[]>;
   readPoolStatus: (owner: string) => readonly PoolStatus[];
 }
@@ -30,6 +32,7 @@ interface Options extends TeamStatusSources {
   steps: ReadonlyMap<string, number>;
   isHeld: (key: string) => boolean;
   complete: () => boolean;
+  clock: (owner: string) => { activeMs: number };
 }
 
 const REPORTED = new Map<string, MemberState>([
@@ -44,7 +47,6 @@ const sum = (entries: readonly Usage[], field: keyof Usage) => {
   const known = entries.flatMap((entry) => entry[field] ?? []);
   return entries.length && !known.length ? null : known.reduce((total, value) => total + value, 0);
 };
-const missing = (entries: readonly Usage[], field: keyof Usage) => entries.filter((entry) => entry[field] === undefined).length;
 
 const standing = ({ waiting, held, watching }: DispatchEntry) => Boolean(held || watching
   || (waiting && !waiting.escalated && (!waiting.on || waiting.on.some((item) => !item.ended))));
@@ -70,7 +72,7 @@ const poolRow = (pool: PoolStatus) => {
   };
 };
 
-export const createTeamStatus = ({ journal, directions, roster, steps, isHeld, complete, readWaits, readPoolStatus }: Options) => {
+export const createTeamStatus = ({ journal, directions, roster, steps, isHeld, complete, readWaits, readPoolStatus, clock, localContext }: Options) => {
   const latestReports = (owner: string, sessions: string[]) => {
     const rows = journal.database().all(`SELECT MAX(sequence),body FROM lead_facts
       WHERE owner=? AND json_extract(body,'$.source')='session' AND json_extract(body,'$.sessionId') IN (SELECT value FROM json_each(?))
@@ -91,6 +93,7 @@ export const createTeamStatus = ({ journal, directions, roster, steps, isHeld, c
     const now = Date.now();
     const { workers, members: direct, lead, descend } = directions.inventory(owner);
     const live = roster.live(owner);
+    const connected = roster.hasSnapshot();
     const reports = latestReports(owner, [...direct.keys()].flatMap((key) => workers.get(key)?.sessionId ?? []));
     const assignments = latestAssignments(owner, [...direct.keys()]);
     const tracks = [...directions.read(owner, digest).values()];
@@ -135,20 +138,46 @@ export const createTeamStatus = ({ journal, directions, roster, steps, isHeld, c
         assignmentId: assignment?.id ?? null,
         trackId: assignment ? assignment.direction ?? tracks.find(({ assignmentIds }) => assignmentIds?.includes(assignment.id))?.id ?? null : null,
         tokens: worker.tokens ?? null, cost: worker.cost ?? null,
+        context: connected && worker.machine === null ? localContext.read(key) : null,
         subtree: { agents: branch.length, active, tokens: sum(branch, 'tokens'), cost: sum(branch, 'cost') },
       }];
     });
 
-    const everyone = [...workers.values()];
+    let activeAgents = 0;
+    let unknownActive = 0;
+    let zeroCostSessions = Number(lead?.cost === 0);
+    let tokens = 0;
+    let cost = 0;
+    let missingTokens = 0;
+    let missingCost = 0;
+    for (const [key, worker] of workers) {
+      if (live.has(key)) activeAgents++;
+      else if (!worker.settled && !roster.known(key)) unknownActive++;
+      if (worker.tokens === undefined) missingTokens++;
+      else tokens += worker.tokens;
+      if (worker.cost === undefined) missingCost++;
+      else cost += worker.cost;
+      if (worker.cost === 0) zeroCostSessions++;
+    }
+    const tokensKnown = missingTokens < workers.size;
+    const costKnown = missingCost < workers.size;
     const count = (state: MemberState) => members.filter((member) => member.state === state).length;
     return {
-      at: now, complete: complete() && roster.hasSnapshot(),
+      at: now, complete: complete() && connected,
+      resources: {
+        agents: workers.size, activeAgents, unknownActive, activeMs: clock(owner).activeMs,
+        tokens: tokensKnown || lead?.tokens !== undefined ? tokens + (lead?.tokens ?? 0) : null,
+        costUsd: costKnown || lead?.cost !== undefined ? cost + (lead?.cost ?? 0) : null,
+        missingTokens: missingTokens + Number(lead?.tokens === undefined),
+        missingCost: missingCost + Number(lead?.cost === undefined), zeroCostSessions,
+        leadContext: connected ? localContext.read(owner) : null,
+      },
       totals: {
         members: members.length, working: count('working'), waiting: count('waiting'), idle: count('idle'),
         stalled: members.filter(({ stalled }) => stalled).length, needsDecision: count('needs-decision'),
         blocked: count('blocked'), done: count('done'), failed: count('failed'), unknown: count('unknown'),
-        tokens: sum(everyone, 'tokens'), cost: sum(everyone, 'cost'),
-        missingTokens: missing(everyone, 'tokens'), missingCost: missing(everyone, 'cost'),
+        tokens: tokensKnown || !workers.size ? tokens : null, cost: costKnown || !workers.size ? cost : null,
+        missingTokens, missingCost,
         lead: { tokens: lead?.tokens ?? null, cost: lead?.cost ?? null },
       },
       members, squads: readPoolStatus(owner).map(poolRow),

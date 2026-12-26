@@ -65,7 +65,7 @@ interface SessionLeadServerOptions extends OverviewSources, TeamSources, TeamSta
 }
 
 export const createSessionLeadServer = ({
-  hide, readPool, readWaits, readPoolStatus, hasLeads = () => true,
+  hide, readPool, readWaits, readPoolStatus, localContext, hasLeads = () => true,
   indexed, ready, isQuiet, listPools, readWatch, syncKnowledge, pendingRequests, broadcast, entries, complete, executing,
   dataDir,
   readSessionMetadata,
@@ -267,8 +267,13 @@ export const createSessionLeadServer = ({
       }
     }
   };
+  const pauseForStreamGap = () => {
+    localContext.reset();
+    runtime.pauseResume();
+  };
   const onStreamStatus = (status: GlobalStreamStatus) => {
     if (status.type === 'connect') {
+      if (recovery) localContext.reset();
       recovery?.abort();
       recovery = new AbortController();
       safely(publications.recover);
@@ -279,7 +284,7 @@ export const createSessionLeadServer = ({
     } else if (status.type === 'disconnect' || status.type === 'error') {
       recovery?.abort();
       clearTimeout(activityRetry);
-      runtime.pauseResume();
+      pauseForStreamGap();
       safely(team.disconnect);
     }
   };
@@ -302,7 +307,7 @@ export const createSessionLeadServer = ({
     changedBrief: sessionId => broadcast?.({ type: 'openchamber:lead-brief-changed', properties: { sessionId } }),
     answerAdmitted,
     journal, readPool,
-    readTeam: createTeamStatus({ journal, directions, roster, steps, isHeld: team.isHeld, complete, readWaits, readPoolStatus }),
+    readTeam: createTeamStatus({ journal, directions, roster, steps, isHeld: team.isHeld, complete, readWaits, readPoolStatus, clock: strategy.clock, localContext }),
     overview: async (id, digest, before, compact, directionId, locale) => projection(id, digest, before, compact, directionId,
       directionId ? DEFAULT_LANGUAGE : await overviewLanguage(locale)),
     refreshOverview: async (id, directory, digest, compact, locale) => {
@@ -440,7 +445,7 @@ export const createSessionLeadServer = ({
       if (hasLeads() || event.type === 'session.deleted') safely(() => team.observe(event));
     },
     onStreamStatus,
-    pauseResume: runtime.pauseResume,
+    pauseForStreamGap,
     startsWorkflowWithoutApproval,
     registerRoutes,
   };

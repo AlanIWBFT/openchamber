@@ -1073,7 +1073,7 @@ const { guestInstructions, guestAgentContext, sessionLead, sessionKnowledgeRunti
   hide: (id) => hiddenSessions.add(id),
   dataDir: OPENCHAMBER_DATA_DIR, index: () => sessionIndexRuntime, quiet: quietCompaction, broadcast: broadcastOpenChamberUiEvent,
   readStoredSessionMetadata, updateSessionMetadataWith, persistSessionMetadataPatch,
-  pendingRequests: sessionRuntime.getPendingBlockingRequestsSnapshot,
+  pendingRequests: sessionRuntime.getPendingBlockingRequestsSnapshot, localContext: sessionRuntime.localContext,
   pools: (): LeadPools => poolRuntime,
   readWatch: (id, after): ReturnType<OverviewSources['readWatch']> => watchRuntime.readQuota(id, after),
   resolveSessionDirectory: (sessionID) => openChamberControlService.resolveSessionDirectory(sessionID),
@@ -1712,7 +1712,7 @@ const openCodeLifecycleRuntime = createOpenCodeLifecycleRuntime({
   // external: #2638 A managed restart can change the upstream port, so event readers reconnect to the current endpoint.
   onUpstreamChanged: (transition) => {
     resetOpenCodeRuntimeProviders(); if (!isExternalOpenCode && !healthCheckInterval) startHealthMonitoring();
-    sessionLead.pauseResume();
+    sessionLead.pauseForStreamGap();
     sessionIndexRuntime.markStale();
     try {
       messageStreamRuntime?.rebindUpstream();

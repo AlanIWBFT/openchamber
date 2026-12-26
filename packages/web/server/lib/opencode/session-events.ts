@@ -16,6 +16,7 @@ export interface EventFields {
   requestID?: JsonValue | undefined;
   formID?: JsonValue | undefined;
   role?: JsonValue | undefined;
+  error?: JsonValue | undefined;
   tokens?: JsonValue | undefined;
   total?: JsonValue | undefined;
   cache?: JsonValue | undefined;
@@ -31,6 +32,22 @@ const hasEventFields = (value: unknown): value is EventFields => value != null;
 export const eventFields = <Value>(value: Value) => hasEventFields(value) ? value : undefined;
 export const isFiniteNumber = (value: unknown): value is number => Number.isFinite(value);
 export const readRequestId = <Value>(value: Value) => (isString(value) && value.trim() ? value.trim() : '');
+
+const count = (value: JsonValue | undefined) => isFiniteNumber(value) && value >= 0 ? value : null;
+
+export const contextUsage = (tokens: EventFields) => {
+  const cache = eventFields(tokens.cache);
+  const input = count(tokens.input);
+  const read = count(cache?.read);
+  const write = count(cache?.write);
+  const output = count(tokens.output);
+  const reasoning = count(tokens.reasoning);
+  const prompt = (input ?? 0) + (read ?? 0) + (write ?? 0);
+  const sum = prompt + (output ?? 0) + (reasoning ?? 0);
+  const total = count(tokens.total) || sum;
+  const complete = input !== null && read !== null && write !== null && output !== null && reasoning !== null;
+  return { total, inputTokens: complete && total === sum && prompt > 0 ? prompt : null };
+};
 
 export const extractSessionStatusUpdate = (input: JsonValue | undefined) => {
   const payload = eventFields(input);

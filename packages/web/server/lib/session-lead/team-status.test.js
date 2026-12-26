@@ -2,6 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { translateWireEvent } from '../event-stream/translate-v2.js';
+import { createSessionRuntime } from '../opencode/session-runtime.js';
 import { claim, create } from '../pools/queue.js';
 import { poolStatus } from '../pools/status.js';
 import { createSessionLeadServer } from './server.js';
@@ -11,6 +13,7 @@ const MINUTE = 60_000;
 const NOW = 100 * MINUTE;
 let dataDir;
 let server;
+let sessions;
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -19,6 +22,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   server?.stop();
+  sessions.dispose();
   server = undefined;
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -26,10 +30,11 @@ afterEach(async () => {
 });
 
 const child = (id, extra = {}) => ({ id, parentID: owner, kind: 'operator-child', title: id, leadDirectory: null, created: 1, idle: 0, tokens: 10, cost: 1, ...extra });
-const start = async ({ rows = [], waits = [], pools = [], delegations = [], ready = true, connect = true } = {}) => {
+const start = async ({ rows = [], waits = [], pools = [], delegations = [], ready = true, connect = true, lead = {} } = {}) => {
   const state = { ready };
-  const all = [{ id: owner, parentID: null, kind: null, title: 'Lead', leadDirectory: dataDir, tokens: 1000, cost: 50 }, ...rows];
-  vi.stubGlobal('fetch', async () => Response.json({ data: {} }));
+  const all = [{ id: owner, parentID: null, kind: null, title: 'Lead', leadDirectory: dataDir, tokens: 1000, cost: 50, ...lead }, ...rows];
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: {} })));
+  sessions = createSessionRuntime({ writeSseEvent() {}, getNotificationClients: () => [] });
   server = createSessionLeadServer({
     dataDir, createError: (message, status) => Object.assign(new Error(message), { status }),
     listPools: () => [], readWatch: () => [], isQuiet: () => false,
@@ -39,7 +44,7 @@ const start = async ({ rows = [], waits = [], pools = [], delegations = [], read
     buildOpenCodeUrl: (route) => `http://localhost${route}`, getOpenCodeAuthHeaders: () => ({}),
     listLeads: async () => [{ id: owner, directory: dataDir }], pendingRequests: () => ({}),
     readInstanceSettings: async () => ({ leadsAutoCompact: false }),
-    readWaits: async () => waits, readPoolStatus: () => pools,
+    readWaits: async () => waits, readPoolStatus: () => pools, localContext: sessions.localContext,
   });
   server.observeDelegations(() => delegations, async () => {});
   const read = () => server.actions.execute('lead.team', {}, owner);
@@ -135,6 +140,96 @@ it('lists direct children only, sums what is below them and counts every session
   expect(members.map(({ sessionId }) => sessionId)).toEqual(['ses_a']);
   expect(await member('ses_a')).toMatchObject({ state: 'waiting', tokens: 10, subtree: { agents: 2, active: 1, tokens: 20, cost: 1 } });
   expect(totals).toMatchObject({ members: 1, tokens: 40, cost: 4, missingTokens: 0, missingCost: 1, lead: { tokens: 1000, cost: 50 } });
+  expect((await read()).resources).toMatchObject({ agents: 5, activeAgents: 1, unknownActive: 0, tokens: 1040, costUsd: 54, missingTokens: 0, missingCost: 1 });
+});
+
+it('counts native agents and concurrent activity once, keeping missing usage distinct from recorded zero', async () => {
+  const absent = { tokens: undefined, cost: undefined };
+  const native = child('ses_native', { kind: null, ...absent });
+  const { read } = await start({ lead: absent, rows: [native], delegations: [delegation('ses_native')] });
+  expect((await read()).resources).toMatchObject({ agents: 2, unknownActive: 1, tokens: null, costUsd: null, missingTokens: 3, missingCost: 3, zeroCostSessions: 0 });
+  busy(owner);
+  vi.setSystemTime(NOW + 10);
+  busy(native.id);
+  server.observeRemote(status(native.id, 'busy'), node.id, owner);
+  native.tokens = 0;
+  native.cost = 0;
+  vi.setSystemTime(NOW + 30);
+  const team = await read();
+  expect(team.totals.members).toBe(1);
+  expect(team.resources).toMatchObject({ agents: 2, activeAgents: 2, unknownActive: 0, activeMs: 30, tokens: 0, costUsd: 0, missingTokens: 2, missingCost: 2, zeroCostSessions: 1 });
+  server.onStreamStatus({ type: 'disconnect' });
+  vi.setSystemTime(NOW + 100);
+  expect((await read()).resources).toMatchObject({ activeAgents: 0, unknownActive: 2, activeMs: 30 });
+});
+
+it('reads the latest local step without fetching, and requires a new measurement after compaction or a connection gap', async () => {
+  const { read, member } = await start({ rows: [child('ses_a')], delegations: [delegation('ses_a')] });
+  const wire = (sessionID, type, tokens, spaceId = null) => {
+    for (const event of translateWireEvent({ type, created: 1, data: { sessionID, assistantMessageID: 'msg_step', tokens } })) {
+      sessions.processOpenCodeSsePayload(event, { spaceId });
+    }
+  };
+  const tokens = { input: 11, output: 3, reasoning: 4, cache: { read: 20, write: 2 } };
+  const sample = { tokens: 40, inputTokens: 33, observedAt: NOW };
+  fetch.mockClear();
+  expect((await read()).resources.leadContext).toBeNull();
+  wire(owner, 'session.step.ended', tokens);
+  wire('ses_a', 'session.step.ended', tokens);
+  vi.setSystemTime(NOW + 100);
+  wire('ses_a', 'session.step.ended', { ...tokens, input: 500 }, node.id);
+  expect(await member('ses_a')).toMatchObject({ tokens: 10, context: sample });
+  expect((await member('ses_a', node.id)).context).toBeNull();
+  wire('ses_a', 'session.compaction.ended', undefined, node.id);
+  wire('ses_a', 'session.deleted', undefined, node.id);
+  expect((await member('ses_a')).context).toEqual(sample);
+  expect(sessions.getSessionContextSnapshot()).not.toHaveProperty('ses_a');
+  const compact = await server.actions.execute('lead.team', { compact: true }, owner);
+  expect(compact.resources.leadContext).toEqual(sample);
+  expect(compact.members.map(m => m.machine)).toEqual([node.id]);
+  wire('ses_a', 'session.compaction.ended');
+  expect((await member('ses_a')).context).toBeNull();
+  wire('ses_a', 'session.step.ended', tokens);
+  expect((await member('ses_a')).context.observedAt).toBe(NOW + 100);
+  wire('ses_a', 'session.step.failed', tokens);
+  expect((await member('ses_a')).context).toBeNull();
+  wire('ses_a', 'session.step.ended', { input: 200, output: 30 });
+  expect((await member('ses_a')).context).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  server.onStreamStatus({ type: 'disconnect' });
+  expect((await read()).resources.leadContext).toBeNull();
+  server.onStreamStatus({ type: 'connect' });
+  await vi.waitFor(async () => expect((await read()).complete).toBe(true));
+  expect((await read()).resources.leadContext).toBeNull();
+  wire(owner, 'session.step.ended', tokens);
+  expect((await read()).resources.leadContext.tokens).toBe(40);
+});
+
+it.each(['connect', 'initial-error'])('drops lead and member measurements across a rebind without disconnect (%s)', async (status) => {
+  const { read } = await start({ rows: [child('ses_a')] });
+  const step = (sessionID, input) => {
+    const tokens = { input, output: 2, reasoning: 0, cache: { read: 0, write: 0 } };
+    const [event] = translateWireEvent({ type: 'session.step.ended', created: 1, data: { sessionID, assistantMessageID: 'msg_step', tokens } });
+    sessions.processOpenCodeSsePayload(event);
+  };
+  step(owner, 10);
+  step('ses_a', 20);
+  const snapshot = sessions.getSessionContextSnapshot();
+  expect(await read()).toMatchObject({ resources: { leadContext: { tokens: 12 } }, members: [{ context: { tokens: 22 } }] });
+  const empty = { resources: { leadContext: null }, members: [{ context: null }] };
+  if (status === 'initial-error') {
+    server.pauseForStreamGap();
+    expect(await read()).toMatchObject(empty);
+    server.onStreamStatus({ type: 'initial-error', buildUrlFailed: true, error: new Error('unavailable') });
+    expect(await read()).toMatchObject(empty);
+  }
+  server.onStreamStatus({ type: 'connect' });
+  await vi.waitFor(async () => expect(await read()).toMatchObject({ ...empty, complete: true }));
+  expect(sessions.getSessionContextSnapshot()).toEqual(snapshot);
+  step('ses_a', 30);
+  expect(await read()).toMatchObject({ resources: { leadContext: null }, members: [{ context: { tokens: 32 } }] });
+  step(owner, 40);
+  expect((await read()).resources.leadContext.tokens).toBe(42);
 });
 
 it('keeps a machine\'s child apart from a local one with the same id, and never calls an unseen one idle', async () => {
@@ -184,6 +279,7 @@ it('carries a squad\'s free slots and why its tasks wait without adding its spen
   });
   const team = await read();
   expect(team.totals).toMatchObject({ members: 0, tokens: 7 });
+  expect(team.resources).toMatchObject({ agents: 1, tokens: 1007, costUsd: 51 });
   expect(team.squads).toMatchObject([{ squadId: pool.poolId.replace('pool_', 'squad_'), free: 1, queued: 1, claimable: 0, tokens: 7,
     waiting: [{ key: 'check', reasons: [{ reason: 'dependency', key: 'build', state: 'running' }] }] }]);
 });
@@ -203,7 +299,7 @@ it('shows exceptions with whole-team spend and dependency information on a compa
   const full = await read();
   const compact = await server.actions.execute('lead.team', { compact: true }, owner);
   expect(compact.members.map((row) => row.sessionId).sort()).toEqual(['decision', 'failed', 'stuck']);
-  expect(compact).toMatchObject({ membersOmitted: 2, totals: full.totals, squads: full.squads, complete: true });
+  expect(compact).toMatchObject({ membersOmitted: 2, totals: full.totals, resources: full.resources, squads: full.squads, complete: true });
   expect(compact.squads[0].waiting).toContainEqual(expect.objectContaining({ key: 'check' }));
   await expect(server.actions.execute('lead.team', { compact: 'true' }, owner)).rejects.toMatchObject({ status: 400 });
 });

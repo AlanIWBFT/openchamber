@@ -247,11 +247,7 @@ describe('session runtime', () => {
   });
 
   it('keeps each session\'s latest context reading, unknown after a compaction, and drops a deleted session', () => {
-    const runtime = createSessionRuntime({
-      writeSseEvent() {},
-      getNotificationClients: () => new Set(),
-      broadcastEvent: () => {},
-    });
+    const runtime = createSessionRuntime({ writeSseEvent() {}, getNotificationClients: () => new Set(), broadcastEvent: () => {} });
     runtimes.push(runtime);
     const step = (sessionID, tokens) => runtime.processOpenCodeSsePayload({
       type: 'message.updated',
@@ -266,10 +262,14 @@ describe('session runtime', () => {
       'session-1': { state: 'measured', tokens: 52000 },
       'session-2': { state: 'measured', tokens: 1500 },
     });
+    expect(runtime.localContext.read('session-1')).toBeNull();
+    expect(runtime.localContext.read('session-2')).toMatchObject({ tokens: 1500, inputTokens: 1300 });
+    expect(runtime.localContext.read('session-3')).toBeNull();
 
     runtime.processOpenCodeSsePayload({ type: 'session.compacted', properties: { sessionID: 'session-1' } });
     runtime.processOpenCodeSsePayload({ type: 'session.deleted', properties: { sessionID: 'session-2', info: { id: 'session-2' } } });
     expect(runtime.getSessionContextSnapshot()).toEqual({ 'session-1': { state: 'compacted' } });
+    expect(runtime.localContext.read('session-2')).toBeNull();
   });
 
   it('keeps a page that waits for an answer beside the session\'s forms until it stops waiting', () => {

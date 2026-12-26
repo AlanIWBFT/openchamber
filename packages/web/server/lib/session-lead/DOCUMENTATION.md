@@ -103,46 +103,46 @@ entries (`../session-knowledge/`), the control service routes the actions
 
 ### The team as the lead reads it
 
-`lead.team` (`team-status.ts`) answers only the calling lead, about itself. It
-is a projection over injected reads: `inventory` and `held` requests, the live
-roster, recorded reports and assignments, the dispatch entries and the open
-Squads. It writes nothing and calls no model.
+`lead.team` projects the caller's team locally without writes, model calls or chat history reads.
 
-- `compact: true` preserves completeness, totals, spend and Squad queues,
-  capacity and dependencies. It lists members with a decision, failure, block,
-  stall or unknown state and counts the rest in `membersOmitted`. Omit the
-  flag for details on every member.
-- A member is a direct child: a local, unarchived `operator-child` of the lead,
-  or an open delegation. What runs below a member is summed into its `subtree`.
-  Squad and workflow workers are no members.
-- `totals` counts every session once, archived ones and Squad workers included,
-  and leaves the lead's own usage in `totals.lead`. A Squad's `tokens` and
-  `cost` are already in there: never add them.
-- The first matching state wins: `blocked` (a held request, or its wait needs
-  an answer), `working`, `waiting`, then the latest report (`done`, `failed`,
-  `needs-decision`), `unknown`, `idle`. A failed turn without a status counts
-  as `failed`. A report older than the newest assignment decides nothing, so a
-  reused child does not look done. A member with an observed background job or
-  a running descendant is `waiting`, since that work will wake it. A wait that
-  check-ins could not end no longer counts as one.
-- A member the roster has not observed is `unknown`, never `idle`.
-  `complete: false` says the index or the roster snapshot is not ready.
-- `stalled` is the dispatch rule (`isOverEstimate`): a wait at least twice its
-  first estimate old. It is null for a wait without an estimate, which a held
-  answer and a note from an older machine are. It overlaps the states.
-- `wait` shows the episode as `../dispatch-results/` measures it: the age from
-  its first report and its first estimate, also for a local child whose turn
-  is still open, which stays `working`. A machine's child in an open turn
-  shows its last delivered note.
-- `lastProgressAt` is the last usage update this server saw. It is kept in
-  memory, so after a restart it is the last report or idle time.
-- A remote member's `model` is null: the hub holds no record of that session.
-- Squads that are done or stopped are left out. `waiting` shows 20 tasks, and
-  `waitingOmitted` counts the rest.
+- `compact: true` keeps `complete`, `totals`, `resources` and open Squads with
+  capacity and dependencies. It lists blocked, failed, stalled, unknown and
+  decision-seeking members and counts the rest in `membersOmitted`.
+- Members are direct unarchived local `operator-child` sessions and open
+  delegations. `subtree` sums their descendants. Remote `model` is null.
+- `totals` counts members by state and sums usage across all descendants once
+  per machine and session, including native, archived, workflow and Squad
+  sessions. `totals.lead` stands separately. Never add Squad spend again.
+- `resources.tokens` and `costUsd` include the lead once. Tokens accumulate
+  across steps including repeated cache reads and writes. Each sum keeps known
+  values or returns null when none are known. `missingTokens` and `missingCost`
+  count gaps separately. `zeroCostSessions` includes unpriced usage recorded
+  as zero. OpenCode may use catalog rates when a provider omits its charge.
+- `agents` counts descendants, `activeAgents` those observed running and `unknownActive`
+  those unsettled and unobserved. `activeMs` includes the lead and counts overlapping
+  activity once. `complete: false` flags an incomplete index or live roster.
+- `resources.leadContext` and member `context` give the last measured local
+  step at `observedAt` in Unix ms. `inputTokens` includes cache reads and
+  writes. `tokens` also includes output and reasoning. Both describe that
+  step before later tool results. A remote session, an unseen or incomplete
+  sample, compaction, a failed step or a stream gap leaves null until measured.
+- First match wins: `blocked` by a request or wait needing an answer, `working`,
+  `waiting`, a report since the latest assignment (`done`, `failed`,
+  `needs-decision`), `unknown`, then `idle`. A failed turn without a status
+  counts as `failed`. An otherwise idle member with a background job or active
+  descendant is `waiting`. Escalated waits no longer hold the member.
+- `stalled` can overlap any state. It marks a wait at least twice its first
+  estimate old and is null for a wait without an estimate. `wait` ages from
+  the first report even in an open local turn. Bindings refresh about once a
+  minute. A remote wait reflects its last delivered note.
+- `lastProgressAt` uses observed usage updates, falling back to report or idle
+  time after restart. Squad `waiting` lists 20 tasks and `waitingOmitted`
+  counts the rest.
 
-Freshness: usage and live state are current. What a wait is bound to is
-refreshed by the wait poll, so a wait whose work just ended can still read
-`waiting` for about a minute. A remote wait is as old as its last note.
+### Why context comes from the local stream
+
+The step reports usage without its model limits. A catalog read could describe
+a different model, and loading each session's history would slow a team read.
 
 ### Why an outdated summary stays visible
 
