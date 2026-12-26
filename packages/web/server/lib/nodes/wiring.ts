@@ -22,7 +22,7 @@ import { registerNodeWorkflowAgents } from '../node-self/workflow-agents.js';
 import type { NodeWorkflowAgentsOptions } from '../node-self/workflow-agents.js';
 import { registerHubAgentGate, registerNodeSelfRoutes } from '../node-self/routes.js';
 import type { HubCaller } from '../node-self/routes.js';
-import { createSlotReservations } from '../node-self/slots.js';
+import { createSlotReservations, type SlotReservation } from '../node-self/slots.js';
 import { machineIcon, seedMachineIcon, type SaveMachineIcon } from '../node-self/machine-icon.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import type { MachineWork } from '../openchamber-control/remote-children.js';
@@ -160,6 +160,7 @@ interface ActiveMachines {
   machineNameOf: (remoteKey: string) => Promise<string>;
   gatePush: ReturnType<typeof createTurnPushGate>;
   machineWork: MachineWork;
+  completeLocal: (sessionId: string, messageIds: readonly string[]) => void;
   hubCallerOf: (req: IncomingMessage) => Promise<HubCaller | null>;
   hubStandingOf: (req: IncomingMessage) => Promise<HubStanding>;
   outbox: ReturnType<typeof createDispatchOutboxStore>;
@@ -215,7 +216,7 @@ export const subscribeMachineTurnEnds = (listener: (turnEnd: MachineTurnEnd) => 
   return () => { turnEndListeners.delete(listener); };
 };
 
-const ownTurns = createTurnMessages();
+const ownTurns = createTurnMessages({ onCompleted: (id, messages) => active?.completeLocal(id, messages) });
 export const stampOwnTurn = (payload: JsonValue) => ownTurns.stamp(payload);
 
 export interface MachinesHubAccess {
@@ -418,10 +419,17 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
   });
 
   const outbox = createDispatchOutboxStore({ dataDir, onWrite: (hub) => broadcastUiEvent({ type: DISPATCH_OUTBOX_HINT, properties: { hub } }, { remote: false }) });
-  const reserveSlot = async () => {
+  const reserveSlot = async (): Promise<SlotReservation> => {
     const reservation = await status.reserveSlot();
     publisher.notify();
-    return { bind: reservation.bind, release: () => { reservation.release(); publisher.notify(); } };
+    return {
+      bind: reservation.bind,
+      trackLocal: () => {
+        const confirm = reservation.trackLocal();
+        return (id, assignmentId) => { confirm(id, assignmentId); publisher.notify(); };
+      },
+      release: () => { reservation.release(); publisher.notify(); },
+    };
   };
   const autoSources = {
     satelliteStateOf: (nodeId: string, identity: string) => satellites.stateOf(nodeId, identity),
@@ -672,6 +680,7 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
       return nodeId ? host.nameOf(nodeId) : '';
     },
     gatePush,
+    completeLocal: reservations.complete,
     machineWork: { route: (action, input, contextDirectory, options, here) => machineWorkRouter.route(action, input, { contextSessionId: options.contextSessionId ?? null, contextDirectory: z.string().min(1).safeParse(contextDirectory).data ?? null }, here), reserveSlot },
     hubCallerOf,
     hubStandingOf: async (req) => hubStandingOf(await clientOf(req)),

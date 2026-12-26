@@ -59,10 +59,11 @@ export interface Admission {
   done(): void;
 }
 
-export function createTurnMessages({ graceMs = ENQUEUE_GRACE_MS, setTimer = setTimeout, newTurnId = () => crypto.randomUUID() }: {
+export function createTurnMessages({ graceMs = ENQUEUE_GRACE_MS, setTimer = setTimeout, newTurnId = () => crypto.randomUUID(), onCompleted }: {
   graceMs?: number;
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout> | void;
   newTurnId?: () => string;
+  onCompleted?: (sessionId: string, messageIds: readonly string[]) => void;
 } = {}) {
   const itemKinds = new Map<string, ItemKind>();
   const executions = new Map<string, { users: string[]; reports: number }>();
@@ -95,6 +96,7 @@ export function createTurnMessages({ graceMs = ENQUEUE_GRACE_MS, setTimer = setT
     const execution = executions.get(sessionID);
     executions.delete(sessionID);
     if (execution === undefined) return payload;
+    if (execution.users.length && !(type === 'session.execution.interrupted' && payload.data.reason === 'shutdown')) onCompleted?.(sessionID, execution.users);
     const own = execution.users.at(-1);
     if (own) remember(answered, sessionID, own);
     const messageID = own ?? (execution.reports > 0 ? answered.get(sessionID) ?? null : null);

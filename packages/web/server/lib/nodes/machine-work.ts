@@ -4,7 +4,7 @@ import { OpenChamberControlError, asControlError, controlErrorFields } from '../
 import { checkDispatchFlags } from '../openchamber-control/dispatch-flags.js';
 import { positiveInteger } from '../openchamber-control/session-listing.js';
 import type { ControlInput } from '../openchamber-control/contracts.js';
-import type { MachineAnswer } from '../openchamber-control/remote-children.js';
+import type { MachineAnswer, Here } from '../openchamber-control/remote-children.js';
 import type { JsonObject } from '../event-stream/contracts.js';
 import type { SlotReservation } from '../node-self/slots.js';
 import { autoCandidates, passedOverText, refusesAgentsOf } from './auto.js';
@@ -63,8 +63,6 @@ interface MachineWorkDependencies {
   blockedMessage: string;
   reread: (nodeId: string) => void;
 }
-
-type Here<Answer> = (input?: ControlInput, chosenByAuto?: true) => Promise<Answer>;
 
 const withoutFields = (input: ControlInput, fields: readonly (keyof ControlInput)[]) => {
   const copy: ControlInput = { ...input };
@@ -154,9 +152,10 @@ export function createMachineWork(dependencies: MachineWorkDependencies) {
 
   const createLocally = async <Answer,>(here: Here<Answer>, input: ControlInput, reservation: SlotReservation | null) => {
     try {
-      const result = await here(withoutFields(input, ['target']), reservation ? true : undefined);
+      const confirm = reservation?.trackLocal();
+      const result = await here(withoutFields(input, ['target']), reservation ? true : undefined, reservation?.bind);
       const created = createdSchema.safeParse(result);
-      if (created.success && created.data.promptDispatched === true) reservation?.bind(created.data.sessionId);
+      if (created.success && created.data.promptDispatched === true) confirm?.(created.data.sessionId, textOf(created.data.assignmentId));
       else reservation?.release();
       const target: ResolvedTarget = { kind: 'local' };
       return created.success ? { ...created.data, target } : result;

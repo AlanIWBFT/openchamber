@@ -35,7 +35,7 @@ import { applyForkInheritance, listForkMessages, pendingForkOwner } from './fork
 import { assertOpenCodeDirectoryTrusted, createOpenCodeClient as defaultCreateOpenCodeClient, type DirectoryTrustCheck } from './opencode-client.js';
 import { createSessionMetadataStore, createOpenCodeSessionMetadata, isSessionNotFound, type SessionMetadata, type MetadataDecider } from './session-metadata-store.js';
 import { compareAndSetSessionMetadata, registerConditionalMetadataRoute, setSessionMetadata } from './session-metadata-route.js';
-import { createSession, OPERATOR_CHILD_RULES, operatorChildNote, type CreateSessionOptions } from './create-session.js';
+import { createSession, OPERATOR_CHILD_RULES, operatorChildNote, type CreateOptions } from './create-session.js';
 import { checkSendOwner, dispatchInitialPrompt, promptReceipt, readPromptBaseline, type InitialPromptResult } from './initial-prompt.js';
 import { mayBeReloading, readCatalogListing } from './catalog-reload.js';
 import { findCatalogModel, isMissingFromCatalog, isModelHidden, requireListedDefault, resolveFallbackModel } from './catalog-models.js';
@@ -220,7 +220,6 @@ export interface ExistingResult extends CreateResult {
   ownedBySender?: true;
   model: ModelSelection;
 }
-type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & { beforePrompt?: (sessionId: string) => Promise<void> };
 interface ProjectFields { id?: unknown; path?: unknown; defaultAgent?: unknown; defaultModel?: unknown; defaultVariant?: unknown }
 interface ServiceErrorBody extends Pick<ControlErrorDetails, 'partial' | 'partialAction' | 'sessionId' | 'directory'> { error: string }
 interface SetupInput { startCommand?: string; createCommand?: string }
@@ -985,7 +984,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return sessionArchive.unarchive(parsed.ids);
   };
 
-  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, beforePrompt }: CreateOptions = {}, onCreated = () => {}) => {
+  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, beforePrompt, bindLocalSlot }: CreateOptions = {}, onCreated = () => {}) => {
     const title = asNonEmptyString(payload.title);
     const prompt = asNonEmptyString(payload.prompt);
     const goalInput = resolveGoalInput(payload, prompt);
@@ -1137,6 +1136,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (title) createInput.title = title;
     const sessionID = await createSession(createInput);
     onCreated();
+    bindLocalSlot?.(sessionID);
 
     const dispatch = await dispatchInitialPrompt(selection, beforePrompt && (() => beforePrompt(sessionID)),
       prompt ? () => dispatchPrompt({

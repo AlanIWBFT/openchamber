@@ -99,6 +99,12 @@ Relative paths through Linux's verified `/proc/self/fd` keep staging, publicatio
 
 A subagent runs inside its root's turn and adds little load of its own; counting it would make a machine with one busy agent and three subagents look full. The measured basis for the default is four writing agents on a 10-core, 16 GB laptop, which the memory term gives. The CPU term uses the process’s available parallelism. Enumerating per-CPU details can block a machine status check while Linux reads the CPU frequencies.
 
+### Why local Auto matches the dispatched message
+
+Another client can send to the new session while Auto is still selecting a model. The busy root and the reservation count once, but the reservation survives that other turn. One execution can deliver several user messages. Its reply belongs to the last one. On success, failure or interruption, `nodes/turn-messages.ts` passes all delivered user message IDs to the slot owner. Shutdown keeps the execution claim for restart.
+
+Local Auto matches the session and the receipt's `assignmentId` at completion, independently of status reads. Until the receipt arrives, each local reservation keeps at most 256 early completion pairs, restricted to its session as soon as the ID is known. The receipt discards that buffer. Missing evidence leaves the 60-second expiry in force.
+
 ### Why admission stores the idle cursor before sending but answers after
 
 The idle cursor stays the same through a retry even if the first prompt

@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionRuntime } from './session-runtime.js';
 import { createNodeStatusReader } from '../node-self/status.js';
+import { createSlotReservations } from '../node-self/slots.js';
+import { createMachineWork } from '../nodes/machine-work.js';
+import { createTurnMessages } from '../nodes/turn-messages.js';
 import { createDesktopUpdateActiveSessionReadiness } from '../desktop-update-idle-status.js';
 import { translateWireEvent } from '../event-stream/translate-v2.js';
 
@@ -42,6 +45,67 @@ describe('session runtime', () => {
     runtime.processOpenCodeSsePayload({ type: 'session.status', properties: { sessionID: 'ses_local', status: { type: 'busy' } } });
     expect(runtime.hasRunnableSession()).toBe(true);
     expect(await slots.readSlots()).toEqual({ total: 1, busy: 1, free: 0 });
+  });
+
+  it.each([
+    ['succeeded', 'between reads'],
+    ['failed', 'between reads'],
+    ['interrupted', 'between reads'],
+    ['succeeded', 'before binding'],
+    ['succeeded', 'after a different session delivered the same id before binding'],
+    ['succeeded', 'after a busy read'],
+    ['succeeded', 'before deletion'],
+  ])('returns the last local Auto slot when a session %s %s', async (outcome, timing) => {
+    const runtime = createSessionRuntime({ writeSseEvent() {}, getNotificationClients: () => new Set() });
+    runtimes.push(runtime);
+    const reservations = createSlotReservations();
+    const turns = createTurnMessages({ onCompleted: reservations.complete });
+    const wire = (type, sessionID, extra) => {
+      const payload = turns.stamp({ type, data: { sessionID, ...extra } });
+      for (const event of translateWireEvent(payload)) runtime.processOpenCodeSsePayload(event);
+    };
+    wire('session.execution.started', 'ses_parent');
+    const status = createNodeStatusReader({
+      reservations,
+      readSlotSetting: async () => 2, readSessionParent: async () => null, readSessionStates: () => runtime.getSessionStateSnapshot(true),
+    });
+    const router = createMachineWork({
+      host: { isBlocked: () => false, known: async () => [] }, delegation: { callerIdentity: async () => null },
+      localName: () => 'local', reserveLocalSlot: status.reserveSlot,
+      autoSources: { local: async () => ({ included: true, models: null, ...await status.readSlots() }) },
+    });
+    const start = (sessionId, here) => router.route('session.create', { target: { kind: 'auto' }, ownWork: true, prompt: 'work' },
+      { contextSessionId: 'ses_parent' }, async (_input, _auto, bind) => {
+        await here?.();
+        bind?.(sessionId);
+        expect((await status.readSlots()).free).toBe(0);
+        return { sessionId, promptDispatched: true, assignmentId: `msg_${sessionId}` };
+      });
+    const finish = async () => {
+      wire('session.execution.started', 'ses_child');
+      wire('session.inbox.delivered', 'ses_child', { inboxID: 'msg_ses_child' });
+      if (timing === 'after a busy read') expect(await status.readSlots()).toEqual({ total: 2, busy: 2, free: 0 });
+      wire(`session.execution.${outcome}`, 'ses_child');
+      if (timing === 'before deletion') wire('session.deleted', 'ses_child');
+    };
+    if (timing === 'before binding') {
+      await start('ses_child', async () => {
+        await finish();
+        expect((await status.readSlots()).free).toBe(0);
+      });
+    } else {
+      await start('ses_child', () => {
+        if (timing !== 'after a different session delivered the same id before binding') return;
+        wire('session.execution.started', 'ses_other');
+        wire('session.inbox.delivered', 'ses_other', { inboxID: 'msg_ses_child' });
+        wire('session.execution.succeeded', 'ses_other');
+      });
+      expect((await status.readSlots()).free).toBe(0);
+      await finish();
+    }
+    await expect(start('ses_next')).resolves.toMatchObject({ sessionId: 'ses_next' });
+    wire(`session.execution.${outcome}`, 'ses_child');
+    await expect(start('ses_extra')).rejects.toMatchObject({ code: 'no_machine_free' });
   });
 
   it('keeps pending permission requests and forms until they are answered', () => {

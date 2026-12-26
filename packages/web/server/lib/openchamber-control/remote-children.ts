@@ -17,16 +17,17 @@ const ownerInputSchema = z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{
 
 const sentReceiptSchema = z.object({ assignmentId: z.string().optional(), commandPosition: commandPositionSchema.optional() });
 
-export interface RemoteCreateOptions {
+interface RemoteCreateOptions {
   remoteOwner?: RemoteOwner;
   remoteHubLabel: string;
   beforePrompt: (sessionId: string) => Promise<void>;
 }
 
 export type MachineAnswer = object;
+export type Here<Answer> = (input?: ControlInput, chosenByAuto?: true, bindLocalSlot?: (sessionId: string) => void) => Promise<Answer>;
 
 export interface MachineWork {
-  route: <Answer>(action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, here: (input?: ControlInput, chosenByAuto?: true) => Promise<Answer>) => Promise<Answer | MachineAnswer>;
+  route: <Answer>(action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, here: Here<Answer>) => Promise<Answer | MachineAnswer>;
   reserveSlot: () => Promise<SlotReservation>;
 }
 

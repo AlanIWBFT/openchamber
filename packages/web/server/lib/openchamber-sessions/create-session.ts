@@ -49,7 +49,7 @@ const remoteChildMetadata = ({ chosenByAuto, ...owner }: RemoteOwner) => {
   return { kind: OPERATOR_CHILD_KIND, remoteOwner };
 };
 
-export interface CreateSessionOptions {
+interface CreateSessionOptions {
   client: OpenCodeClient;
   directory: string;
   title?: string;
@@ -63,6 +63,11 @@ export interface CreateSessionOptions {
   model?: { providerID: string; modelID: string } | null;
   variant?: string | null;
 }
+
+export type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & {
+  beforePrompt?: (sessionId: string) => Promise<void>;
+  bindLocalSlot?: ((sessionId: string) => void) | undefined;
+};
 
 type MutableCreateInput = { -readonly [Key in keyof SessionCreateInput]: SessionCreateInput[Key] };
 type SessionMetadata = NonNullable<SessionCreateInput['metadata']>;

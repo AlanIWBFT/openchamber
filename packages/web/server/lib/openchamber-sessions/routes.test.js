@@ -11,6 +11,10 @@ import { createOpenChamberControlService } from '../openchamber-control/service.
 import { withSessionLocation } from './session-location-gate.js';
 import { createRemoteChildren } from '../openchamber-control/remote-children.js';
 import { shortenAbortTimeout, shortenTimer } from '../../../test/short-deadlines.js';
+import { createNodeStatusReader } from '../node-self/status.js';
+import { createSlotReservations } from '../node-self/slots.js';
+import { createMachineWork } from '../nodes/machine-work.js';
+import { createTurnMessages, turnOfStamp } from '../nodes/turn-messages.js';
 
 const createWorktreeMock = vi.fn(async () => ({
   head: 'abc123',
@@ -976,6 +980,140 @@ describe('openchamber session routes', () => {
       title: 'Side task',
       metadata: { openchamber: { workTitle: { title: 'Side task', by: 'user' } } },
     });
+  });
+
+  const localAuto = (overrides, now = Date.now) => {
+    const states = {};
+    const reservations = createSlotReservations({ now });
+    const turns = createTurnMessages({ onCompleted: reservations.complete });
+    const status = createNodeStatusReader({
+      reservations,
+      readSlotSetting: async () => 1, readSessionStates: () => states, readSessionParent: async () => null,
+    });
+    const router = createMachineWork({
+      host: { isBlocked: () => false, known: async () => [] }, delegation: { callerIdentity: async () => null },
+      localName: () => 'local', reserveLocalSlot: status.reserveSlot,
+      autoSources: { local: async () => ({ included: true, models: null, ...await status.readSlots() }) },
+    });
+    const { dependencies, sessionService } = createApp(overrides);
+    const machineWork = { route: (action, input, contextDirectory, options, here) => router.route(action, input, { ...options, contextDirectory }, here) };
+    const control = createOpenChamberControlService({ ...dependencies, sessionService, machineWork });
+    const deliver = (sessionID, inboxID) => {
+      turns.stamp({ type: 'session.inbox.enqueued', data: { sessionID, inboxID, item: { type: 'user' } } });
+      turns.stamp({ type: 'session.inbox.delivered', data: { sessionID, inboxID } });
+    };
+    const start = (sessionID, inboxID) => {
+      turns.stamp({ type: 'session.execution.started', data: { sessionID } });
+      deliver(sessionID, inboxID);
+      states[sessionID] = { status: 'busy' };
+    };
+    const end = (sessionID) => {
+      const terminal = turns.stamp({ type: 'session.execution.succeeded', data: { sessionID } });
+      states[sessionID] = { status: 'idle' };
+      return turnOfStamp(terminal.data.openchamberTurn);
+    };
+    return { status, router, control, sessionService, start, deliver, end };
+  };
+
+  it.each([
+    { sameTurn: true, sample: true, early: false },
+    { sameTurn: true, sample: false, early: false },
+    { sameTurn: true, sample: false, early: true },
+    { sameTurn: false, sample: true, early: false },
+    { sameTurn: false, sample: false, early: true },
+  ])('retires local Auto A when B finishes before the next read (same turn: $sameTurn, sample: $sample, before receipt: $early)', async ({ sameTurn, sample, early }) => {
+    const { status, router, control, start, deliver, end } = localAuto();
+    const finish = async (id) => {
+      start('ses_other', 'msg_A');
+      end('ses_other');
+      expect((await status.readSlots()).free).toBe(0);
+      start(id, 'msg_A');
+      if (sample) expect(await status.readSlots()).toEqual({ total: 1, busy: 1, free: 0 });
+      if (sameTurn) deliver(id, 'msg_B');
+      else {
+        expect(end(id).messageId).toBe('msg_A');
+        start(id, 'msg_B');
+      }
+      expect(end(id).messageId).toBe('msg_B');
+    };
+    sessionPromptMock.mockImplementationOnce(async ({ sessionID }) => {
+      if (early) {
+        await finish(sessionID);
+        expect((await status.readSlots()).free).toBe(0);
+      }
+      return { id: 'msg_A' };
+    });
+    const input = { target: { kind: 'auto' }, prompt: 'Work', model: 'openai/gpt-5.5' };
+    const context = { contextSessionId: 'ses_root' };
+    const result = await control.execute('session.create', input, '/repo/app', context);
+    expect(result.assignmentId).toBe('msg_A');
+    if (!early) await finish(result.sessionId);
+    await expect(router.route('session.create', input, context, async () => ({ sessionId: 'ses_next', promptDispatched: true })))
+      .resolves.toMatchObject({ sessionId: 'ses_next' });
+  });
+
+  it.each([true, false])('keeps a local Auto reservation across another sender’s turn during model routing (sample busy: %s)', async (sample) => {
+    useCatalog();
+    const input = { target: { kind: 'auto' }, ownWork: true, prompt: 'Work' };
+    const context = { contextSessionId: 'ses_root' };
+    const checkAdmission = async () => {
+      const attempt = router.route('session.create', input, context, async () => ({ sessionId: 'ses_extra', promptDispatched: false }));
+      await expect(attempt).rejects.toMatchObject({ code: 'no_machine_free' });
+    };
+    const { status, router, control, sessionService, start, end } = localAuto({
+      readSettingsFromDiskMigrated: async () => ({ defaultModel: 'openchamber/auto', defaultAgent: 'build', projects: [{ id: 'proj_1', path: '/repo/app' }] }),
+      resolveAutoSelection: async ({ sessionId }) => {
+        sessionPromptMock.mockResolvedValueOnce({ id: 'msg_other' });
+        const other = await sessionService.send(sessionId, { directory: '/repo/app', prompt: 'Other', model: 'openai/gpt-5.5' });
+        expect(other.assignmentId).toBe('msg_other');
+        start(sessionId, other.assignmentId);
+        if (sample) expect((await router.route('machines.list', {}, context)).thisComputer.slots.free).toBe(0);
+        end(sessionId);
+        await checkAdmission();
+        return { model: { providerID: 'openai', id: 'gpt-5.5' }, agent: 'build' };
+      },
+    });
+    const result = await control.execute('session.create', input, '/repo/app', context);
+    expect(result.assignmentId).toBe('msg_dispatched');
+    await checkAdmission();
+    start(result.sessionId, result.assignmentId);
+    expect(await status.readSlots()).toEqual({ total: 1, busy: 1, free: 0 });
+    end(result.sessionId);
+    expect((await status.readSlots()).free).toBe(1);
+  });
+
+  it('holds a local Auto command without an assignment id through unrelated activity until expiry', async () => {
+    let now = 0;
+    const { control, status, start, end } = localAuto({}, () => now);
+    const result = await control.execute('session.create', {
+      target: { kind: 'auto' }, prompt: '/review changes', model: 'openai/gpt-5.5',
+    }, '/repo/app', { contextSessionId: 'ses_root' });
+    expect(result.dispatchedAsCommand).toBe(true);
+    expect(result.assignmentId).toBeUndefined();
+    start(result.sessionId, 'msg_other');
+    expect((await status.readSlots()).busy).toBe(1);
+    end(result.sessionId);
+    now = 59_999;
+    expect((await status.readSlots()).free).toBe(0);
+    now = 60_000;
+    expect((await status.readSlots()).free).toBe(1);
+  });
+
+  it('counts a local Auto session once while the prompt receipt is pending and protects a later reservation from its idle', async () => {
+    const { status, control, start, end } = localAuto();
+    sessionPromptMock.mockImplementationOnce(async ({ sessionID }) => {
+      start(sessionID, 'msg_dispatched');
+      expect(await status.readSlots()).toEqual({ total: 1, busy: 1, free: 0 });
+      end(sessionID);
+      return { id: 'msg_dispatched' };
+    });
+    const result = await control.execute('session.create', {
+      target: { kind: 'auto' }, ownWork: true, prompt: 'Work', model: 'openai/gpt-5.5',
+    }, '/repo/app', { contextSessionId: 'ses_root' });
+    expect(result.promptDispatched).toBe(true);
+    const next = await status.reserveSlot();
+    next.bind(result.sessionId);
+    expect((await status.readSlots()).free).toBe(0);
   });
 
   it('records no name when the session is created without a title', async () => {

@@ -16,7 +16,7 @@ import { createUsageReadAction } from './usage-read.js';
 import { createTerminalReadAction } from './terminal-read.js';
 import { dispatchWait, type WaitActionRequest } from './waits.js';
 import { createModelSearch, modelPreferences } from './model-search.js';
-import { createRemoteChildren, NOT_REMOTE, type MachineWork, type RemoteCreateOptions } from './remote-children.js';
+import { createRemoteChildren, NOT_REMOTE, type MachineWork } from './remote-children.js';
 import { HOLDER_AGENT_ACTIONS, TARGETED_AGENT_ACTIONS } from '../nodes/agent-actions.js';
 import { createAgentToolGate } from './agent-tool-gate.js';
 import { createWaitingOn } from './waiting-on.js';
@@ -556,7 +556,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const resultReturns = createResultReturns({ dispatchResults, readSession });
   const { assertReturnResult, scheduleResultDelivery } = resultReturns;
 
-  const executeSessionAction = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], signal: AbortSignal | undefined, contextSessionId: string | undefined, startedByExtension: string | undefined, remoteCreate: RemoteCreateOptions | null = null, chosenByAuto?: true) => {
+  const executeSessionAction = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], signal: AbortSignal | undefined, contextSessionId: string | undefined, startedByExtension: string | undefined, placement?: SessionCreateOptions | null) => {
     const lead = checkDispatchFlags(action, input);
     if (input.timeout !== undefined && input.wait !== true) throw new OpenChamberControlError('timeout requires wait', 400);
     if (input.lastAssistant === true && input.wait !== true) throw new OpenChamberControlError('lastAssistant requires wait', 400);
@@ -608,8 +608,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (input.folder !== undefined && !sessionFolderActions) {
         throw new OpenChamberControlError('Sidebar folders are not available on this server', 503);
       }
-      const createOptions: SessionCreateOptions = { ...remoteCreate };
-      if (chosenByAuto) createOptions.chosenByAuto = true;
+      const createOptions: SessionCreateOptions = { ...placement };
       if (startedByExtension) createOptions.startedByExtension = startedByExtension;
       if (ownWork) createOptions.operatorParentId = parentSessionID;
       if (lead) createOptions.lead = true;
@@ -633,7 +632,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       }
     }
     const publicResult = publicSessionResult(result, input, Boolean(delivery));
-    if (delivery) return { ...publicResult, resultDelivery: await scheduleResultDelivery(result, delivery, startedAt, chosenByAuto) };
+    if (delivery) return { ...publicResult, resultDelivery: await scheduleResultDelivery(result, delivery, startedAt, placement?.chosenByAuto) };
     if (action === 'session.send' && parentSessionID) await resultReturns.noteParentMessage(result, parentSessionID, startedAt);
     if (input.wait !== true) return publicResult;
     const client = await getClient(result.directory);
@@ -865,12 +864,13 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       return withAssignment(action, local, options, leadActions, now, () => executeHere(action, local, local.directory, options));
     }
     return withAssignment(action, input, options, leadActions, now, async () => machineWork && !options.hubCaller
-      ? machineWork.route(action, input, contextDirectory, options, (next = input, chosenByAuto) => executeHere(action, next, contextDirectory, options, chosenByAuto))
+      ? machineWork.route(action, input, contextDirectory, options, (next = input, chosenByAuto, bindLocalSlot) =>
+        executeHere(action, next, contextDirectory, options, chosenByAuto ? { chosenByAuto, bindLocalSlot } : undefined))
       : executeHere(action, input, contextDirectory, options));
   };
 
   const agentTools = createAgentToolGate(dependencies);
-  const executeHere = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, chosenByAuto?: true) => {
+  const executeHere = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, placement?: SessionCreateOptions) => {
     try {
       if (!CONTROL_ACTIONS.has(action)) {
         throw new OpenChamberControlError(`Unsupported OpenChamber action: ${action || 'missing'}`, 400);
@@ -1005,7 +1005,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         }
       }
       if (action === 'session.create' || action === 'session.send' || action === 'session.fork') {
-        return executeSessionAction(action, input, contextDirectory, options.signal, options.contextSessionId, options.startedByExtension, null, chosenByAuto);
+        return executeSessionAction(action, input, contextDirectory, options.signal, options.contextSessionId, options.startedByExtension, placement);
       }
       if (action === 'session.link' || action === 'session.unlink') {
         if (!sessionLinks) throw new OpenChamberControlError('Linking is not available on this server', 503);
