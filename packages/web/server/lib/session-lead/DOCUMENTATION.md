@@ -215,6 +215,12 @@ requests one follow-up, so a newly completed turn is not lost.
 
 ### Directions and team statistics: attribution
 
+Before local ownWork dispatch, use `lead.group {title,requestId}` once per
+collaborative task. `workGroup` scopes sharing independently of progress
+links. An independent review needs a clean `session.create` with
+`independentReview:true`. For retries, existing children and termination,
+see [local boards](../boards/DOCUMENTATION.md).
+
 Track IDs survive closure. Reusing one resumes that direction. Pass
 `directionId` with an owned create or a send with result delivery. The hub
 records the returned prompt message ID (`assignmentId`) against the caller,

@@ -17,7 +17,7 @@ export const LINK_PARAMETER = {
 
 const project = ['projectId', 'directory'];
 const session = [...project, 'sessionId'];
-const dispatch = ['prompt', 'model', 'agent', 'variant', 'goal', 'goalTokenBudget', 'returnResult', 'directionId'];
+const dispatch = ['prompt', 'model', 'agent', 'variant', 'goal', 'goalTokenBudget', 'returnResult', 'directionId', 'workGroup'];
 const checkout = ['worktree', 'branch', 'startRef', 'existingBranch', 'folder'];
 const task = [...project, 'taskId', 'target'];
 const target = ['ref', 'selector'];
@@ -37,7 +37,7 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'session.interrupt': ['sessionId'],
   'session.markDone': ['sessionId'],
   'session.track': ['sessionId'],
-  'session.create': [...project, ...dispatch, ...checkout, 'title', 'setUpstream', 'pullRequest', 'ownWork', 'lead', 'target', 'boardId'],
+  'session.create': [...project, ...dispatch, ...checkout, 'title', 'setUpstream', 'pullRequest', 'ownWork', 'lead', 'target', 'boardId', 'independentReview'],
   'session.send': [...session, ...dispatch],
   'session.fork': [...session, ...dispatch, 'messageId', 'ownWork', 'boardId'],
   'session.status': session,
@@ -58,6 +58,7 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'lead.team': ['compact'],
   'lead.decisions': [...session, 'topic', 'decision', 'reason', 'supersedes', 'directionId', 'before'],
   'lead.digest': [...session, 'questions', 'tracks', 'news', 'suggestions'],
+  'lead.group': ['title', 'requestId', 'sessionId', 'before'],
   'file.open': ['path', 'directory'],
   'folder.list': project,
   'folder.create': [...project, 'name', 'parentId'],

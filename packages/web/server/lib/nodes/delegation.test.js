@@ -701,6 +701,18 @@ describe('starting a session on a machine', () => {
     expect(hub.machines[ISLAND.id].controlCalls[0].input.remoteOwner.chosenByAuto).toBe(true);
   });
 
+  it('keeps Lead workGroup local if Auto selects a machine and refuses to forward it on send', async () => {
+    const hub = await createHub();
+    const workGroup = 'local-only';
+    const { sessionId } = await hub.work.route('session.create', { prompt: 'Inspect', ownWork: true, workGroup, target: { kind: 'auto' } }, hub.context, hub.here);
+    const calls = hub.machines[ISLAND.id].controlCalls;
+    expect(calls[0].input).not.toHaveProperty('workGroup');
+    await expect(hub.work.route('session.send', { sessionId, prompt: 'Review', workGroup }, hub.context, hub.here)).rejects.toMatchObject({ statusCode: 400 });
+    expect(calls).toHaveLength(1);
+    await hub.work.route('session.send', { sessionId, prompt: 'Continue' }, hub.context, hub.here);
+    expect(calls).toHaveLength(2);
+  });
+
   it('keeps an owned child whose prompt was not submitted, without promising a result on create or send', async () => {
     const hub = await createHub({ machines: { [ISLAND.id]: createFakeMachine({ promptDispatched: false }) } });
     const result = await hub.work.route('session.create', { prompt: 'Fix it', ownWork: true, target: { kind: 'auto' } }, hub.context, hub.here);

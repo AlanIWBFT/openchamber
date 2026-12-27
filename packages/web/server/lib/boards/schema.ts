@@ -39,3 +39,13 @@ END;
 CREATE TRIGGER board_pool_cleanup AFTER DELETE ON pools BEGIN
   DELETE FROM boards WHERE pool=OLD.id;
 END;`;
+
+export const groupSchema = `
+CREATE TABLE board_groups(
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, mark INTEGER NOT NULL, request TEXT NOT NULL, title TEXT NOT NULL,
+  board TEXT UNIQUE, ended INTEGER NOT NULL DEFAULT 0, UNIQUE(owner,mark,request));
+CREATE INDEX board_group_owner ON board_groups(owner,mark);
+CREATE TABLE board_reviewers(session TEXT PRIMARY KEY);
+CREATE TRIGGER board_group_end AFTER UPDATE OF closed ON boards WHEN NEW.closed=1 BEGIN
+  UPDATE board_groups SET ended=1 WHERE board=NEW.id;
+END;`;

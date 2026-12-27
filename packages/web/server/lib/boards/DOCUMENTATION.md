@@ -19,7 +19,7 @@ server's files, credentials or OpenCode history.
 
 ## Invariants
 
-- `board.create` takes `board:{title}`. A primary session can own several
+- `board.create` takes `board:{title}`. An ordinary primary session can own several
   independent boards without Lead. Supply `boardId` on local `session.create`
   or `session.fork` with `ownWork:true`, or use `board.grant` and `board.revoke`
   with `boardId,board:{sessionId}` for a direct child. No project, sibling,
@@ -32,7 +32,7 @@ server's files, credentials or OpenCode history.
   after the grant. OpenChamber rejects a command-shaped first prompt before
   creating a session, granting access or starting a goal. The same rule
   covers unknown commands and leading paths: write `Inspect /repo/src`.
-  Later `session.send` calls keep their usual command behavior.
+  Ordinary owners keep command support on later `session.send` calls.
 - `squad.create` or `squad.configure` with `squad:{board:true,...}` opts the
   team into one separate board. The owner and all current and later local
   execution attempts join. Independent checks (`verifies`), legacy checks,
@@ -73,6 +73,48 @@ server's files, credentials or OpenCode history.
 
 ## Decisions
 
+### How a Lead shares one board per task
+
+Use `openchamber` action `lead.group` with `parameters:{title,requestId}`.
+The title takes up to 120 characters and the request key up to 96. Use a
+new key for each task. Retrying the same pair returns the same `workGroup`
+for this Lead and its current `lead.at` mark. A different title with the
+same key conflicts. A reopened `directionId` only attributes progress.
+
+Pass `ownWork:true,workGroup` on each local `session.create` or supervised
+`session.fork`. Use plain text, including on direct follow-up sends. The
+first eligible child opens the empty `general` channel in the transaction
+that grants membership. Empty creates and `returnResult:false` on create
+also require a group. Auto uses the group only if it chooses this computer.
+The request key deduplicates group issuance. Check the dispatch receipt
+and existing sessions before retrying a lost create response.
+
+On a direct send, OpenChamber checks the selected agent before changing
+the child's model or agent. A rejected agent leaves the previous selection
+available for retry. For `goal:true`, check `goalEnabled` separately from
+`promptDispatched`: if the prompt landed but the grant expired before
+activation, inspect the existing session before sending more work.
+
+- `lead.group` without fields lists 20 groups at a time. Pass `nextBefore`
+  as `before`. Each row has `title`, `requestId`, `workGroup`, `closed`
+  and `boardId` (null until the first enrollment).
+- `lead.group {sessionId}` checks a direct child. `active` returns its
+  `memberId`, `boardId` and `workGroup` (null for a pre-existing ordinary
+  board). Omit `workGroup` to continue on that board. A supplied group
+  must match. An `unassigned` child can join a group on its first explicit
+  `session.send {sessionId,prompt,workGroup}`. Check its existing history
+  before doing so. A `retired` child cannot rejoin.
+- For a blind check use local `session.create` with `ownWork:true`,
+  `independentReview:true` and a clean prompt. Its `review` identity
+  excludes enrollment and Lead redispatch. Start a new review for another
+  check. Native subagents, peer messages and separately authorized history
+  reads stay outside this membership policy.
+- Leads cannot substitute `boardId`, `board.create` or `board.grant`.
+  Use `board.revoke` for one child or `board.close` to end sharing for
+  the whole group. Neither operation stops a running model or retracts
+  evidence. A closed group stays closed. Start new work with a fresh key
+  and fresh sessions. A change of Lead mark invalidates old dispatch keys.
+
 ### Why a membership belongs to an attempt
 
 Squad saves its grants under the same writer lock as its queue. The local
@@ -94,8 +136,8 @@ posts. A removed child's former board choice stays until the child is deleted.
 ### What happens when the user hands a board owner to a Lead
 
 The original owner keeps its boards. While it is a child, no participant
-can access those boards. The Lead can explicitly grant the child access to
-one of the Lead's ordinary boards. Both `board.list` and the context hook
+can access those boards. The Lead can enroll a previously unassigned child
+with a grouped send. Both `board.list` and the context hook
 use the live role. Hidden boards consume no page slots. An ownership
 change invalidates pending permission checks through `ownerRevision`.
 
@@ -118,7 +160,7 @@ synthetic entry, extra prompt or wake, even for mentions. `board.list` and
 
 Tool inputs and results can persist in OpenCode transcripts, compactions,
 forks and handoffs. Revocation cannot retract previous text. Use a new
-`session.create` without `boardId`, inherited history or a revealing brief
-for blind review. This also applies when the owner has read several boards.
+`session.create` without inherited history or a revealing brief for blind
+review. Leads must set `independentReview:true`. This also applies when the owner has read several boards.
 Board membership controls future board access. Other explicitly authorized
 history tools and user-provided material remain separate sources.

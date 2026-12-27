@@ -22,6 +22,6 @@ export const boardActions = [
 ];
 
 export const boardParameters = {
-  boardId: { type: 'string', description: 'Required for board.* except create/list. Optional on local ownWork create/fork. Use a plain task description. A leading /command or /path is rejected' },
+  boardId: { type: 'string', description: 'Required for board.* except create/list. Optional for ordinary local ownWork create/fork. Leads dispatch with workGroup. Use a plain task description. A leading /command or /path is rejected' },
   board: { type: 'object', description: 'Board fields per action. Agent evidence only. Nothing wakes a session. Use direct messages for requests.', additionalProperties: true },
 };

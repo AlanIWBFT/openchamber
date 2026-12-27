@@ -26,7 +26,9 @@ the user can want independently:
   another machine is session guidance, given only while one allows agents
   (`../session-knowledge/DOCUMENTATION.md`, *Other machines*).
   `session.create`, `session.send` and `session.fork` share the dispatch
-  allowlist, including `directionId`. The control service validates the
+  allowlist, including `directionId` and `workGroup`. `lead.group` issues
+  and lists the caller's groups. Only `session.create` accepts
+  `independentReview:true`. The control service validates the
   calling lead and the open direction before routing the prompt. The nested
   `lead.digest` track schema accepts `assignmentIds` for earlier work and
   `reportIds` for citations without importing usage.

@@ -49,7 +49,7 @@ export function callContext(action: string, payload: AgentToolPayload, sessionId
   const callId = asNonEmptyString(payload.callID);
   const messageId = asNonEmptyString(payload.messageID);
   if (sessionId) result.contextSessionId = sessionId;
-  if (sessionId && callId && payload.tool === 'openchamber' && usesBoard(action, payload.input ?? {})) result.boardToolAuthorized = true;
+  if (sessionId && callId && payload.tool === 'openchamber' && (action === 'session.send' || payload.input?.ownWork === true || usesBoard(action, payload.input ?? {}))) result.boardToolAuthorized = true;
   if (callId) result.contextCallId = callId;
   if (action === 'lead.team' && payload.tool === 'openchamber' && sessionId && messageId && callId) {
     const snapshot = readWindow(payload.contextWindow, { isRecord, isBoolean, isSafeInteger });

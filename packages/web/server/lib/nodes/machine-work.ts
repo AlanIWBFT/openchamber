@@ -221,6 +221,7 @@ export function createMachineWork(dependencies: MachineWorkDependencies) {
   );
 
   const bySessionOn = async (nodeId: string, action: string, input: ControlInput, context: MachineWorkContext) => {
+    if (input.workGroup !== undefined || input.independentReview !== undefined) throw new OpenChamberControlError('Work groups are local to the Lead', 400);
     const sessionId = String(input.sessionId);
     const owned = ownedBy(delegations.find(nodeId, sessionId), context);
     if (action === 'session.archive') {

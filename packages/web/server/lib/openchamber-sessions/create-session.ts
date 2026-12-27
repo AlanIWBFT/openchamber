@@ -64,9 +64,19 @@ interface CreateSessionOptions {
   variant?: string | null;
 }
 
-export type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & {
+export interface DispatchGrant {
+  owner: string;
+  check: () => void;
+  refresh: () => Promise<void>;
+}
+
+export interface BoardDispatch {
+  grantBoard?: ((sessionId: string) => Promise<void | DispatchGrant>) | undefined;
+  selectForSend?: (agent: string | undefined, apply: () => Promise<void>) => Promise<void>;
+}
+
+export type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & BoardDispatch & {
   beforePrompt?: (sessionId: string) => Promise<void>;
-  grantBoard?: (sessionId: string) => Promise<void>;
   bindLocalSlot?: ((sessionId: string) => void) | undefined;
 };
 

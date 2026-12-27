@@ -1,7 +1,7 @@
 import type { SessionInfo } from '@opencode/client';
 import { asNonEmptyString, isBoolean, isRecord } from '../shared/guards.js';
 import { OpenChamberControlError } from './error.js';
-import type { ControlInput } from './contracts.js';
+import type { ControlInput, SessionPayload } from './contracts.js';
 
 export const resolveOwnFork = async (input: ControlInput, caller: string | undefined, readSession: (id: string) => Promise<SessionInfo>) => {
   const source = asNonEmptyString(caller);
@@ -33,7 +33,7 @@ export const dispatchSessions = (action: string, input: ControlInput, contextSes
   return { sessionID, parentSessionID, ownWork };
 };
 
-export const dispatchMessageId = (action: string, input: ControlInput) => {
+const dispatchMessageId = (action: string, input: ControlInput) => {
   const messageID = asNonEmptyString(input.messageId);
   if (action === 'session.fork' && messageID?.startsWith('question-answer:')) {
     throw new OpenChamberControlError('question-answer IDs are synthetic and cannot be used as session.fork messageId', 400);
@@ -57,3 +57,34 @@ export const checkDispatchFlags = (action: string, input: ControlInput) => {
   }
   return true;
 };
+
+const hasText = (value: unknown): value is string => Boolean(asNonEmptyString(value));
+
+export function dispatchPayload(action: string, input: ControlInput, directory: string | null, sessionID: string | null, parentSessionID: string | null) {
+  const messageID = dispatchMessageId(action, input);
+  const payload: SessionPayload = {};
+  if (directory) payload.directory = directory;
+  if (hasText(input.projectId)) payload.projectId = input.projectId.trim();
+  if (hasText(input.title)) payload.title = input.title.trim();
+  if (hasText(input.prompt)) payload.prompt = input.prompt.trim();
+  if (hasText(input.model)) payload.model = input.model.trim();
+  if (hasText(input.agent)) payload.agent = input.agent.trim();
+  if (hasText(input.variant)) payload.variant = input.variant.trim();
+  if (input.goal === true) payload.goal = true;
+  if (input.goalTokenBudget !== undefined) payload.goalTokenBudget = input.goalTokenBudget;
+  if (hasText(input.worktree) || input.pullRequest !== undefined || hasText(input.existingBranch)) {
+    const worktree: NonNullable<SessionPayload['worktree']> = {};
+    if (hasText(input.worktree)) worktree.name = input.worktree.trim();
+    if (hasText(input.branch)) worktree.branchName = input.branch.trim();
+    if (hasText(input.startRef)) worktree.startRef = input.startRef.trim();
+    if (hasText(input.existingBranch)) worktree.existingBranch = input.existingBranch.trim();
+    payload.worktree = worktree;
+  }
+  if (isBoolean(input.setUpstream)) payload.setUpstream = input.setUpstream;
+  if (input.pullRequest !== undefined) payload.pullRequest = input.pullRequest;
+  if (parentSessionID && !(action === 'session.send' && sessionID === parentSessionID)) {
+    payload.promptedBySessionId = parentSessionID;
+  }
+  if (messageID) payload.messageId = messageID;
+  return payload;
+}

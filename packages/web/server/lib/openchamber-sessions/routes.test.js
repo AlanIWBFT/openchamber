@@ -9,6 +9,9 @@ import { findInstalledGuest } from '../guests/catalog.js';
 import { extensionsPersistPath, writeExtensionPaths } from '../guests/persist.js';
 import { createOpenChamberControlService } from '../openchamber-control/service.js';
 import { createBoards } from '../boards/runtime.js';
+import { createSessionGoal as createRealGoal } from '../session-goal/create.js';
+import { announcingGoalPatches } from '../session-goal/interruption.js';
+import { readObjective, writeObjective } from '../session-goal/objectives.js';
 import { withSessionLocation } from './session-location-gate.js';
 import { createRemoteChildren } from '../openchamber-control/remote-children.js';
 import { shortenAbortTimeout, shortenTimer } from '../../../test/short-deadlines.js';
@@ -1805,27 +1808,46 @@ describe('openchamber session routes', () => {
     expect(sessionSwitchAgentMock).toHaveBeenCalledWith(expect.objectContaining({ agent: 'plan' }));
   });
 
-  const boardDispatch = async (mode, initial = 'build') => {
+  const boardDispatch = async (mode, initial = 'build', lead = false) => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-board-create-'));
     const createSessionGoal = vi.fn(async () => ({}));
-    const { dependencies, sessionService, sessionMetadataStore } = createApp({ sessionKnowledgeRuntime: { sync: async () => true }, createSessionGoal });
+    const sync = vi.fn(async () => true);
+    const emitSessionCreatedEvent = vi.fn();
     const owner = 'ses_owner';
     const fork = mode === 'fork';
     const id = fork ? 'ses_fork' : 'ses_123';
+    const entries = new Map();
+    const sessionMetadataStore = createSessionMetadataStore({
+      dataDir,
+      openCode: {
+        read: async key => entries.get(key) ?? (key === id && !fork ? sessionCreateMock.mock.calls[0]?.[0].metadata : undefined) ?? {},
+        write: async (key, value) => { entries.set(key, value); },
+      },
+      onMetadataWritten: (...args) => boards.changed(...args),
+    });
+    const notifyGoal = vi.fn(async () => {});
+    const { dependencies, sessionService } = createApp({
+      sessionMetadataStore, sessionKnowledgeRuntime: { sync }, createSessionGoal, emitSessionCreatedEvent,
+      updateSessionMetadata: announcingGoalPatches(sessionMetadataStore.updateSessionMetadata, notifyGoal),
+      resolveAutoSelection: async () => ({ agent: 'plan', model: { providerID: 'anthropic', id: 'claude-sonnet-5' } }),
+    });
     let effective = initial;
+    let model;
+    const leadMark = { at: 12 };
+    sessionSwitchModelMock.mockImplementation(async input => { model = input.model; });
     sessionSwitchAgentMock.mockImplementation(async input => {
       if (mode === 'switch failure') throw new Error('Switch failed');
       effective = input.agent;
     });
     sessionGetMock.mockImplementation(async ({ sessionID }) => ({
       id: sessionID, location: { directory: '/repo/app' }, agent: sessionID === owner ? 'build' : effective,
-      metadata: sessionID === owner ? {} : fork ? await sessionMetadataStore.get(id) : sessionCreateMock.mock.calls[0][0].metadata,
+      model, metadata: sessionID === owner ? lead ? { openchamber: { lead: leadMark } } : {} : await sessionMetadataStore.get(id),
     }));
     const client = () => ({
-      session: { get: sessionGetMock },
+      session: { get: sessionGetMock, active: async () => ({}) },
       agent: { get: async ({ agentID }) => ({ data: { permissions: agentID === 'plan' ? [{ action: 'openchamber', resource: '*', effect: 'deny' }] : [] } }) },
     });
-    const boards = createBoards({ ...dependencies, dataDir, client, local: () => true, hidden: () => false, runForSession: (_, work) => work() });
+    const boards = createBoards({ ...dependencies, dataDir, client, local: () => true, hidden: () => false, runForSession: sessionMetadataStore.runForSession });
     onTestFinished(() => {
       boards.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -1833,11 +1855,219 @@ describe('openchamber session routes', () => {
     const register = vi.fn(async () => ({ id: 'result' }));
     const service = createOpenChamberControlService({ ...dependencies, sessionService, boards, createClient: client, dispatchResults: { register, noteParentMessage: async () => {} } });
     const call = (action, input) => service.execute(action, input, '/repo/app', { contextSessionId: owner, boardToolAuthorized: true });
-    const { boardId } = await call('board.create', { board: { title: 'Timers' } });
+    const boardId = lead ? undefined : (await call('board.create', { board: { title: 'Timers' } })).boardId;
     const members = async () => (await call('board.members', { boardId })).members.map(m => m.sessionId);
     const start = input => call(fork ? 'session.fork' : 'session.create', { ownWork: true, model: 'openai/gpt-5.5', ...input });
-    return { id, owner, start, call, boardId, members, createSessionGoal, register, sessionMetadataStore };
+    const send = input => call('session.send', { sessionId: id, directory: '/repo/app', model: 'openai/gpt-5.5', prompt: 'Continue', ...input });
+    return { id, owner, start, call, send, boardId, members, createSessionGoal, register, sessionMetadataStore, boards, sync, leadMark, emitSessionCreatedEvent, notifyGoal };
   };
+
+  it.each([['create', { prompt: 'Inspect', goal: true, returnResult: false }], ['create', {}], ['fork', { prompt: 'Inspect' }]])(
+    'requires a Lead workGroup before %s %j', async (mode, input) => {
+      const { start, createSessionGoal, register } = await boardDispatch(mode, 'build', true);
+      await expect(start(input)).rejects.toThrow(/workGroup/);
+      for (const effect of [sessionCreateMock, sessionForkMock, createSessionGoal, sessionPromptMock, sessionSyntheticMock, register]) expect(effect).not.toHaveBeenCalled();
+    });
+
+  const task = { title: 'Timer', requestId: 'timer-1' };
+  it('rejects a forbidden Lead send before changing the child selection and retries with its original defaults', async () => {
+    const { start, call, send, id } = await boardDispatch('create', 'build', true);
+    const { workGroup } = await call('lead.group', task);
+    await start({ workGroup, prompt: 'First', variant: 'high' });
+    const binding = await call('lead.group', { sessionId: id });
+    const selected = { agent: 'build', model: { id: 'gpt-5.5', providerID: 'openai', variant: 'high' } };
+    expect(await sessionGetMock({ sessionID: id })).toMatchObject(selected);
+    sessionSwitchAgentMock.mockClear();
+    sessionSwitchModelMock.mockClear();
+    await expect(send({ agent: 'plan', model: 'anthropic/claude-sonnet-5', goal: true })).rejects.toThrow(/Board access/);
+    useCatalog({ models: [] });
+    await expect(send({ agent: 'build', model: 'openchamber/auto', goal: true })).rejects.toThrow(/Board access/);
+    useCatalog();
+    expect(sessionSwitchAgentMock).not.toHaveBeenCalled();
+    expect(sessionSwitchModelMock).not.toHaveBeenCalled();
+    expect(await sessionGetMock({ sessionID: id })).toMatchObject(selected);
+    expect(await call('lead.group', { sessionId: id })).toEqual(binding);
+    expect(await send({ model: undefined })).toMatchObject({ promptDispatched: true, agent: 'build', variant: 'high' });
+    expect(sessionPromptMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not announce a goal on a blind review refused before the prompt', async () => {
+    const { start, leadMark, createSessionGoal, emitSessionCreatedEvent } = await boardDispatch('create', 'build', true);
+    sessionSyntheticMock.mockImplementationOnce(async () => { leadMark.at++; return { id: 'note' }; });
+    const receipt = await start({ independentReview: true, prompt: 'Audit', goal: true, goalTokenBudget: 10000 });
+    expect(receipt).toMatchObject({ promptDispatched: false, promptError: expect.stringContaining('Board access') });
+    for (const result of [receipt, emitSessionCreatedEvent.mock.calls[0][0]]) {
+      expect(result.goalEnabled).toBeUndefined();
+      expect(result.goalTokenBudget).toBeUndefined();
+    }
+    expect(createSessionGoal).not.toHaveBeenCalled();
+    expect(sessionPromptMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['revoke', 'close', 'takeover', 'prompt failure', 'no receipt', 'after admission', 'queued takeover', 'newer goal', 'success'])(
+    'protects a previous goal across Lead send and objective distillation: %s', async change => {
+      const { start, call, send, id, createSessionGoal, sessionMetadataStore, notifyGoal } = await boardDispatch('create', 'build', true);
+      const { workGroup } = await call('lead.group', task);
+      await start({ workGroup, prompt: 'First' });
+      const { boardId } = await call('lead.group', { sessionId: id });
+      const old = { id: 'old', status: 'paused', objectiveFile: true };
+      await sessionMetadataStore.setSessionMetadata(id, { openchamber: { goal: old } });
+      await writeObjective(id, 'Old objective');
+      setSessionMessages([{ id: 'earlier', type: 'assistant', time: { created: 2, completed: 3 } }]);
+      const started = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const generate = () => { started.resolve(); return finish.promise; };
+      createSessionGoal.mockImplementation(input => createRealGoal({ ...input, generate }));
+      sessionSyntheticMock.mockClear();
+      sessionPromptMock.mockClear();
+      const pending = send({ goal: true, goalTokenBudget: 12345, prompt: 'x'.repeat(5001) });
+      await started.promise;
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+      expect(notifyGoal).not.toHaveBeenCalled();
+      if (change === 'revoke') await call('board.revoke', { boardId, board: { sessionId: id } });
+      if (change === 'close') await call('board.close', { boardId });
+      const takeover = () => sessionMetadataStore.setSessionMetadata(id, { openchamber: { parentID: null, kind: null } });
+      if (change === 'takeover') await takeover();
+      if (change === 'prompt failure') sessionPromptMock.mockRejectedValueOnce(new Error('not admitted'));
+      if (change === 'no receipt') sessionPromptMock.mockResolvedValueOnce({});
+      if (change === 'after admission') sessionPromptMock.mockImplementationOnce(async () => {
+        await call('board.close', { boardId });
+        return { id: 'admitted' };
+      });
+      if (change === 'queued takeover') sessionPromptMock.mockImplementationOnce(async () => {
+        void takeover();
+        return { id: 'admitted' };
+      });
+      if (change === 'newer goal') await sessionMetadataStore.setSessionMetadata(id, { openchamber: { goal: { id: 'replacement' } } });
+      finish.resolve({ text: 'New objective' });
+      if (['revoke', 'close', 'takeover'].includes(change)) {
+        await expect(pending).rejects.toThrow(/Board access/);
+        expect(sessionPromptMock).not.toHaveBeenCalled();
+      } else if (change === 'prompt failure') await expect(pending).rejects.toThrow(/not admitted/);
+      else {
+        const receipt = await pending;
+        expect(receipt.promptDispatched).toBe(change !== 'no receipt');
+        if (change === 'success') {
+          expect(receipt).toMatchObject({ goalEnabled: true, goalTokenBudget: 12345 });
+          const { goal } = (await sessionMetadataStore.get(id)).openchamber;
+          expect(goal).toMatchObject({ status: 'active', objectiveFile: false, objective: 'New objective', tokenBudget: 12345 });
+          expect(notifyGoal).toHaveBeenCalledOnce();
+          expect(notifyGoal.mock.invocationCallOrder[0]).toBeGreaterThan(sessionPromptMock.mock.invocationCallOrder[0]);
+          expect(sessionSyntheticMock).toHaveBeenCalledOnce();
+          return;
+        }
+        expect(receipt.goalEnabled).toBeUndefined();
+        expect(receipt.goalTokenBudget).toBeUndefined();
+        expect(receipt.promptError).toBeTruthy();
+      }
+      expect(await readObjective(id)).toBe('Old objective');
+      expect((await sessionMetadataStore.get(id)).openchamber.goal).toEqual(change === 'newer goal' ? { ...old, id: 'replacement' } : old);
+      expect(notifyGoal).not.toHaveBeenCalled();
+      expect(sessionSyntheticMock).not.toHaveBeenCalled();
+    });
+
+  it('leaves a Lead peer message alone but requires enrollment on the first direct send to an old child', async () => {
+    const { call, sessionMetadataStore, id, owner } = await boardDispatch('fork', 'build', true);
+    const { workGroup } = await call('lead.group', task);
+    const message = { sessionId: id, prompt: 'Inspect', directory: '/repo/app', model: 'openai/gpt-5.5', returnResult: false };
+    expect(await call('session.send', message)).toMatchObject({ promptDispatched: true });
+    await expect(call('session.send', { ...message, workGroup })).rejects.toThrow(/Board access/);
+    expect((await call('lead.group', task)).boardId).toBeNull();
+    await sessionMetadataStore.setSessionMetadata(id, { openchamber: { kind: 'operator-child', parentID: owner } });
+    expect(await call('lead.group', { sessionId: id })).toEqual({ state: 'unassigned' });
+    await expect(call('session.send', message)).rejects.toThrow(/workGroup/);
+    expect(await call('session.send', { ...message, workGroup })).toMatchObject({ promptDispatched: true });
+    expect(await call('lead.group', { sessionId: id })).toMatchObject({ state: 'active', workGroup });
+    expect(sessionPromptMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['create', 'fork', 'empty'])('enrolls before the first Lead %s prompt and goal, then enforces the binding on send', async mode => {
+    const { call, start, send, id, createSessionGoal } = await boardDispatch(mode, 'build', true);
+    const { workGroup } = await call('lead.group', task);
+    const status = () => call('lead.group', { sessionId: id });
+    const events = [];
+    createSessionGoal.mockImplementation(async input => {
+      events.push(['goal', await status()]);
+      return createRealGoal(input);
+    });
+    sessionPromptMock.mockImplementation(async () => {
+      events.push(['prompt', await status()]);
+      return { id: 'msg_ok' };
+    });
+    await expect(start({ workGroup, prompt: '/audit', goal: true })).rejects.toThrow(/plain task/);
+    expect(sessionCreateMock).not.toHaveBeenCalled();
+    expect(sessionForkMock).not.toHaveBeenCalled();
+    expect((await call('lead.group', task)).boardId).toBeNull();
+    const receipt = await start({ workGroup, ...(mode !== 'empty' && { prompt: 'Inspect', goal: true }) });
+    expect(receipt.promptDispatched).toBe(mode !== 'empty');
+    expect(receipt.goalEnabled).toBe(mode === 'empty' ? undefined : true);
+    const enrolled = await status();
+    expect(enrolled).toMatchObject({ state: 'active', workGroup, memberId: expect.any(String), boardId: expect.any(String) });
+    expect(events).toEqual(mode === 'empty' ? [] : [['goal', enrolled], ['prompt', enrolled]]);
+    expect((await send({ returnResult: false })).promptDispatched).toBe(true);
+    expect(events.at(-1)).toEqual(['prompt', enrolled]);
+    const other = await call('lead.group', { ...task, requestId: 'other' });
+    await expect(send({ workGroup: other.workGroup })).rejects.toThrow(/different workGroup/);
+    await expect(send({ prompt: '/audit' })).rejects.toThrow(/plain task/);
+    await expect(send({ agent: 'plan', goal: true })).rejects.toThrow(/Board access/);
+    await call('board.revoke', { boardId: enrolled.boardId, board: { sessionId: id } });
+    await expect(send({ workGroup, goal: true })).rejects.toThrow(/retired/);
+    expect(events).toHaveLength(mode === 'empty' ? 1 : 3);
+    expect(sessionCommandMock).not.toHaveBeenCalled();
+  });
+
+  it('allows only a new, isolated Lead review and never enrolls it on a later send', async () => {
+    const { start, call, send, id } = await boardDispatch('create', 'build', true);
+    const { workGroup } = await call('lead.group', task);
+    const review = { independentReview: true, prompt: 'Audit' };
+    await expect(start({ ...review, workGroup })).rejects.toThrow(/independentReview/);
+    await expect(start({ independentReview: true })).rejects.toThrow(/independentReview/);
+    await expect(call('session.fork', { ...review, ownWork: true })).rejects.toThrow(/independentReview/);
+    expect(await start(review)).toMatchObject({ promptDispatched: true });
+    expect(await call('lead.group', { sessionId: id })).toEqual({ state: 'review' });
+    expect(await call('board.list', {})).toEqual({ boards: [] });
+    await expect(send({ workGroup })).rejects.toThrow(/reviewer/);
+    await expect(send({})).rejects.toThrow(/reviewer/);
+    expect(sessionPromptMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not create an empty board or start a goal after an effective agent denial; retries enroll explicitly', async () => {
+    const { start, call, send, createSessionGoal } = await boardDispatch('create', 'build', true);
+    const { workGroup } = await call('lead.group', task);
+    expect(await start({ workGroup, prompt: 'Check', agent: 'plan', goal: true })).toMatchObject({ promptDispatched: false, promptError: expect.stringContaining('Board access') });
+    expect((await call('lead.group', task)).boardId).toBeNull();
+    expect(createSessionGoal).not.toHaveBeenCalled();
+    await expect(send({})).rejects.toThrow(/workGroup/);
+    expect(await send({ workGroup, agent: 'build' })).toMatchObject({ promptDispatched: true });
+  });
+
+  it('blocks admission if the group closes during knowledge sync', async () => {
+    const { start, call, sync, createSessionGoal } = await boardDispatch('create', 'build', true);
+    const { workGroup } = await call('lead.group', task);
+    sync.mockImplementationOnce(async () => {
+      const { boardId } = await call('lead.group', task);
+      await call('board.close', { boardId });
+      return true;
+    });
+    expect(await start({ workGroup, prompt: 'Inspect', goal: true })).toMatchObject({ promptDispatched: false, promptError: expect.stringContaining('Board access') });
+    expect((await call('lead.group', task)).closed).toBe(true);
+    expect(createSessionGoal).not.toHaveBeenCalled();
+    expect(sessionPromptMock).not.toHaveBeenCalled();
+  });
+
+  it('requires a group after Auto picks local and keeps the slot reservation with the board grant', async () => {
+    const { boards, owner, call } = await boardDispatch('create', 'build', true);
+    const { control, status } = localAuto({ boards });
+    const run = input => control.execute('session.create', {
+      ownWork: true, model: 'openai/gpt-5.5', prompt: 'Inspect', target: { kind: 'auto' }, returnResult: false, ...input,
+    }, '/repo/app', { contextSessionId: owner, boardToolAuthorized: true });
+    await expect(run({})).rejects.toThrow(/workGroup/);
+    expect((await status.readSlots()).free).toBe(1);
+    const { workGroup } = await call('lead.group', task);
+    expect(await run({ workGroup })).toMatchObject({ target: { kind: 'local' }, promptDispatched: true });
+    expect((await call('lead.group', task)).boardId).toEqual(expect.any(String));
+    expect((await status.readSlots()).free).toBe(0);
+  });
 
   it.each([
     ['create', 'plan', 'build', true],

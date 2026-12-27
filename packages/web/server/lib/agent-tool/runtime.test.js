@@ -838,6 +838,7 @@ describe('managed agent tool runtime', () => {
     const client = () => ({ session, agent: { get: async () => ({ data: { permissions: [] } }) } });
     const boards = createBoards({ dataDir, client, hidden: () => false, local: () => true, runForSession: (_, work) => work(), readSettingsFromDiskMigrated: async () => ({}) });
     const dispatch = vi.fn(async (id, parentID, beforePrompt, forkPending) => {
+      if (parentID !== owner) id += '_group';
       const openchamber = { kind: 'operator-child', parentID, forkPending };
       records.set(id, { metadata: { openchamber } });
       await beforePrompt?.(id);
@@ -923,6 +924,29 @@ describe('managed agent tool runtime', () => {
       expect(await draft('ses_new')).toEqual(prefix);
       runtime.processSessionEvent({ type: 'session.deleted', properties: { sessionID: owner } });
       expect(await draft('ses_fork')).toEqual(prefix);
+
+      const lead = 'ses_lead';
+      records.set(lead, { metadata: { openchamber: { lead: { at: 42 } } } });
+      const fields = tools.openchamber.input.properties.parameters.properties;
+      expect(fields.workGroup.type).toBe('string');
+      expect(fields.independentReview.type).toBe('boolean');
+      expect(tools.openchamber.input.properties.action.enum).toContain('lead.group');
+      const task = { title: 'Timers', requestId: 'timers' };
+      expect(await call('ses_outside', 'lead.group', task)).toMatchObject({ ok: false });
+      const issued = await call(lead, 'lead.group', task);
+      expect(issued).toMatchObject({ ok: true, data: { workGroup: expect.any(String), boardId: null } });
+      expect(await call(lead, 'session.create', { ownWork: true, prompt: 'Inspect' })).toMatchObject({ ok: false, error: { message: expect.stringContaining('workGroup') } });
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      const shared = { ownWork: true, prompt: 'Inspect', workGroup: issued.data.workGroup };
+      expect((await Promise.all(['session.create', 'session.fork'].map(action => call(lead, action, shared)))).map(r => r.ok)).toEqual([true, true]);
+      const group = (await call(lead, 'lead.group', task)).data;
+      expect((await call(lead, 'lead.group', {})).data.groups).toEqual([group]);
+      expect((await call(lead, 'lead.group', { sessionId: 'ses_new_group' })).data).toMatchObject({ state: 'active', workGroup: shared.workGroup, boardId: group.boardId });
+      expect((await call('ses_fork_group', 'board.list', {})).data.boards[0].boardId).toBe(group.boardId);
+      expect(await call('ses_new_group', 'board.post', { boardId: group.boardId, board: { channel: 'general', title: 'Lead evidence', body: 'x', requestId: 'one' } })).toMatchObject({ ok: true });
+      expect((await draft('ses_fork_group'))[1].content[0].text).toContain('Lead evidence');
+      expect(await call(lead, 'board.close', { boardId: group.boardId })).toMatchObject({ ok: true });
+      expect(await draft('ses_fork_group')).toEqual(prefix);
     } finally {
       vi.unstubAllEnvs();
       listener.close();

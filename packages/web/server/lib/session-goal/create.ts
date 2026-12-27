@@ -24,6 +24,8 @@ export interface CreateSessionGoalInput {
   tokenBudget?: number | null | undefined;
   providerID?: unknown;
   modelID?: unknown;
+  stageUntilQueued?: true;
+  generate?: typeof import('../small-model/index.js').generateSmallModelText;
   onWarning?: (message: string, cause: unknown) => void;
   persistSessionGoal?: ((sessionID: string, directory: string, goal: CreatedSessionGoal) => void) | null;
 }
@@ -44,18 +46,19 @@ export const buildGoalIntroText = (tokenBudget: number | null | undefined) => {
     + '\n</system-reminder>';
 };
 
-const fitObjective = async ({ objective, directory, providerID, modelID, warn }: {
+const fitObjective = async ({ objective, directory, providerID, modelID, warn, generate }: {
   objective: string;
   directory: string;
   providerID: unknown;
   modelID: unknown;
   warn: (message: string, cause: unknown) => void;
+  generate: CreateSessionGoalInput['generate'];
 }) => {
   if (objective.length <= GOAL_OBJECTIVE_CHAR_LIMIT) return objective;
 
   let distilled = null;
   try {
-    const { generateSmallModelText } = await import('../small-model/index.js');
+    const generateSmallModelText = generate ?? (await import('../small-model/index.js')).generateSmallModelText;
     const generated = await generateSmallModelText({
       prompt: objective,
       system: [
@@ -88,6 +91,8 @@ export const createSessionGoal = async ({
   providerID,
   modelID,
   onWarning,
+  stageUntilQueued,
+  generate,
   persistSessionGoal,
 }: CreateSessionGoalInput) => {
   const warn = (message: string, cause: unknown) => {
@@ -103,15 +108,18 @@ export const createSessionGoal = async ({
     providerID,
     modelID,
     warn,
+    generate,
   });
   if (!objectiveText) throw new Error('goal objective is required');
 
   let objectiveFile = false;
-  try {
-    await writeObjective(sessionID, objectiveText);
-    objectiveFile = true;
-  } catch (error) {
-    warn('goal objective file write failed, falling back to inline', error);
+  if (!stageUntilQueued) {
+    try {
+      await writeObjective(sessionID, objectiveText);
+      objectiveFile = true;
+    } catch (error) {
+      warn('goal objective file write failed, falling back to inline', error);
+    }
   }
 
   const now = Date.now();
@@ -130,6 +138,7 @@ export const createSessionGoal = async ({
     createdAt: now,
     updatedAt: now,
   };
+  if (stageUntilQueued) return goal;
   if (!persistSessionGoal) {
     throw new Error('goal mode needs a session metadata store to save the goal in');
   }

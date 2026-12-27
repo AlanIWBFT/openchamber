@@ -9,11 +9,23 @@ This module owns server-side session creation, dispatch, forking, archive and me
 - For local ownWork with a board, `grantBoard` checks the live session after
   the model and agent switches. A supervised fork runs it after refreshing
   instructions and before clearing `forkPending`. A failed switch or grant
-  withholds the prompt, command and goal activation. An empty create grants
-  against the initial agent without switching. The remote `beforePrompt`
+  withholds the prompt, command and goal activation. For a Lead's direct
+  send, check the resolved agent (including Auto) and current binding in
+  the child's metadata queue before either selection write. A denial leaves
+  the previous agent, model and variant available for retry. An empty create
+  grants against the initial agent without switching. The remote `beforePrompt`
   callback still prepares result delivery before selection. Both metadata
   write paths notify the board runtime after OpenCode accepts a change of
   parent. See [board ownership](../boards/DOCUMENTATION.md).
+
+- A Lead dispatch with a group grant fits a goal in memory and checks live
+  permissions again before submitting the prompt. `dispatch-goal.ts` commits
+  the draft only after a queued message ID, under the metadata write queue.
+  It checks the grant, direct owner and previous goal inside that decision.
+  If activation fails, keep the assignment ID and `promptDispatched:true`,
+  return `promptError` and omit the goal flags. A failed `beforePrompt`,
+  including refusal of a blind review, reports no goal or budget in either
+  the receipt or the creation event.
 
 - OpenCode owns archive state, including during migration. A pending legacy metadata entry overrides metadata in reads and proxy responses until a metadata write to its session pushes it. Legacy archive entries distinguish a timestamp, an explicit unarchive represented by `null`, and an absent entry represented by `undefined`.
 - Archive-file mutations, persistence, and rollback form one serialized transaction. Serializing only disk writes lets an older rollback erase a later committed batch from memory and from the next snapshot. Temporary files share the destination directory so rename exposes a complete snapshot atomically.
@@ -60,13 +72,14 @@ This module owns server-side session creation, dispatch, forking, archive and me
 - A nonempty catalogue skips configured models it no longer offers. An empty catalogue preserves configured models and saved variants. Hidden models are skipped for remembered and fallback picks, while explicit configured defaults stay valid; an all-hidden catalogue still supplies a fallback model.
 - Variant resolution uses the agent pin and matching project or global model defaults before remembered effort and Default. An empty project or Chats level on the global model takes the remembered effort first, then the global level. A send that reuses an empty session's selection resolves the variant for the default model it picks; only a stored session selection keeps its own. Unsupported known variants are ignored, and a failed remembered-settings lookup cannot invalidate a valid model-only dispatch. Settings keep variant fields separate; OpenCode config uses its canonical parser and last-definition-wins precedence.
 - Auto must resolve before either the goal or session selection reaches OpenCode because SDK dispatch bypasses proxy interception. An unavailable or unanswerable routing check skips a remembered Auto pick without refusing an otherwise valid request.
-- For `session.create` and `session.fork` with `boardId`, board preparation
+- For `session.create` and `session.fork` with `boardId`, and for local
+  Lead ownWork including direct `session.send`, board preparation
   rejects a first prompt that `parseScheduledCommandPrompt` recognizes
   before creating the child. A command can select a different agent or
   start a native subagent. Its catalogue entry cannot guarantee who runs it.
   A leading slash followed immediately by a non-space character also catches
   paths like `/repo/src`. `Inspect /repo/src`, `/` and `/ review` are plain text.
-- Other creates and forks, and all sends, dispatch a slash command through `session.command` without reading the command catalogue first: on a cold project the catalogue is a non-blocking snapshot that can be empty while plugins load, and the command route waits for activation. Only a typed `CommandNotFoundError` sends the prompt as plain text; any other command failure fails the dispatch and never sends the raw prompt.
+- Other creates, forks and sends dispatch a slash command through `session.command` without reading the command catalogue first: on a cold project the catalogue is a non-blocking snapshot that can be empty while plugins load, and the command route waits for activation. Only a typed `CommandNotFoundError` sends the prompt as plain text; any other command failure fails the dispatch and never sends the raw prompt.
 - Prompt delivery compares idle record ids so a remote clock skew cannot invalidate completion matching. No idle record is `null`; unreadable history is `undefined`. Prompt attribution retains the source session id even when its title cannot be read. A send result carries the target session's current title, so the caller's tool card names it; an unreadable title is left out and the send still succeeds.
 - Server-dispatched sessions receive standing project context here because no UI writes it. A lead an agent starts (`create` with `lead`) gets its mark in the OpenCode create call itself, so that sync, which runs before the prompt, already writes the lead entries. Context synchronization is best effort except for supervised forks. Fork repair precedes dispatch so a newly armed goal can replace the copied objective.
 - `forkOwnWork` uses OpenCode's existing settled-history fork. It installs the caller as operator while removing source-owned links, appends the operator rules to inherited permissions and admits the child note without resuming. The first prompt requires a known idle baseline and a successful refresh of the copied instructions under the expected owner. Delivery also records the newest copied message id (`inheritedThrough`) because the source may have completed steps since its last idle. A failure reports the created fork ID so the caller can recover. Subsequent turns use the existing owner, archive, restore and delivery paths.

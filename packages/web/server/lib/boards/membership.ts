@@ -21,10 +21,11 @@ export function openBoard(db: SqliteConnection, board: string, owner: string, ti
 }
 
 export function grantChild(db: SqliteConnection, board: string, session: string) {
+  if (db.get('SELECT 1 FROM board_reviewers WHERE session=?', [session])) throw denied();
   db.run('INSERT OR IGNORE INTO board_children VALUES(?,?)', [session, board]);
   if (!db.get('SELECT 1 FROM board_children WHERE session=? AND board=?', [session, board])) throw invalid('Start a fresh child for a different board');
   const existing = db.get('SELECT id FROM board_members WHERE board=? AND session=? AND active=1', [board, session]);
-  if (existing) return { memberId: existing.id };
+  if (existing) return { memberId: z.string().parse(existing.id) };
   const memberId = randomUUID();
   db.run('INSERT INTO board_members(id,board,session) VALUES(?,?,?)', [memberId, board, session]);
   return { memberId };
@@ -75,7 +76,10 @@ export function retireSession(db: SqliteConnection, session: string, deleted: bo
   db.transaction(() => {
     db.run('UPDATE board_members SET active=0 WHERE active=1 AND session=?', [session]);
     db.run('UPDATE boards SET closed=1 WHERE owner=? AND closed=0', [session]);
+    db.run('UPDATE board_groups SET ended=1 WHERE owner=? AND ended=0', [session]);
     if (deleted) {
+      db.run('DELETE FROM board_groups WHERE owner=?', [session]);
+      db.run('DELETE FROM board_reviewers WHERE session=?', [session]);
       db.run('DELETE FROM board_children WHERE session=?', [session]);
       db.run('DELETE FROM boards WHERE owner=?', [session]);
     }

@@ -4,7 +4,7 @@ import nodeFsPromises from 'node:fs/promises';
 import { OpenCode } from '@opencode/client';
 import { OpenChamberControlError, asControlError, controlErrorFields } from './error.js';
 import { assertSessionActionExistingBranch } from './existing-branch.js';
-import { checkDispatchFlags, dispatchMessageId, dispatchSessions, resolveOwnFork } from './dispatch-flags.js';
+import { checkDispatchFlags, dispatchPayload, dispatchSessions, resolveOwnFork } from './dispatch-flags.js';
 import { OPENCHAMBER_ALL_ACTIONS, OPENCHAMBER_KNOWLEDGE_ACTIONS } from './actions.js';
 import { writeScreenshot } from './screenshots.js';
 import { createProjectKnowledgeActions } from './project-knowledge.js';
@@ -20,7 +20,6 @@ import { createRemoteChildren, NOT_REMOTE, type MachineWork } from './remote-chi
 import { HOLDER_AGENT_ACTIONS, TARGETED_AGENT_ACTIONS } from '../nodes/agent-actions.js';
 import { createAgentToolGate } from './agent-tool-gate.js';
 import { usesBoard, type Boards } from '../boards/runtime.js';
-import type { SessionPayload } from './contracts.js';
 import { createWaitingOn } from './waiting-on.js';
 import { createWorkNamer } from '../openchamber-sessions/work-naming.js';
 import { CHATS_SCOPE_PUBLIC_ID } from '../scheduled-tasks/chats-scope.js';
@@ -135,7 +134,6 @@ export interface ControlDependencies {
   machineWork?: MachineWork | null;
 }
 
-const hasText = (value: unknown): value is string => Boolean(asNonEmptyString(value));
 const isText = (value: unknown): value is string => typeof value === 'string';
 type Mutable<Value> = { -readonly [Key in keyof Value]: Value[Key] };
 type ControlSession = SessionInfo & { directory?: string; time: SessionInfo['time'] & { archived?: number } };
@@ -543,7 +541,8 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const resultReturns = createResultReturns({ dispatchResults, readSession });
   const { assertReturnResult, scheduleResultDelivery } = resultReturns;
 
-  const executeSessionAction = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], signal: AbortSignal | undefined, contextSessionId: string | undefined, startedByExtension: string | undefined, placement?: SessionCreateOptions | null) => {
+  const executeSessionAction = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, placement?: SessionCreateOptions | null) => {
+    const { signal, contextSessionId, startedByExtension } = options;
     const lead = checkDispatchFlags(action, input);
     if (input.timeout !== undefined && input.wait !== true) throw new OpenChamberControlError('timeout requires wait', 400);
     if (input.lastAssistant === true && input.wait !== true) throw new OpenChamberControlError('lastAssistant requires wait', 400);
@@ -556,6 +555,11 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     }
     assertSessionActionExistingBranch(action, input);
     const { sessionID, parentSessionID, ownWork } = dispatchSessions(action, input, contextSessionId);
+    const { boards } = dependencies;
+    if (ownWork && boards) {
+      const group = await boards.dispatch(action, input, options);
+      if (group) placement = { ...placement, ...group };
+    }
     const returnResult = input.returnResult === true
       || (ownWork && input.returnResult === undefined && input.wait !== true && Boolean(dispatchResults) && Boolean(asNonEmptyString(input.prompt)));
     let delivery = returnResult ? assertReturnResult(action, input, parentSessionID) : null;
@@ -564,31 +568,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       const resolvedSessionDirectory = await resolveSessionDirectory(sessionID);
       if (resolvedSessionDirectory) directory = resolvedSessionDirectory;
     }
-    const messageID = dispatchMessageId(action, input);
-    const payload: SessionPayload = {};
-    if (directory) payload.directory = directory;
-    if (hasText(input.projectId)) payload.projectId = input.projectId.trim();
-    if (hasText(input.title)) payload.title = input.title.trim();
-    if (hasText(input.prompt)) payload.prompt = input.prompt.trim();
-    if (hasText(input.model)) payload.model = input.model.trim();
-    if (hasText(input.agent)) payload.agent = input.agent.trim();
-    if (hasText(input.variant)) payload.variant = input.variant.trim();
-    if (input.goal === true) payload.goal = true;
-    if (input.goalTokenBudget !== undefined) payload.goalTokenBudget = input.goalTokenBudget;
-    if (hasText(input.worktree) || input.pullRequest !== undefined || hasText(input.existingBranch)) {
-      const worktree: NonNullable<SessionPayload['worktree']> = {};
-      if (hasText(input.worktree)) worktree.name = input.worktree.trim();
-      if (hasText(input.branch)) worktree.branchName = input.branch.trim();
-      if (hasText(input.startRef)) worktree.startRef = input.startRef.trim();
-      if (hasText(input.existingBranch)) worktree.existingBranch = input.existingBranch.trim();
-      payload.worktree = worktree;
-    }
-    if (isBoolean(input.setUpstream)) payload.setUpstream = input.setUpstream;
-    if (input.pullRequest !== undefined) payload.pullRequest = input.pullRequest;
-    if (parentSessionID && !(action === 'session.send' && sessionID === parentSessionID)) {
-      payload.promptedBySessionId = parentSessionID;
-    }
-    if (messageID) payload.messageId = messageID;
+    const payload = dispatchPayload(action, input, directory, sessionID, parentSessionID);
     const startedAt = now();
     let result: SessionActionResult;
     if (action === 'session.create') {
@@ -607,8 +587,9 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (!sessionID) throw new OpenChamberControlError('sessionId is required', 400);
       if (action === 'session.send') {
         const runningBefore = await waits.runningBeforePrompt(sessionID);
+        const prepare = boards && parentSessionID ? (owned: boolean) => boards.dispatch(action, input, options, owned) : undefined;
         const { resumedOwnWork, ...sent } = parentSessionID
-          ? await sessionService.send(sessionID, payload, parentSessionID)
+          ? await sessionService.send(sessionID, payload, parentSessionID, ...(prepare ? [prepare] : []))
           : await sessionService.send(sessionID, payload);
         result = waits.withPromptHold(sessionID, runningBefore, sent, Boolean(payload.promptedBySessionId));
         if (resumedOwnWork && input.returnResult === undefined && input.wait !== true && dispatchResults) {
@@ -870,7 +851,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         throw new OpenChamberControlError(`Unsupported OpenChamber action: ${action || 'missing'}`, 400);
       }
       if (options.hubCaller && action !== 'usage.read' && (TARGETED_AGENT_ACTIONS.has(action) || HOLDER_AGENT_ACTIONS.has(action) || action === 'session.status')) await agentTools.assertOn(action);
-      const remote = await remoteChildren.run(action, input, options.hubCaller, (create) => executeSessionAction(action, input, contextDirectory, options.signal, options.contextSessionId, options.startedByExtension, create));
+      const remote = await remoteChildren.run(action, input, options.hubCaller, (create) => executeSessionAction(action, input, contextDirectory, options, create));
       if (remote !== NOT_REMOTE) return remote;
       if (OPENCHAMBER_KNOWLEDGE_ACTIONS.includes(action)) {
         return await knowledgeActions.execute(action, input, contextDirectory, options.contextSessionId);
@@ -999,7 +980,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         }
       }
       if (action === 'session.create' || action === 'session.send' || action === 'session.fork') {
-        return executeSessionAction(action, input, contextDirectory, options.signal, options.contextSessionId, options.startedByExtension, placement);
+        return executeSessionAction(action, input, contextDirectory, options, placement);
       }
       if (action === 'session.link' || action === 'session.unlink') {
         if (!sessionLinks) throw new OpenChamberControlError('Linking is not available on this server', 503);

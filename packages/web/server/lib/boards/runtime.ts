@@ -13,6 +13,9 @@ import { hasOrchestrator, openOrchestrator } from '../orchestrator/database.js';
 import { shownId } from '../pools/names.js';
 import { parseScheduledCommandPrompt } from '../scheduled-tasks/runtime.js';
 import { childOwnerOf } from '../session-lineage.js';
+import { leadMarkSchema } from '../session-lead/metadata.js';
+import type { CreateOptions } from '../openchamber-sessions/create-session.js';
+import { enroll, groupAction, groupForDispatch } from './groups.js';
 import { asNonEmptyString, isRecord } from '../shared/object-guards.js';
 import { isSpaceDirectory } from '../upstreams/remote-directory.js';
 import { denied, grantChild, invalid, invalidateOwnership, memberships, memberSchema, openBoard, retireSession, type Member } from './membership.js';
@@ -36,6 +39,10 @@ const describe = ({ id, board, session, owner, pool, title, newest }: Member) =>
   ({ boardId: board, memberId: id, owner: session === owner, title, newest, ...(pool && { squadId: shownId(pool) }) });
 const page = z.strictObject({ after: text(128).optional() });
 const child = z.strictObject({ sessionId: text(128) });
+const leadMark = (metadata?: SessionMetadata) => {
+  const link = metadata?.openchamber;
+  return isRecord(link) && link.lead ? leadMarkSchema.safeParse(link.lead).data : undefined;
+};
 
 function summary(db: SqliteConnection, member: Member) {
   const { board, id } = member;
@@ -58,9 +65,9 @@ export function createBoards(dependencies: Dependencies) {
     if (exists()) retireSession(open(), session, deleted);
   };
 
-  async function live(session: string, requestedAgent?: string) {
+  async function live(session: string, requestedAgent?: string, known?: SessionInfo) {
     if (!local()) throw denied();
-    const record = await client().session.get({ sessionID: session });
+    const record = known ?? await client().session.get({ sessionID: session });
     const meta = record.metadata?.openchamber;
     const link = isRecord(meta) ? meta : {};
     const directory = record.location.directory;
@@ -77,8 +84,10 @@ export function createBoards(dependencies: Dependencies) {
   function isPrimary({ link }: Identity) {
     return link.kind !== 'workflow-agent' && link.kind !== 'operator-child' && !link.forkPending && !link.parentID;
   }
-  async function primary(session: string) {
-    if (!isPrimary(await live(session))) throw denied();
+  async function primary(session: string, known?: SessionInfo) {
+    const identity = await live(session, undefined, known);
+    if (!isPrimary(identity)) throw denied();
+    return leadMark(identity.record.metadata);
   }
   function direct({ record, link }: Identity, owner: string, pending = false) {
     const relation = childOwnerOf(record);
@@ -115,20 +124,88 @@ export function createBoards(dependencies: Dependencies) {
     return mine;
   }
   async function owned(session: string, board: string) {
-    const row = open().get(`${memberships} AND m.board=? AND m.session=? AND b.owner=? AND b.pool IS NULL`, [board, session, session]);
+    const row = open().get(`${memberships} AND m.board=? AND m.session=? AND b.owner=? AND b.pool IS NULL
+      AND NOT EXISTS(SELECT 1 FROM board_groups WHERE board=b.id)`, [board, session, session]);
     if (!row) throw denied();
     return authorize(memberSchema.parse(row));
   }
   async function grant(member: Member, sessionId: string, pending: boolean) {
     return dependencies.runForSession(sessionId, async () => {
-      const [identity] = await Promise.all([live(sessionId), authorize(member)]);
-      if (!direct(identity, member.owner, pending)) throw denied();
-      return open().transaction(() => grantChild(open(), current(open(), member).board, sessionId));
+      const [identity, lead] = await Promise.all([live(sessionId), primary(member.owner), gate.assertOn('board.grant')]);
+      if (lead || !direct(identity, member.owner, pending)) throw denied();
+      return open().transaction(() => {
+        const { board } = current(open(), member);
+        if (open().get('SELECT 1 FROM board_groups WHERE board=?', [board])) throw denied();
+        return grantChild(open(), board, sessionId);
+      });
     });
+  }
+  async function leadOwner(owner: string, known?: SessionInfo) {
+    const [lead] = await Promise.all([primary(owner, known), gate.assertOn('board.list')]);
+    if (!lead) throw denied();
+    return { owner, mark: lead.at };
+  }
+  async function dispatch(action: string, input: ControlInput, options: ControlOptions, owned = true): Promise<CreateOptions | undefined> {
+    const owner = options.contextSessionId;
+    const specified = input.workGroup !== undefined || input.independentReview !== undefined;
+    const caller = owner && owned && !options.hubCaller && local() ? await client().session.get({ sessionID: owner }) : undefined;
+    if (!owner || !caller || !leadMark(caller.metadata)) {
+      if (specified) throw denied();
+      return;
+    }
+    if (!options.boardToolAuthorized || options.startedByExtension || options.contextPoolFence || input.boardId !== undefined) throw denied();
+    const lead = await leadOwner(owner, caller);
+    if (parseScheduledCommandPrompt(asNonEmptyString(input.prompt) ?? undefined)) throw invalid('Use a plain task description for Lead work. A slash command can switch agents.');
+    if (input.independentReview !== undefined) {
+      if (input.independentReview !== true || input.workGroup !== undefined || action !== 'session.create' || !asNonEmptyString(input.prompt)) {
+        throw invalid('independentReview:true requires a fresh ownWork create with a prompt and no workGroup');
+      }
+      return { beforePrompt: id => dependencies.runForSession(id, async () => {
+        const record = await client().session.get({ sessionID: id });
+        const relation = childOwnerOf(record);
+        if (record.id !== id || relation?.kind !== 'local' || relation.sessionId !== owner || (await leadOwner(owner)).mark !== lead.mark) throw denied();
+        open().transaction(() => {
+          if (open().get('SELECT 1 FROM board_children WHERE session=?', [id])) throw denied();
+          open().run('INSERT INTO board_reviewers VALUES(?)', [id]);
+        });
+      }) };
+    }
+    const workGroup = input.workGroup === undefined ? undefined : parse(z.uuid(), input.workGroup);
+    const target = action === 'session.send' ? asNonEmptyString(input.sessionId) : null;
+    const plan = groupForDispatch(open(), lead, workGroup, target ?? undefined);
+    const verify = async (id: string, pending: boolean, agent?: string) => {
+      const [identity, currentLead] = await Promise.all([live(id, agent), leadOwner(owner)]);
+      if (currentLead.mark !== lead.mark || !direct(identity, owner, pending)) throw denied();
+    };
+    return {
+      ...(target && {
+        selectForSend: (agent, apply) => dependencies.runForSession(target, async () => {
+          await verify(target, false, agent);
+          groupForDispatch(open(), lead, workGroup, target);
+          await apply();
+        }),
+      }),
+      grantBoard: id => dependencies.runForSession(id, async () => {
+        await verify(id, action === 'session.fork');
+        return { owner, check: enroll(open(), lead, id, plan), refresh: () => verify(id, false) };
+      }),
+    };
   }
   async function prepare(action: string, input: ControlInput, options: ControlOptions) {
     const caller = options.contextSessionId;
     if (!caller || options.hubCaller || options.startedByExtension || !options.boardToolAuthorized || !local()) throw denied();
+    if (action === 'lead.group') {
+      if (input.target !== undefined || options.contextPoolFence || input.boardId !== undefined) throw denied();
+      const lead = await leadOwner(caller);
+      if (input.sessionId !== undefined && !direct(await live(parse(text(128), input.sessionId)), caller)) throw denied();
+      return { result: groupAction(open(), lead, input) };
+    }
+    if (input.workGroup !== undefined || input.independentReview !== undefined) {
+      if (input.boardId !== undefined || !(action === 'session.send' || (input.ownWork === true && (action === 'session.create' || action === 'session.fork')))) throw denied();
+      if (input.target !== undefined && !z.strictObject({ kind: z.enum(['local', 'auto']) }).safeParse(input.target).success) throw denied();
+      if (input.independentReview !== undefined && isRecord(input.target) && input.target.kind === 'auto') throw invalid('Start independent reviews locally');
+      return {};
+    }
     if (action.startsWith('board.')) {
       if (input.target !== undefined) throw denied();
       return { result: await execute(caller, action, input, options.contextPoolFence) };
@@ -152,7 +229,8 @@ export function createBoards(dependencies: Dependencies) {
     if (action === 'board.create') {
       if (input.boardId !== undefined || fence) throw denied();
       const { title } = parse(z.strictObject({ title: text(120) }), input.board);
-      await Promise.all([primary(session), gate.assertOn(action)]);
+      const [lead] = await Promise.all([primary(session), gate.assertOn(action)]);
+      if (lead) throw invalid('Use lead.group to start collaborative work');
       const boardId = `board_${randomUUID()}`;
       db.transaction(() => openBoard(db, boardId, session, title));
       return { boardId };
@@ -217,15 +295,15 @@ export function createBoards(dependencies: Dependencies) {
   function changed(session: string, before: SessionMetadata | undefined, after: SessionMetadata) {
     const previous = childOwnerOf({ metadata: before });
     const next = childOwnerOf({ metadata: after });
-    if (previous?.kind === next?.kind && previous?.sessionId === next?.sessionId) return;
+    if (previous?.kind === next?.kind && previous?.sessionId === next?.sessionId && leadMark(before)?.at === leadMark(after)?.at) return;
     if (exists()) invalidateOwnership(open(), session, previous?.kind === 'local' ? previous.sessionId : undefined);
   }
-  return { context, prepare, retire, changed, close() { connection?.close(); connection = undefined; } };
+  return { context, prepare, dispatch, retire, changed, close() { connection?.close(); connection = undefined; } };
 }
 
 export type Boards = ReturnType<typeof createBoards>;
 
 export function usesBoard(action: string, input: ControlInput) {
-  return action.startsWith('board.') || input.boardId !== undefined ||
+  return action.startsWith('board.') || action === 'lead.group' || input.boardId !== undefined || input.workGroup !== undefined || input.independentReview !== undefined ||
     ((action === 'squad.create' || action === 'squad.configure') && isRecord(input.squad) && input.squad.board !== undefined);
 }

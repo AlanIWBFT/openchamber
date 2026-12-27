@@ -133,6 +133,22 @@ before touching the filesystem). Rationale: metadata rides every
   OpenCode directly, so both implementations exist. `/btw` forks drop the goal
   with the rest of the inherited namespace.
 
+### Goals on Lead group dispatches
+
+The session service requests `stageUntilQueued` for a local Lead dispatch
+guarded by a board membership. The fitted objective stays in memory while
+OpenChamber checks the grant and awaits the queued prompt ID. The previous
+goal may still read its file during that time. The new goal uses the existing
+inline format (at most 5,000 characters) so one conditional metadata write
+can activate it without touching that file. The usual goal editor can later
+save a file-backed edit.
+
+The metadata queue checks the direct owner, membership, owner revision and
+previous goal before sending the write to OpenCode. A failed admission
+starts no audit. Losing the grant while awaiting admission can leave a queued
+prompt without a new goal. A later revocation cannot recall an accepted
+prompt or a metadata write already sent to OpenCode.
+
 ## Flow
 
 1. `createSessionGoalRuntime` subscribes to the global SSE hub (same pattern
