@@ -5,6 +5,7 @@ import { asNonEmptyString } from '../shared/guards.js';
 import type { ControlInput, ControlOptions } from './contracts.js';
 import { OpenChamberControlError } from './error.js';
 import { ACTIONS_BY_TOOL } from './actions.js';
+import { participantActions } from '../boards/actions.js';
 
 export type SquadControl = Pick<ReturnType<typeof createPoolServer>, 'executeAction' | 'readCaller'>;
 
@@ -16,6 +17,7 @@ export function createWorkerGate(squads?: SquadControl) {
     const sessionId = asNonEmptyString(options.contextSessionId);
     if (!squads || !sessionId || options.hubCaller || workerActions.includes(action)) return;
     if (action === 'report.send' && options.contextPoolFence) return;
+    if (options.boardToolAuthorized && options.contextPoolFence && participantActions.some(item => item.action === action)) return;
     const session = await squads.readCaller(sessionId);
     if (workerLink(session.metadata)) {
       const tool = workTools.find(name => ACTIONS_BY_TOOL[name]?.includes(action));

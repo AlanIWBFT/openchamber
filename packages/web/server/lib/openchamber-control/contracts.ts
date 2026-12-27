@@ -17,6 +17,7 @@ export interface ControlOptions {
   contextWindow?: Tool.ContextWindow;
   startedByExtension?: string;
   secretRunAuthorized?: boolean;
+  boardToolAuthorized?: boolean;
   onAccepted?: () => void;
   hubCaller?: HubCaller;
   hubStanding?: () => Promise<HubStanding>;
@@ -84,7 +85,26 @@ export interface SessionControlExecute {
   <Action extends SessionReadAction>(action: Action, input?: ControlInput, contextDirectory?: ControlInput['directory'], options?: ControlOptions): Promise<SessionReadResults[Action]>;
 }
 
+export interface SessionPayload {
+  directory?: string;
+  projectId?: string;
+  title?: string;
+  prompt?: string;
+  model?: string;
+  agent?: string;
+  variant?: string;
+  goal?: boolean;
+  goalTokenBudget?: unknown;
+  worktree?: { name?: string; branchName?: string; startRef?: string; existingBranch?: string };
+  setUpstream?: boolean;
+  messageId?: string;
+  pullRequest?: unknown;
+  promptedBySessionId?: string;
+}
+
 export interface ControlInput {
+  boardId?: unknown;
+  board?: unknown;
   poolId?: unknown;
   selectedKey?: unknown;
   squadId?: unknown;

@@ -464,6 +464,11 @@ constructor retains its existing `Object.assign` behavior.
 
 ## Invariants
 
+- `board.*`, attaching `boardId` to local ownWork and opting a squad into
+  a board require the authenticated `openchamber` plugin's session and
+  call identity. Check these before machine routing. The board service
+  rechecks membership and live permissions (`../boards/DOCUMENTATION.md`).
+
 - `squad.*` uses the calling tool session only. The squad runtime resolves its
   directory from OpenCode and checks ownership before reading or mutating a
   squad. See `../pools/DOCUMENTATION.md` for the durable execution contract.

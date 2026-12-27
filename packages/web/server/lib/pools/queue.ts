@@ -134,9 +134,10 @@ function setRoles(pool: Pool, profiles: Profile[]) {
 }
 
 export function create(owner: string, directory: string, raw: z.input<typeof createInput>): Pool {
-  const input = createInput.parse(raw);
+  const { board, ...input } = createInput.parse(raw);
   const pool: Pool = { ...input, version: 1, poolId: `pool_${randomUUID()}`, owner, directory, revision: 0, pid: process.pid,
     tasks: [], roles: [], state: 'running', explicitVerification: true, knowledge: [], outbox: [], messages: [] };
+  if (board) pool.boardId = `board_${randomUUID()}`;
   const [model] = input.approvedModels;
   if (!model) throw new Error('Approve a model before starting a squad');
   setRoles(pool, ['discover', 'execute', 'verify', 'integrate'].map(name => ({ name, model })));
@@ -230,6 +231,7 @@ export function mutate(pool: Pool, action: string, raw: JsonValue | undefined) {
     case 'squad.configure': {
       const input = changes.parse(raw);
       if (input.expectedRevision !== undefined && pool.revision !== input.expectedRevision) throw new Error('Squad changed. Read squad.status again');
+      if (input.board) pool.boardId ??= `board_${randomUUID()}`;
       if (input.approvedModels) pool.approvedModels = input.approvedModels;
       if (input.title) pool.title = input.title;
       if (input.roles) setRoles(pool, input.roles);

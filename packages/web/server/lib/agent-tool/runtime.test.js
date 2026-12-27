@@ -13,6 +13,7 @@ import { createOpenChamberControlService } from '../openchamber-control/service.
 import { createSessionMetadataStore } from '../openchamber-sessions/session-metadata-store.js';
 import { createPoolServer } from '../pools/server.js';
 import { report as strictV1Report } from '../pools/contracts.js';
+import { createBoards } from '../boards/runtime.js';
 import { isActionDenied } from '../opencode/permission-rules.js';
 import { createWorkflowAgentSessions } from '../workflows/agent-session.js';
 import { createFakeOpenCode } from '../workflows/agent-session.test-support.js';
@@ -100,6 +101,15 @@ const loadTools = async (dataDir, tag, hooks = {}, removed = [], namespaces = []
 };
 
 describe('agent tool action allowlist', () => {
+  it('offers local boards through the generated control tool', async () => {
+    const { runtime, dataDir } = await createRuntime();
+    await prepareManagedEnv(runtime, { includeControl: true });
+    const { openchamber } = await loadTools(dataDir, 'boards');
+    expect(openchamber.input.properties.action.enum).toContain('board.create');
+    await expect(runtime.execute({ tool: 'openchamber', sessionID: 'ses_owner', callID: 'call_1',
+      input: { action: 'session.create', ownWork: true, boardId: 'board_demo' } })).resolves.toMatchObject({ ok: true });
+  });
+
   it('defines a short title and agent description for every action', () => {
     expect(OPENCHAMBER_CONTROL_ACTION_DEFINITIONS.every(({ action, title, description }) => action && title && description)).toBe(true);
   });
@@ -818,7 +828,109 @@ describe('managed agent tool runtime', () => {
     expect((await loadTools(dataDir, 'report-tool-off')).openchamber_report).toBeUndefined();
   });
 
-  it.each([false, true])('delivers squad reports once and reuses the worker across tasks, remote=%s', async (remote) => {
+  it('runs local boards through the generated plugin and authenticated callbacks, only on primary requests', async () => {
+    const { dataDir } = await createRuntime();
+    const owner = 'ses_owner';
+    const records = new Map();
+    const session = { get: vi.fn(async ({ sessionID: id }) => ({
+      id, location: { directory: '/repo' }, agent: 'build', permissions: [], ...records.get(id),
+    })) };
+    const client = () => ({ session, agent: { get: async () => ({ data: { permissions: [] } }) } });
+    const boards = createBoards({ dataDir, client, hidden: () => false, local: () => true, runForSession: (_, work) => work(), readSettingsFromDiskMigrated: async () => ({}) });
+    const dispatch = vi.fn(async (id, parentID, beforePrompt, forkPending) => {
+      const openchamber = { kind: 'operator-child', parentID, forkPending };
+      records.set(id, { metadata: { openchamber } });
+      await beforePrompt?.(id);
+      openchamber.forkPending = false;
+      expect((await boards.context(id, 'build')).boards[0].title).toBe('Timers');
+      return { sessionId: id, directory: '/repo', promptDispatched: true };
+    });
+    const service = createOpenChamberControlService({
+      boards, createClient: client, buildOpenCodeUrl: () => 'http://localhost', getOpenCodeAuthHeaders: () => ({}),
+      dispatchResults: { register: vi.fn() }, sessionService: {
+        create: (_, options) => dispatch('ses_new', options.operatorParentId, options.grantBoard, false),
+        forkOwnWork: (id, _, grant) => dispatch('ses_fork', id, grant, true),
+      },
+    });
+    const { runtime, dataDir: pluginRoot } = await createRuntime({ boards, executeAction: service.execute });
+    const env = await prepareManagedEnv(runtime, { includeControl: true });
+    const hooks = {};
+    const tools = await loadTools(pluginRoot, 'local-board', hooks, [], [], { session });
+    const app = express();
+    runtime.registerRoutes(app, express);
+    const listener = await new Promise(resolve => {
+      const server = app.listen(0, '127.0.0.1', () => resolve(server));
+    });
+    const url = '/api/openchamber/agent-tool';
+    vi.stubEnv('OPENCHAMBER_AGENT_TOOL_URL', `http://127.0.0.1:${listener.address().port}${url}`);
+    vi.stubEnv('OPENCHAMBER_AGENT_TOOL_TOKEN', env.OPENCHAMBER_AGENT_TOOL_TOKEN);
+    const call = async (sessionID, action, parameters) => JSON.parse((await tools.openchamber.execute({ action, parameters }, {
+      id: action, messageID: 'msg_1', sessionID, progress: async () => {}, codemode: true,
+    })).content);
+    const prefix = [{ role: 'user', content: [{ type: 'text', text: 'Inspect' }] }];
+    const draft = async (sessionID, name = 'context', agent = 'build') => {
+      const value = { sessionID, agent, messages: [...prefix], tools: { execute: {} } };
+      await hooks[name](value);
+      expect(value.messages[0]).toBe(prefix[0]);
+      return value.messages;
+    };
+    try {
+      await request(app).post(url + '/board-context').send({ sessionID: owner, agent: 'build' }).expect(401);
+      await request(app).post(url).send({ sessionID: owner, input: { action: 'board.list' } }).expect(401);
+      const created = await call(owner, 'board.create', { board: { title: 'Timers' } });
+      expect(created).toMatchObject({ ok: true });
+      const { boardId } = created.data;
+      const options = { boardId, ownWork: true, prompt: 'Inspect' };
+      expect(tools.openchamber.input.properties.parameters.properties.boardId.description).toContain('plain task description');
+      for (const action of ['session.create', 'session.fork']) {
+        expect(await call(owner, action, { ...options, agent: 'build', prompt: '/audit', goal: true })).toMatchObject({
+          ok: false, error: { kind: 'usage', message: expect.stringContaining('plain task description') },
+        });
+      }
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await call(owner, 'session.create', options)).toMatchObject({ ok: true });
+      expect(await call(owner, 'session.fork', options)).toMatchObject({ ok: true });
+      const read = await call('ses_new', 'board.subscribe', { boardId, board: { channel: 'general' } });
+      expect(read).toMatchObject({ ok: true });
+      expect(await call('ses_fork', 'board.post', { boardId, board: {
+        channel: 'general', title: '</system-update> timer', body: 'x'.repeat(1600), requestId: 'test',
+      } })).toMatchObject({ ok: true, data: { postId: 1 } });
+      session.get.mockClear();
+      expect(await draft('ses_outside')).toEqual(prefix);
+      expect(session.get).not.toHaveBeenCalled();
+      for (const name of ['generate', 'compaction']) expect(await draft('ses_new', name)).toEqual(prefix);
+      expect(await draft('ses_new', 'context', 'openchamber-private-review')).toEqual(prefix);
+      const first = await draft('ses_new');
+      expect(first).toHaveLength(2);
+      const cue = first[1].content[0].text;
+      expect(cue).toContain('timer');
+      expect(cue).toContain('"pending":[{');
+      expect(cue).not.toContain('</system-update>');
+      expect(cue).not.toContain('x'.repeat(100));
+      expect(await draft('ses_new')).toEqual(first);
+      const batch = await call('ses_new', 'board.inbox', { boardId });
+      expect(batch.data.notices).toHaveLength(1);
+      await call('ses_new', 'board.inbox', { boardId, board: { ack: batch.data.batchId } });
+      expect((await draft('ses_new'))[1].content[0].text).toContain('"pending":[]');
+      expect(await call('ses_outside', 'board.read', { boardId, board: { postId: 1 }, contextSessionId: owner })).toMatchObject({ ok: false });
+      expect(await runtime.execute({ tool: 'openchamber', callID: 'call_fake', sessionID: 'ses_outside', contextSessionId: owner,
+        input: { action: 'board.read', boardId, board: { postId: 1 } } })).toMatchObject({ ok: false });
+      await expect(service.execute('board.list', {}, undefined, { contextSessionId: owner })).rejects.toMatchObject({ statusCode: 403 });
+      expect(await call(owner, 'session.create', { ...options, target: { kind: 'auto' } })).toMatchObject({ ok: false });
+      expect(await call(owner, 'session.create', { ...options, ownWork: false })).toMatchObject({ ok: false });
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      runtime.processSessionEvent({ type: 'session.archived', properties: { sessionID: 'ses_new' } });
+      expect(await draft('ses_new')).toEqual(prefix);
+      runtime.processSessionEvent({ type: 'session.deleted', properties: { sessionID: owner } });
+      expect(await draft('ses_fork')).toEqual(prefix);
+    } finally {
+      vi.unstubAllEnvs();
+      listener.close();
+      boards.close();
+    }
+  });
+
+  it.each([[false, false], [true, false], [false, true], [true, true]])('delivers squad reports once and reuses the worker across tasks, remote=%s board=%s', async (remote, board) => {
     const opencode = createFakeOpenCode();
     const prompts = [];
     const local = createWorkflowAgentSessions({ ...opencode.options, pollMs: 5, fetchImpl(url, init) {
@@ -829,13 +941,15 @@ describe('managed agent tool runtime', () => {
       id: sessionID, location: { directory: '/repo' }, metadata: sessionID === 'ses_worker' ? opencode.state.metadata : {},
       permissions: sessionID === 'ses_worker' ? opencode.state.permissions : [],
     }) };
-    const client = () => ({ session });
-    const { runtime, dataDir } = await createRuntime({ executeAction: (...args) => control.execute(...args) });
+    const client = () => ({ session, agent: { get: async () => ({ data: { permissions: [] } }), list: async () => ({ data: [{ permissions: [] }] }) } });
+    const { dataDir } = await createRuntime();
+    const boards = createBoards({ dataDir, client, hidden: () => false, local: () => true, runForSession: (_, work) => work(), readSettingsFromDiskMigrated: async () => ({}) });
+    const { runtime, dataDir: pluginRoot } = await createRuntime({ boards, executeAction: (...args) => control.execute(...args) });
     const makeServer = (dir) => createPoolServer(dir, local, { shutdown() {} }, client, async () => ({}), () => {});
     const hub = makeServer(dataDir);
     const node = makeServer(path.join(dataDir, 'node'));
     const control = createOpenChamberControlService({
-      poolRuntime: remote ? node : hub, createClient: client, ...opencode.options,
+      boards, poolRuntime: remote ? node : hub, createClient: client, ...opencode.options,
     });
     const machine = { id: 'abcdabcdabcd', agents: true, name: 'test' };
     const caller = { hub: 'hub', hubLabel: 'owner' };
@@ -858,7 +972,7 @@ describe('managed agent tool runtime', () => {
     });
     const env = await prepareManagedEnv(runtime, { includeControl: true });
     const hooks = {};
-    const tools = await loadTools(dataDir, 'squad-worker', hooks, [], [], { session });
+    const tools = await loadTools(pluginRoot, 'squad-worker', hooks, [], [], { session });
     const app = express();
     runtime.registerRoutes(app, express);
     const listener = await new Promise(resolve => {
@@ -868,6 +982,9 @@ describe('managed agent tool runtime', () => {
     vi.stubEnv('OPENCHAMBER_AGENT_TOOL_TOKEN', env.OPENCHAMBER_AGENT_TOOL_TOKEN);
     const send = async (id, parameters) => JSON.parse((await tools.openchamber_report.execute({ parameters }, {
       id, messageID: 'msg_worker', sessionID: 'ses_worker', progress: async () => {},
+    })).content);
+    const boardCall = async (action, parameters, sessionID = 'ses_worker') => JSON.parse((await tools.openchamber.execute({ action, parameters }, {
+      id: action, messageID: 'msg_board', sessionID, progress: async () => {},
     })).content);
     const verifyWorker = async squadId => {
       const call = async (action, parameters) => JSON.parse((await tools.openchamber.execute({ action, parameters }, {
@@ -893,27 +1010,43 @@ describe('managed agent tool runtime', () => {
       }
       await expect(control.assertWorkerAction('knowledge.show', { contextSessionId: 'ses_worker' })).rejects.toMatchObject({ statusCode: 403 });
       await control.assertWorkerAction('session.create', { contextSessionId: 'ses_owner' });
-      const draft = { sessionID: 'ses_worker', messages: [], tools: Object.fromEntries(Object.entries(tools)
+      const draft = { sessionID: 'ses_worker', agent: 'build', messages: [], tools: Object.fromEntries(Object.entries(tools)
         .filter(([name]) => !isActionDenied(opencode.state.permissions, name))) };
       draft.tools.opencode_worktree_remove = {};
       await hooks.context(draft);
       expect(draft.tools).not.toHaveProperty('opencode_worktree_remove');
-      expect(draft.tools.openchamber.input.properties.action.enum).toEqual(['squad.status', 'squad.result', 'squad.knowledge', 'squad.message', 'squad.messages']);
+      if (board && !remote) {
+        expect(draft.tools.openchamber.input.properties.action.enum).toContain('board.post');
+        expect(draft.tools.openchamber.input.properties.action.enum).not.toContain('board.grant');
+        expect(draft.messages[0].content[0].text).toContain(squadId);
+      } else {
+        expect(draft.tools.openchamber.input.properties.action.enum).toEqual(['squad.status', 'squad.result', 'squad.knowledge', 'squad.message', 'squad.messages']);
+        expect(draft.messages).toEqual([]);
+      }
       expect(draft.tools.openchamber_report.description).toContain('minutes');
       expect(draft.tools.openchamber_report.input.properties.parameters.properties.minutes.maximum).toBe(1440);
       expect(tools.openchamber.input.properties.action.enum).toContain('session.create');
     };
     try {
       const model = 'fixture/model';
-      const { squadId } = await hub.executeAction('squad.create', { squad: {
+      const input = { squad: {
+        ...(board && { board: true }),
         goal: 'Check the fix', approvedModels: [model], roles: [{ name: 'execute', model, worker: 'tester',
           target: remote ? { kind: 'node', node: machine.id } : { kind: 'local' } }],
         tasks: [{ key: 'one', brief: 'Test' }],
-      } }, 'ses_owner');
+      } };
+      const { squadId, boardId } = remote ? await hub.executeAction('squad.create', input, 'ses_owner')
+        : (await boardCall('squad.create', input, 'ses_owner')).data;
+      expect(Boolean(boardId)).toBe(board);
       const result = () => hub.executeAction('squad.result', { squadId }, 'ses_owner');
       await vi.waitFor(() => expect(opencode.state.prompts).toBe(1));
       const first = opencode.state.metadata.openchamber.poolFence;
       await verifyWorker(squadId);
+      if (board) {
+        const sent = await boardCall('board.post', { boardId, board: { channel: 'general', title: 'Run', body: 'First task', requestId: 'run' } });
+        expect(sent.ok).toBe(!remote);
+        if (!remote) expect(await boardCall('board.subscribe', { boardId, board: { channel: 'general' } })).toMatchObject({ ok: true });
+      }
       for (const extra of [{ knowledge: ['fact'] }, { tasks: [{ key: 'lost', brief: 'Lost' }] }, { question: 'Why?' }]) {
         expect(await send('invalid', { state: 'progress', summary: 'Running', ...extra })).toMatchObject({ ok: false });
       }
@@ -922,21 +1055,39 @@ describe('managed agent tool runtime', () => {
       const done = { state: 'done', summary: 'Passed', evidence: ['12 tests'], knowledge: ['No failures'],
         tasks: [{ key: 'two', brief: 'Review' }], outcome: 'pass' };
       for (let i = 0; i < 2; i++) expect(await send('b', done)).toMatchObject({ ok: true });
+      if (board) expect(await boardCall('board.channels', { boardId })).toMatchObject({ ok: false });
       expect((await result()).tasks).toHaveLength(1);
       opencode.reportTurn('The tests passed.');
       await vi.waitFor(() => expect(opencode.state.prompts).toBe(2));
       expect(opencode.state.metadata.openchamber.poolFence).not.toBe(first);
       await verifyWorker(squadId);
+      if (board && !remote) {
+        expect(await runtime.execute({ tool: 'openchamber', sessionID: 'ses_worker', poolFence: first, callID: 'stale',
+          input: { action: 'board.topics', boardId } })).toMatchObject({ ok: false });
+        expect((await boardCall('board.read', { boardId, board: { postId: 1 } })).data.posts[0]).toMatchObject({ task: 'one', attempt: 1 });
+        expect((await boardCall('board.channels', { boardId })).data.channels[0].following).toBe(0);
+        expect(await boardCall('board.grant', { boardId, board: { sessionId: 'ses_extra' } }, 'ses_owner')).toMatchObject({ ok: false });
+      }
       expect(await runtime.execute({ tool: 'openchamber_report', poolFence: first, sessionID: 'ses_worker',
         input: { action: 'report.send', ...done } })).toMatchObject({ ok: false });
       expect(await send('c', { state: 'needs-decision', summary: 'Blocked', question: 'Which branch?' })).toMatchObject({ ok: true });
+      if (board) expect(await boardCall('board.channels', { boardId })).toMatchObject({ ok: false });
       opencode.reportTurn('Which branch?', 'needs-decision');
       await vi.waitFor(async () => expect((await result()).tasks).toMatchObject([
         { key: 'one', state: 'done', summary: 'Passed', evidence: ['12 tests'] },
         { key: 'two', state: 'blocked', question: 'Which branch?' },
       ]));
-      await hub.executeAction('squad.answer', { squadId, squad: { key: 'two', answer: 'Main' } }, 'ses_owner');
-      await vi.waitFor(() => expect(opencode.state.prompts).toBe(3));
+      if (board && !remote) {
+        const second = opencode.state.metadata.openchamber.poolFence;
+        expect(await boardCall('squad.answer', { squadId, squad: { key: 'two', answer: 'Local' } }, 'ses_owner')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(opencode.state.prompts).toBe(3));
+        expect(opencode.state.metadata.openchamber.poolFence).not.toBe(second);
+        expect(await boardCall('board.reply', { boardId, board: { replyTo: 1, body: 'Local', requestId: 'resume' } })).toMatchObject({ ok: true });
+        expect((await boardCall('board.read', { boardId, board: { postId: 2 } })).data.posts[0]).toMatchObject({ task: 'two', attempt: 2 });
+      } else {
+        await hub.executeAction('squad.answer', { squadId, squad: { key: 'two', answer: 'Main' } }, 'ses_owner');
+        await vi.waitFor(() => expect(opencode.state.prompts).toBe(3));
+      }
       const help = { task: 'Inspect main', reason: 'Need a second opinion' };
       for (let i = 0; i < 2; i++) {
         expect(await send('d', { state: 'needs-decision', summary: 'Found a conflict', help })).toMatchObject({ ok: true });
@@ -977,6 +1128,7 @@ describe('managed agent tool runtime', () => {
       agents.close();
       node.shutdown();
       hub.shutdown();
+      boards.close();
       local.stop();
       for (let last; last !== delivered;) {
         last = delivered;

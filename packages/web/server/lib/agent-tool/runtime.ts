@@ -58,6 +58,8 @@ import { SECRET_PARAMETER_PROPERTIES, SECRET_TOOL_DESCRIPTION } from './secret-t
 import { ACTIONS_PARAMETER_PROPERTIES, ACTIONS_TOOL_DESCRIPTION } from './actions-tool.js';
 import { ACTION_PARAMETER_NAMES, agentOnlyUsageError, LINK_PARAMETER, SECRET_RUN_FIELDS, unknownParameterError, type ParameterSchema } from './action-parameters.js';
 import { POOL_CALL_NAMES_HELPER, POOL_CALL_NAMES_HOOK, readAgentCall } from './pool-call-names.js';
+import { BOARD_CONTEXT_HOOK, registerBoardContext } from './board-context.js';
+import type { Boards } from '../boards/runtime.js';
 import { createProjectActionsTool } from '../openchamber-control/project-actions.js';
 import type { ProjectActionsDependencies } from '../openchamber-control/project-actions.js';
 import { createCallbackAddress } from './callback-address.js';
@@ -65,23 +67,11 @@ import { LEAD_COMPACTION_HOOK, refusalThrownInScript } from '../session-lead/age
 import { leadFieldError } from '../session-lead/actions.js';
 import { KNOWLEDGE_TOOL_DESCRIPTION, PLAN_SAVE_NOTE_HELPER } from './knowledge-guidance.js';
 import { controlErrorFields } from '../openchamber-control/error.js';
-import type { ControlInput } from '../openchamber-control/contracts.js';
 import type { ControlOptions, createOpenChamberControlService } from '../openchamber-control/service.js';
-import { callContext, TEAM_WINDOW, type AgentToolPayload } from './call-context.js';
-export type { AgentToolPayload } from './call-context.js';
+import { callContext, TEAM_WINDOW, type AgentToolInput, type AgentToolPayload } from './call-context.js';
+export type { AgentToolInput, AgentToolPayload } from './call-context.js';
 import type { Application, ExpressFactory, Request } from '../shared/http-contracts.js';
 import { WEB_PARAMETER_NAMES, WEB_TOOL_DESCRIPTION } from './browser-tool-contract.js';
-
-export interface AgentToolInput extends ControlInput {
-  action?: unknown;
-  overwrite?: unknown;
-  script?: unknown;
-  runId?: unknown;
-  answer?: unknown;
-  scope?: unknown;
-  memoryId?: unknown;
-  type?: unknown;
-}
 
 export interface PluginOptions {
   includeControl?: boolean;
@@ -108,6 +98,7 @@ export interface AgentToolDependencies {
   env?: NodeJS.ProcessEnv;
   getActivePort: () => number | null;
   getActiveHost?: () => string | null | undefined;
+  boards?: Boards;
   executeAction?: ReturnType<typeof createOpenChamberControlService>['execute'];
   assertWorkerAction?: ReturnType<typeof createOpenChamberControlService>['assertWorkerAction'];
   resolveSessionDirectory?: ReturnType<typeof createOpenChamberControlService>['resolveSessionDirectory'];
@@ -315,7 +306,7 @@ const TERMINAL_PARAMETER_PROPERTIES = {
 
 export { managedPermissionRules } from './gated-tools.js';
 
-const CONTROL_TOOL_DESCRIPTION = "OpenChamber projects, sessions and worktrees. One action per call; projectId or directory scope it, default this session's directory. "
+const CONTROL_TOOL_DESCRIPTION = "OpenChamber projects, sessions, boards and worktrees. One action per call; projectId or directory scope it, default this session's directory. "
   + 'Leave ownWork out for user chats. For supervised work set ownWork on create or fork. A dispatch returns at once. session.send starts a new prompt. On send or fork, returnResult brings the result back under your Watch policy. watch.start can defer routine reports. '
   + "session.moveToWorktree moves this session into a new worktree on a new branch from the default branch, taking the changed files you name in carry. It can help when the checkout looks busy: someone's pull request branch, uncommitted changes, another session here, a branch changed between your messages. Whether that fits depends on how the user works: ask, unless the request already calls for separate work, such as a pull request of its own. Unlike git worktree add, the session moves along and the branch starts from the default branch. "
   + "This tool cannot delete sessions or worktrees.";
@@ -657,7 +648,7 @@ ${entries.join('')}    })${includeRender || includeSecret ? `
       followUserPrompts(ctx.event.subscribe({ types: ["session.inbox.delivery.changed", "session.inbox.delivered", "session.inbox.cancelled", "session.deleted"] }))
         .catch((error) => console.warn("[openchamber-agent-tool] stopped following the user's prompts:", error?.message ?? error))
     }` : ''}${includeKnowledge ? `
-    for (const name of ${JSON.stringify(MODEL_REQUEST_HOOKS)}) await ctx.session.hook(name, notePlanSaves)` : ''}${includeControl ? POOL_CALL_NAMES_HOOK + REPORT_SUBAGENT_HOOK + LEAD_COMPACTION_HOOK : ''}${SUBAGENT_CONTEXT_HOOK}
+    for (const name of ${JSON.stringify(MODEL_REQUEST_HOOKS)}) await ctx.session.hook(name, notePlanSaves)` : ''}${includeControl ? POOL_CALL_NAMES_HOOK + REPORT_SUBAGENT_HOOK + LEAD_COMPACTION_HOOK + BOARD_CONTEXT_HOOK : ''}${SUBAGENT_CONTEXT_HOOK}
   },
 }
 `;
@@ -771,7 +762,7 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
       return createResult({ ok: false, action, error: { message: `Unsupported OpenChamber action: ${action}`, kind: 'usage' } });
     }
     const input = { ...given, action };
-    const poolFence = (action === 'report.send' && tool === REPORT_TOOL) || action.startsWith('squad.') ? asNonEmptyString(payload.poolFence) : null;
+    const poolFence = (action === 'report.send' && tool === REPORT_TOOL) || action.startsWith('squad.') || action.startsWith('board.') ? asNonEmptyString(payload.poolFence) : null;
     const allowed = poolFence && action === 'report.send' ? workerReport.keyof().options
       : action === 'wait.start' && asNonEmptyString(input.source) === 'pr' ? [...names, 'url'] : names;
     const usageError = agentOnlyUsageError(action, input)
@@ -787,7 +778,7 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
     const sessionBound = OPENCHAMBER_KNOWLEDGE_ACTIONS.includes(action) || action.startsWith('secret.') || action === 'workflow.advance' || 'roundPlan' in input;
     let contextDirectory = sessionBound ? undefined : asNonEmptyString(payload.contextDirectory) ?? undefined;
     const sessionID = asNonEmptyString(payload.sessionID);
-    if (!contextDirectory && sessionID && resolveSessionDirectory) {
+    if (!contextDirectory && sessionID && resolveSessionDirectory && !action.startsWith('board.')) {
       contextDirectory = await Promise.resolve(resolveSessionDirectory(sessionID))
         .then((value) => asNonEmptyString(value) ?? undefined)
         .catch(() => undefined);
@@ -843,10 +834,14 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
     // external: https://github.com/anomalyco/opencode OpenCode 2 supplies no plugin abort signal; turn cancellation stops pending OpenChamber actions here.
     if (type === 'session.idle' && 'aborted' in properties && properties.aborted === true) abortSession(sessionID);
     if (type === 'session.idle' || type === 'session.error') releaseAnswerWaits?.(sessionID);
-    if (type === 'session.archived' || type === 'session.deleted') void projectActions?.stopSessionRuns(sessionID);
+    if (type === 'session.archived' || type === 'session.deleted') {
+      void projectActions?.stopSessionRuns(sessionID);
+      dependencies.boards?.retire(sessionID, type === 'session.deleted');
+    }
   };
 
   const registerRoutes = (app: Application, express: Pick<ExpressFactory, 'json'>) => {
+    if (dependencies.boards) registerBoardContext(app, express, authorize, dependencies.boards);
     app.post<AgentToolPayload>('/api/openchamber/agent-tool', express.json({ limit: '1mb' }), async (req, res) => {
       if (!authorize(req)) return res.status(401).json({ error: 'Unauthorized' });
       const controller = new AbortController();

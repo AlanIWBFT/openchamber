@@ -68,7 +68,7 @@ export const SQUAD_REPORT_HOOK = `
       }`;
 
 export const SQUAD_CLAIM = `
-          const session = args.action === "report.send" || args.action?.startsWith?.("squad.")
+          const session = args.action === "report.send" || args.action?.startsWith?.("squad.") || args.action?.startsWith?.("board.")
             ? await ctx.session?.get?.({ sessionID: context.sessionID }) : null
           const link = (session?.data ?? session)?.metadata?.openchamber
           const poolFence = link?.kind === "workflow-agent" ? link.poolFence : undefined`;

@@ -1,4 +1,5 @@
 import { hasOrchestrator, openOrchestrator } from '../orchestrator/database.js';
+import { syncSquadBoard } from '../boards/membership.js';
 import { z } from 'zod';
 import type { SqliteConnection } from '../message-search/sqlite.js';
 import { intervalSchema, itemSchema, outcome, poolMessages, poolSchema, poolState, type Item, type Pool, type Report } from './contracts.js';
@@ -187,6 +188,7 @@ export function createPoolStore(dataDir: string) {
       const validated = poolSchema.parse(pool);
       const body = JSON.stringify(validated);
       indexPool(db, validated);
+      if (validated.boardId) syncSquadBoard(db, validated);
       const live = isLive(pool);
       if (live) checkedBodies.set(pool.poolId, { body, checked: body });
       else checkedBodies.delete(pool.poolId);

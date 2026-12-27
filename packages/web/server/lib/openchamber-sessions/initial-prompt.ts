@@ -3,6 +3,7 @@ import { childOwnerOf } from '../session-lineage.js';
 import { asNonEmptyString } from '../shared/guards.js';
 import { pendingForkOwner } from './fork-inheritance.js';
 import type { CommandPosition } from './command-position.js';
+import type { CreateOptions } from './create-session.js';
 import type { SessionClient } from './opencode-client-contract.js';
 import type { SessionMetadata } from './session-metadata-store.js';
 
@@ -53,15 +54,17 @@ export const promptReceipt = ({ assignmentId, promptDispatched, dispatchedAsComm
 
 export const dispatchInitialPrompt = async <Selection>(
   selection: Selection,
-  prepare: (() => Promise<void>) | undefined,
+  { sessionID, beforePrompt, grantBoard }: { sessionID: string; beforePrompt: CreateOptions['beforePrompt']; grantBoard: CreateOptions['grantBoard'] },
   send: (() => Promise<Selection & InitialPromptResult>) | undefined,
 ): Promise<Selection & InitialPromptResult> => {
   const empty = { ...selection, promptDispatched: false, dispatchedAsCommand: false };
   try {
-    await prepare?.();
-    return send ? await send() : empty;
+    await beforePrompt?.(sessionID);
+    if (send) return await send();
+    await grantBoard?.(sessionID);
+    return empty;
   } catch (error) {
-    if (!prepare) throw error;
+    if (!beforePrompt && !grantBoard) throw error;
     return { ...empty, promptError: asControlError(error, 'Could not start the prompt').message };
   }
 };

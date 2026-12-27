@@ -183,13 +183,14 @@ interface SessionSelectionInput extends SelectionRequest {
   projectId: string | undefined;
   reuseSessionSelection?: boolean;
 }
-type GoalInput = { ok: true; enabled: boolean; tokenBudget: number | null } | { ok: false; error: string };
+type GoalInput = { ok: true; enabled: boolean; tokenBudget: number | null; configured?: true } | { ok: false; error: string };
 interface DispatchInput extends SessionSelectionInput {
   sessionID: string;
   prompt: string;
   goalInput: Extract<GoalInput, { ok: true }>;
   clearResponseStyle?: boolean;
   forkOwner?: string | null;
+  grantBoard?: CreateOptions['grantBoard'];
   promptedBySessionId?: string | null;
 }
 interface DispatchResult extends Selection, InitialPromptResult {
@@ -794,7 +795,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     requestedVariant,
     reuseSessionSelection = false,
     clearResponseStyle = true,
-    forkOwner,
+    forkOwner, grantBoard,
     promptedBySessionId = null,
   }: DispatchInput): Promise<DispatchResult> => {
     let { model, agent, variant } = await selectForSession({
@@ -818,7 +819,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       agent = routed.agent || agent;
     }
     const parsedCommand = parseScheduledCommandPrompt(prompt);
-    if (goalInput.enabled) {
+    const configureGoal = async () => {
       await (createSessionGoalOverride || createSessionGoal)({
         sessionID,
         directory,
@@ -831,10 +832,11 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
           await writeMetadata(goalSessionID, { openchamber: { goal } }, goalDirectory);
         },
       });
-    }
-
+      goalInput.configured = true;
+    };
+    if (goalInput.enabled && !grantBoard) await configureGoal();
     const markGoalPartial = (cause: unknown) => {
-      if (goalInput.enabled && isGoalError(cause)) cause.goalConfigured = true;
+      if (goalInput.configured && isGoalError(cause)) cause.goalConfigured = true;
       return cause;
     };
 
@@ -844,10 +846,11 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       throw markGoalPartial(error);
     }
 
+    if (forkOwner && !await sessionKnowledgeRuntime?.sync(sessionID, directory, '', agent ?? undefined, forkOwner)) {
+      throw new OpenChamberControlError('Could not refresh the supervised fork’s instructions. No prompt was sent.', 503);
+    }
+    if (grantBoard) await grantBoard(sessionID);
     if (forkOwner) {
-      if (!await sessionKnowledgeRuntime?.sync(sessionID, directory, '', agent ?? undefined, forkOwner)) {
-        throw new OpenChamberControlError('Could not refresh the supervised fork’s instructions. No prompt was sent.', 503);
-      }
       const ready = await updateMetadata(sessionID, (current) => pendingForkOwner(current) === forkOwner ? { openchamber: { forkPending: null } } : null, directory);
       if (!ready.changed) throw new OpenChamberControlError('The supervised fork changed owners. No prompt was sent.', 409);
     } else if (sessionKnowledgeRuntime) {
@@ -863,6 +866,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       }
     }
 
+    if (goalInput.enabled && grantBoard) await configureGoal();
     let dispatchedAsCommand = false;
     let landedMessageID = null;
     const commandPosition = parsedCommand ? await readCommandPosition(client, sessionID) : undefined;
@@ -984,7 +988,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return sessionArchive.unarchive(parsed.ids);
   };
 
-  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, beforePrompt, bindLocalSlot }: CreateOptions = {}, onCreated = () => {}) => {
+  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, beforePrompt, grantBoard, bindLocalSlot }: CreateOptions = {}, onCreated = () => {}) => {
     const title = asNonEmptyString(payload.title);
     const prompt = asNonEmptyString(payload.prompt);
     const goalInput = resolveGoalInput(payload, prompt);
@@ -1138,10 +1142,9 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     onCreated();
     bindLocalSlot?.(sessionID);
 
-    const dispatch = await dispatchInitialPrompt(selection, beforePrompt && (() => beforePrompt(sessionID)),
+    const dispatch = await dispatchInitialPrompt(selection, { sessionID, beforePrompt, grantBoard },
       prompt ? () => dispatchPrompt({
-        client,
-        sessionID,
+        client, sessionID, grantBoard,
         directory: sessionDirectory,
         projectId: resolvedDirectory.chats ? CHATS_SCOPE_PUBLIC_ID : resolvedDirectory.projectId,
         prompt,
@@ -1164,8 +1167,8 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (prompt && dispatch.agent) result.agent = dispatch.agent;
     if (dispatch.variant) result.variant = dispatch.variant;
     if (dispatch.promptError) result.promptError = dispatch.promptError;
-    if (goalInput.enabled) result.goalEnabled = true;
-    if (goalInput.tokenBudget) result.goalTokenBudget = goalInput.tokenBudget;
+    if (goalInput.enabled && (!grantBoard || goalInput.configured)) result.goalEnabled = true;
+    if (result.goalEnabled && goalInput.tokenBudget) result.goalTokenBudget = goalInput.tokenBudget;
     if (startDirectoryFallback) result.startDirectoryFallback = startDirectoryFallback;
     if (setup.untrustedSkipped.length > 0) result.untrustedSetupCommandsSkipped = setup.untrustedSkipped;
     if (lead) result.lead = true;
@@ -1185,8 +1188,8 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         if (prompt && dispatch.model) event.model = dispatch.model;
         if (prompt && dispatch.agent) event.agent = dispatch.agent;
         if (prompt && dispatch.variant) event.variant = dispatch.variant;
-        if (goalInput.enabled) event.goalEnabled = true;
-        if (goalInput.tokenBudget) event.goalTokenBudget = goalInput.tokenBudget;
+        if (result.goalEnabled) event.goalEnabled = true;
+        if (result.goalTokenBudget) event.goalTokenBudget = result.goalTokenBudget;
         emitSessionCreatedEvent(event);
       }
     } catch {
@@ -1215,7 +1218,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     }
   };
 
-  const runExisting = async (action: 'send' | 'fork', sourceSessionId: string | undefined, payload: SessionPayload | null = {}, senderSessionId: string | null = null) => {
+  const runExisting = async (action: 'send' | 'fork', sourceSessionId: string | undefined, payload: SessionPayload | null = {}, senderSessionId: string | null = null, grantBoard?: CreateOptions['grantBoard']) => {
     const sourceSessionID = asNonEmptyString(sourceSessionId);
     const supervisedFork = action === 'fork' && senderSessionId !== null;
     if (payload === null) throw new TypeError("Cannot read properties of null (reading 'prompt')");
@@ -1284,8 +1287,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         requestedAgent: asNonEmptyString(payload.agent),
         requestedVariant: asNonEmptyString(payload.variant),
         reuseSessionSelection: true,
-        clearResponseStyle: action === 'fork',
-        forkOwner: supervisedFork ? sourceSessionID : null,
+        clearResponseStyle: action === 'fork', forkOwner: supervisedFork ? sourceSessionID : null, grantBoard,
         promptedBySessionId: asNonEmptyString(payload.promptedBySessionId),
       });
       const result: ExistingResult = {
@@ -1420,7 +1422,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     setSessionLinks,
     send: (sessionID: string | undefined, payload: SessionPayload | null | undefined, senderSessionId?: string) => runExisting('send', sessionID, payload, senderSessionId),
     fork: (sessionID: string | undefined, payload: SessionPayload | null | undefined) => runExisting('fork', sessionID, payload),
-    forkOwnWork: (caller: string, payload: SessionPayload) => runExisting('fork', caller, payload, caller),
+    forkOwnWork: (caller: string, payload: SessionPayload, grantBoard?: CreateOptions['grantBoard']) => runExisting('fork', caller, payload, caller, grantBoard),
     moveToWorktree,
   };
 };

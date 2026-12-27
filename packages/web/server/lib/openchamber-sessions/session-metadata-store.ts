@@ -88,6 +88,7 @@ export const createOpenCodeSessionMetadata = ({
 interface SessionMetadataStoreOptions extends FileStoreOptions {
   openCode: OpenCodeSessionMetadata;
   prepareTakeover?: (sessionID: string, before: SessionMetadata | undefined, after: SessionMetadata) => Promise<(() => Promise<void>) | undefined>;
+  onMetadataWritten?: (sessionID: string, before: SessionMetadata | undefined, after: SessionMetadata) => void;
   withStoredFields?: (sessionID: string, metadata: SessionMetadata) => Promise<SessionMetadata>;
 }
 
@@ -113,6 +114,7 @@ export const createSessionMetadataStore = ({
   dataDir,
   openCode,
   prepareTakeover,
+  onMetadataWritten,
   withStoredFields = async (_sessionID, metadata) => metadata,
   fsPromises = fsDefault.promises,
   now = Date.now,
@@ -228,6 +230,7 @@ export const createSessionMetadataStore = ({
       const merged = mergeMetadataPatch(current, settleWorkClose(preserveUnchangedLinkOwners(current, patch), { now: now() }));
       const reportTakeover = await prepareTakeover?.(id, current, merged);
       await openCode.write(id, merged, { directory });
+      onMetadataWritten?.(id, current, merged);
       await reportTakeover?.();
       if (fromLegacy) await forgetLegacy(id);
       return merged;
@@ -246,6 +249,7 @@ export const createSessionMetadataStore = ({
       if (!isPlainObject(patch)) return { metadata: current, changed: false };
       const merged = mergeMetadataPatch(current, patch);
       await openCode.write(id, merged, { directory });
+      onMetadataWritten?.(id, current, merged);
       if (fromLegacy) await forgetLegacy(id);
       return { metadata: merged, changed: true };
     });

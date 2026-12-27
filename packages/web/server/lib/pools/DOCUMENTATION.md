@@ -15,6 +15,12 @@ owner projection without running a scheduler or owning tasks.
 
 ## Invariants
 
+`squad.create` and `squad.configure` accept `squad.board:true` to enable
+one local board. Every eligible execution attempt has a distinct grant.
+The pool store updates grants before committing the queue. Independent
+checks start fresh on a board-enabled squad, including after a question.
+See `../boards/DOCUMENTATION.md` for lifecycle and visibility.
+
 The owner supplies approved models. The first is the explicit default for
 discover and execute. Only owner configuration can change a model or target.
 Machine admission, permissions and placement use the workflow agent router.

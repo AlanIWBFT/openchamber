@@ -10,7 +10,7 @@ const bindingName = (item: Item, worker?: string) => worker ?? `@${item.key}`;
 
 export function resumeWorker(pool: Pool, item: Item, profile: Profile) {
   const worker = workerFor(item, profile);
-  if (item.replyTo) return { worker };
+  if (item.replyTo || (pool.boardId && (item.verifies || item.legacyVerify))) return { worker };
   const binding = pool.bindings?.find(b => b.name === bindingName(item, worker));
   const continuing = item.continueAfterQuestion || (item.phaseIndex ?? 0) > 0 || (item.reworks && !item.verifies && !item.legacyVerify
     && (item.worker ?? profile.worker) !== 'fresh');

@@ -100,6 +100,22 @@ const makeStore = (openCode, dataDir = makeDataDir()) => ({
 });
 
 describe('createSessionMetadataStore', () => {
+  it('reports ownership changes only after confirmed writes on both metadata paths', async () => {
+    const before = { openchamber: { kind: 'operator-child', parentID: 'parent' } };
+    const openCode = createFakeOpenCode({ child: before });
+    const onMetadataWritten = vi.fn((id, _, next) => expect(openCode.sessions.get(id)).toEqual(next));
+    const store = createSessionMetadataStore({ dataDir: makeDataDir(), openCode, onMetadataWritten });
+    const patch = { openchamber: { parentID: 'second' } };
+    openCode.failWrite = new Error('timeout');
+    await expect(store.setSessionMetadata('child', patch)).rejects.toThrow('timeout');
+    expect(onMetadataWritten).not.toHaveBeenCalled();
+    openCode.failWrite = null;
+    const next = await store.setSessionMetadata('child', patch);
+    expect(onMetadataWritten).toHaveBeenCalledWith('child', before, next);
+    await store.updateSessionMetadata('child', () => ({ openchamber: null }));
+    expect(onMetadataWritten).toHaveBeenLastCalledWith('child', next, {});
+  });
+
   it('keeps legacy session ids that name object prototype members', async () => {
     const dataDir = makeDataDir();
     writeLegacy(dataDir, '{"__proto__":{"kept":true},"constructor":{"kept":true}}');

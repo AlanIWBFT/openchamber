@@ -949,6 +949,43 @@ describe('external-plugin-bridge', () => {
     }
   });
 
+  it('uses the active local bridge for board context and leaves drafts alone on failure or managed takeover', async () => {
+    const dataDir = await createTempDir('oc-ext-boards-');
+    const url = 'http://127.0.0.1:41234/api/openchamber/agent-tool';
+    const runtime = createExternalPluginBridgeRuntime({
+      fsPromises: fs, path, dataDir, readSettings: () => ({ agentControlToolEnabled: true }),
+      ensureCredentials: () => ({ url, token: 'tok' }), isExternalLocal: () => true,
+    });
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce(Response.json({ boards: [{ boardId: 'board_test', title: 'Clock', topics: [], pending: [] }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    let cleanup;
+    try {
+      const pluginDir = await runtime.materializePlugin();
+      await runtime.syncBridge();
+      const mod = await import(`${path.join(pluginDir, 'index.js')}?t=${Date.now()}`);
+      const mock = createMockPluginContext();
+      cleanup = await mod.default.setup(mock.ctx);
+      const invoke = async (name) => {
+        const draft = { sessionID: 'ses_child', agent: 'build', messages: [], tools: { execute: {} } };
+        await mock.getRequestHook(name)(draft);
+        return draft.messages;
+      };
+      expect(await invoke('generate')).toEqual([]);
+      expect(await invoke('context')).toEqual([]);
+      expect((await invoke('context'))[0].content[0].text).toContain('Clock');
+      expect(fetchMock.mock.calls[1][0]).toBe(url + '/board-context');
+      expect(fetchMock.mock.calls[1][1].headers.authorization).toBe('Bearer tok');
+      process.env.OPENCHAMBER_AGENT_TOOL_URL = url;
+      expect(await invoke('context')).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      await cleanup?.();
+      await runtime.cleanupBridge();
+    }
+  });
+
   it('sends openchamber_report to the OpenChamber server from a shared OpenCode service', async () => {
     const dataDir = await createTempDir('oc-ext-report-');
     const runtime = createExternalPluginBridgeRuntime({

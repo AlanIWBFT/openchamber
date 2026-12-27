@@ -35,9 +35,11 @@ const config = z.strictObject({
   approvedModels: z.array(model).min(1).max(32), roles, limit, title,
 });
 export const createInput = config.extend({
+  board: z.literal(true).optional(),
   goal: text, roles: roles.default([]), limit: limit.default(2), tasks: tasks.default([]),
 });
 export const changes = config.partial().extend({
+  board: z.literal(true).optional(),
   expectedRevision: z.number().int().optional(), tasks: tasks.optional(), removeRoles: z.array(key).optional(),
 });
 export const enqueueInput = z.strictObject({ tasks: tasks.min(1) });
@@ -158,6 +160,7 @@ export const poolMessage = messageInput.extend({
 });
 export const poolMessages = z.array(poolMessage).default([]);
 export const poolSchema = config.extend({
+  boardId: key.optional(),
   version: z.literal(1), poolId: key, owner: z.string().min(1), directory: z.string().min(1), pid: z.number().int().optional(),
   goal: text, state: poolState,
   closedAt: time, explicitVerification: z.literal(true).optional(),

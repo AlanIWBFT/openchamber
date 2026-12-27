@@ -386,14 +386,14 @@ export function createPoolRuntime(options: Options) {
         const pool = create(owner, directory, createInput.parse(input.squad));
         checkLinks(pool);
         save(pool);
-        return projection(pool);
+        return { ...projection(pool), ...(pool.boardId && { boardId: pool.boardId }) };
       }
       const pool = owned();
       if (elsewhere(pool)) throw new Error('Another running server owns this squad');
       mutate(pool, action, z.json().optional().parse(input.squad));
       checkLinks(pool);
       save(pool);
-      return projection(pool);
+      return { ...projection(pool), ...(pool.boardId && { boardId: pool.boardId }) };
     });
     options.changed(owner, result);
     wake();

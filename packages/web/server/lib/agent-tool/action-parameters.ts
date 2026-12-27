@@ -1,5 +1,6 @@
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import { squadActions } from '../pools/actions.js';
+import { boardActions } from '../boards/actions.js';
 import { SCHEDULE_PARAMETER_NAMES } from './schedule-parameters.js';
 
 export const LINK_PARAMETER = {
@@ -25,6 +26,7 @@ const browser = ['tabId', 'dialog'];
 export const SECRET_RUN_FIELDS = ['program', 'args', 'reason', 'inputs', 'timeoutMs'];
 
 export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
+  ...Object.fromEntries(boardActions.map(({ action }) => [action, ['board.list', 'board.create'].includes(action) ? ['board'] : ['boardId', 'board']])),
   ...Object.fromEntries(squadActions.map(({ action }) => [action, action === 'squad.list' ? [] : action === 'squad.create' ? ['squad'] : ['squadId', 'squad']])),
   'projects.list': ['target'],
   'models.list': ['target'],
@@ -35,9 +37,9 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'session.interrupt': ['sessionId'],
   'session.markDone': ['sessionId'],
   'session.track': ['sessionId'],
-  'session.create': [...project, ...dispatch, ...checkout, 'title', 'setUpstream', 'pullRequest', 'ownWork', 'lead', 'target'],
+  'session.create': [...project, ...dispatch, ...checkout, 'title', 'setUpstream', 'pullRequest', 'ownWork', 'lead', 'target', 'boardId'],
   'session.send': [...session, ...dispatch],
-  'session.fork': [...session, ...dispatch, 'messageId', 'ownWork'],
+  'session.fork': [...session, ...dispatch, 'messageId', 'ownWork', 'boardId'],
   'session.status': session,
   'session.messages': [...session, 'lastAssistant', 'all', 'last', 'limit', 'role'],
   'session.moveToWorktree': [...session, ...checkout, 'carry'],

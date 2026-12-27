@@ -3,11 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionKnowledgeRuntime, KNOWLEDGE_ENTRY_KEYS } from '../session-knowledge/runtime.js';
 import { findInstalledGuest } from '../guests/catalog.js';
 import { extensionsPersistPath, writeExtensionPaths } from '../guests/persist.js';
 import { createOpenChamberControlService } from '../openchamber-control/service.js';
+import { createBoards } from '../boards/runtime.js';
 import { withSessionLocation } from './session-location-gate.js';
 import { createRemoteChildren } from '../openchamber-control/remote-children.js';
 import { shortenAbortTimeout, shortenTimer } from '../../../test/short-deadlines.js';
@@ -1804,6 +1805,128 @@ describe('openchamber session routes', () => {
     expect(sessionSwitchAgentMock).toHaveBeenCalledWith(expect.objectContaining({ agent: 'plan' }));
   });
 
+  const boardDispatch = async (mode, initial = 'build') => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-board-create-'));
+    const createSessionGoal = vi.fn(async () => ({}));
+    const { dependencies, sessionService, sessionMetadataStore } = createApp({ sessionKnowledgeRuntime: { sync: async () => true }, createSessionGoal });
+    const owner = 'ses_owner';
+    const fork = mode === 'fork';
+    const id = fork ? 'ses_fork' : 'ses_123';
+    let effective = initial;
+    sessionSwitchAgentMock.mockImplementation(async input => {
+      if (mode === 'switch failure') throw new Error('Switch failed');
+      effective = input.agent;
+    });
+    sessionGetMock.mockImplementation(async ({ sessionID }) => ({
+      id: sessionID, location: { directory: '/repo/app' }, agent: sessionID === owner ? 'build' : effective,
+      metadata: sessionID === owner ? {} : fork ? await sessionMetadataStore.get(id) : sessionCreateMock.mock.calls[0][0].metadata,
+    }));
+    const client = () => ({
+      session: { get: sessionGetMock },
+      agent: { get: async ({ agentID }) => ({ data: { permissions: agentID === 'plan' ? [{ action: 'openchamber', resource: '*', effect: 'deny' }] : [] } }) },
+    });
+    const boards = createBoards({ ...dependencies, dataDir, client, local: () => true, hidden: () => false, runForSession: (_, work) => work() });
+    onTestFinished(() => {
+      boards.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    });
+    const register = vi.fn(async () => ({ id: 'result' }));
+    const service = createOpenChamberControlService({ ...dependencies, sessionService, boards, createClient: client, dispatchResults: { register, noteParentMessage: async () => {} } });
+    const call = (action, input) => service.execute(action, input, '/repo/app', { contextSessionId: owner, boardToolAuthorized: true });
+    const { boardId } = await call('board.create', { board: { title: 'Timers' } });
+    const members = async () => (await call('board.members', { boardId })).members.map(m => m.sessionId);
+    const start = input => call(fork ? 'session.fork' : 'session.create', { ownWork: true, model: 'openai/gpt-5.5', ...input });
+    return { id, owner, start, call, boardId, members, createSessionGoal, register, sessionMetadataStore };
+  };
+
+  it.each([
+    ['create', 'plan', 'build', true],
+    ['create', 'build', 'plan', false],
+    ['switch failure', 'build', 'plan', false],
+    ['empty', 'build', 'plan', true],
+    ['empty', 'plan', 'build', false],
+    ['fork', 'plan', 'build', true],
+    ['fork', 'build', 'plan', false],
+  ])('checks the effective board agent before dispatch: %s, initial %s, requested %s', async (mode, initial, agent, allowed) => {
+    const { id, start, boardId, members, createSessionGoal, sessionMetadataStore } = await boardDispatch(mode, initial);
+    let atPrompt;
+    sessionPromptMock.mockImplementation(async () => {
+      atPrompt = await members();
+      return { id: 'msg_dispatched' };
+    });
+    const result = start({ boardId, agent, ...(mode !== 'empty' && { prompt: 'Run this', goal: true }) });
+    if (mode === 'fork' && !allowed) {
+      await expect(result).rejects.toMatchObject({ partialAction: 'fork-created', sessionId: id });
+      expect((await sessionMetadataStore.get(id)).openchamber.forkPending).toBe(true);
+    } else {
+      const receipt = await result;
+      expect(receipt).toMatchObject({ sessionId: id, promptDispatched: allowed && mode !== 'empty' });
+      if (!allowed) {
+        expect(receipt.promptError).toContain(mode === 'switch failure' ? 'Switch failed' : 'Board access');
+        expect(receipt.goalEnabled).toBeUndefined();
+      }
+    }
+    expect(createSessionGoal).toHaveBeenCalledTimes(allowed && mode !== 'empty' ? 1 : 0);
+    expect(sessionCommandMock).not.toHaveBeenCalled();
+    expect((await members()).includes(id)).toBe(allowed);
+    if (mode === 'empty') expect(sessionSwitchAgentMock).not.toHaveBeenCalled();
+    if (allowed && mode !== 'empty') expect(atPrompt).toContain(id);
+    else expect(sessionPromptMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['create', '/audit', 'build', true],
+    ['fork', '/audit', 'build', true],
+    ['create', '  /audit src  ', undefined, false],
+    ['fork', '/audit\nsrc', undefined, false],
+    ['create', '/review', 'plan', true],
+    ['fork', '/team/audit src', 'build', false],
+    ['create', '/repo/src/index.ts', 'build', false],
+    ['fork', '/unknown', 'build', true],
+  ])('rejects a board %s before any effects for %j, agent=%s goal=%s', async (mode, prompt, agent, goal) => {
+    const { start, boardId, owner, members, createSessionGoal, register } = await boardDispatch(mode);
+    sessionCommandMock.mockImplementation(async ({ sessionID, name }) => {
+      if (name === 'audit') await sessionSwitchAgentMock({ sessionID, agent: 'plan' });
+      else throw commandNotFound(name);
+    });
+    await expect(start({ boardId, prompt, agent, goal })).rejects.toMatchObject({
+      statusCode: 400, message: expect.stringMatching(/boardId.*plain task description/i),
+    });
+    expect(await members()).toEqual([owner]);
+    for (const effect of [sessionCreateMock, sessionForkMock, sessionUpdateMock, sessionSwitchAgentMock, sessionSwitchModelMock, createSessionGoal,
+      commandListMock, sessionCommandMock, sessionPromptMock, sessionSyntheticMock, register]) expect(effect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['create', 'audit'], ['fork', 'audit'], ['create', 'unknown'], ['fork', 'unknown'],
+  ])('preserves ownWork %s without a board for /%s', async (mode, name) => {
+    const { start, id, owner, members, createSessionGoal } = await boardDispatch(mode);
+    const prompt = `/${name} src`;
+    if (name === 'unknown') sessionCommandMock.mockRejectedValueOnce(commandNotFound(name));
+    const receipt = await start({ agent: 'build', prompt, goal: true });
+    expect(receipt).toMatchObject({ sessionId: id, promptDispatched: true, dispatchedAsCommand: name === 'audit', goalEnabled: true });
+    expect(createSessionGoal).toHaveBeenCalledOnce();
+    expect(sessionCommandMock).toHaveBeenCalledWith({ sessionID: id, name, text: 'src' });
+    if (name === 'unknown') expect(sessionPromptMock).toHaveBeenCalledWith(expect.objectContaining({ sessionID: id, text: prompt }));
+    else expect(sessionPromptMock).not.toHaveBeenCalled();
+    expect(await members()).toEqual([owner]);
+  });
+
+  it.each([
+    ['create', 'Inspect /repo/src/index.ts'],
+    ['fork', 'Check /audit before release'],
+    ['create', '/ review'],
+    ['fork', '/'],
+  ])('keeps ordinary text on board %s and later session.send commands: %j', async (mode, prompt) => {
+    const { start, call, boardId, id, members } = await boardDispatch(mode);
+    expect(await start({ boardId, agent: 'build', prompt })).toMatchObject({ promptDispatched: true, dispatchedAsCommand: false });
+    expect(sessionPromptMock).toHaveBeenCalledWith(expect.objectContaining({ sessionID: id, text: prompt }));
+    expect(await members()).toContain(id);
+    const sent = await call('session.send', { sessionId: id, directory: '/repo/app', model: 'openai/gpt-5.5', prompt: '/audit src' });
+    expect(sent).toMatchObject({ promptDispatched: true, dispatchedAsCommand: true });
+    expect(sessionCommandMock).toHaveBeenCalledWith({ sessionID: id, name: 'audit', text: 'src' });
+  });
+
   it('dispatches an initial prompt when model is provided', async () => {
     const { app } = createApp();
     const response = await request(app)
@@ -2921,6 +3044,23 @@ describe('openchamber session routes', () => {
     expect(sessionMessagesMock).toHaveBeenCalledWith({ sessionID: 'ses_fork', type: 'idle', order: 'desc', limit: 1 });
     expect(result).toMatchObject({ sessionId: 'ses_fork', promptDispatched: true, baselineIdleRecordId: 'msg_copy', inheritedThrough: 'msg_tail' });
     await expect(sessionService.send('ses_fork', { directory: '/repo/app', prompt: 'Follow up', model: 'openai/gpt-5.5' }, 'ses_source')).resolves.toMatchObject({ promptDispatched: true });
+  });
+
+  it.each([false, true])('grants the board before accepting a supervised fork prompt, failure=%s', async (fails) => {
+    const { sessionService, sessionMetadataStore } = createApp({ sessionKnowledgeRuntime: { sync: async () => true } });
+    const grant = vi.fn(async sessionId => {
+      expect(sessionMetadataStore.entries.get(sessionId).openchamber).toMatchObject({ parentID: 'ses_source', forkPending: true });
+      if (fails) throw new Error('Board closed');
+    });
+    const start = sessionService.forkOwnWork('ses_source', { directory: '/repo/app', prompt: 'Investigate', model: 'openai/gpt-5.5' }, grant);
+    if (fails) {
+      await expect(start).rejects.toMatchObject({ partialAction: 'fork-created', sessionId: 'ses_fork' });
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+    } else {
+      await expect(start).resolves.toMatchObject({ promptDispatched: true });
+      expect(grant).toHaveBeenCalledBefore(sessionPromptMock);
+    }
+    expect(grant).toHaveBeenCalledWith('ses_fork');
   });
 
   it('withholds the first prompt if ownership changes during the last instruction refresh', async () => {

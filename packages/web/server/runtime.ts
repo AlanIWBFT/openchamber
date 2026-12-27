@@ -211,6 +211,7 @@ import { createRelayService, relayBlockedByEnterprise } from './lib/relay/servic
 import { createRelayHostLock } from './lib/relay/host-lock.js';
 import { createRelayKeyStore } from './lib/relay/key-store.js';
 import { createAgentToolRuntime } from './lib/agent-tool/runtime.js';
+import { createBoards } from './lib/boards/runtime.js';
 import { createBrowserControlBroker } from './lib/browser-control/broker.js';
 import { createBrowserClientEvents } from './lib/browser-control/client-events.js';
 import { createBrowserControlRouter, type BrowserProviderReset } from './lib/browser-control/provider.js';
@@ -676,11 +677,10 @@ const broadcastOpenChamberUiEvent = createGlobalUiEventBroadcaster({
   wsClients: uiNotificationWsClients,
   writeSseEvent,
 });
-
-
 const sessionMetadataStore = createSessionMetadataStore({
   dataDir: OPENCHAMBER_DATA_DIR,
   prepareTakeover: (...args) => dispatchResultsRuntime.prepareTakeover(...args),
+  onMetadataWritten: (...args) => boards.changed(...args),
   withStoredFields: async (sessionID, metadata) => withStoredMode(metadata, (await permissionAutoAcceptRuntime.storedModes()).get(sessionID)),
   openCode: {
     read: (...args) => createOpenCodeSessionMetadata({ buildOpenCodeUrl, getOpenCodeAuthHeaders }).read(...args),
@@ -1242,6 +1242,7 @@ const mergeFollowRuntime = createMergeFollowRuntime({
 
 const isLocalOpenCode = () => openCodePluginDelivery({ external: isExternalOpenCode || ENV_SKIP_OPENCODE_START, origin: ENV_CONFIGURED_OPENCODE_HOST?.origin || openCodeBaseUrl || null, ownsConfigFile: true }) !== 'remote';
 const getSessionDirectoryCanonicalizer = createSessionDirectoryCanonicalizer({ sharesFilesystem: isLocalOpenCode });
+const boards = createBoards({ dataDir: OPENCHAMBER_DATA_DIR, client: openCodeSessionClient, local: isLocalOpenCode, hidden: hiddenSessions.has, runForSession: sessionMetadataStore.runForSession, readSettingsFromDiskMigrated });
 const readWorkflowSettings = async () => withAgentPolicy(await readSettingsFromDiskMigrated().catch((): SettingsDocument => ({})));
 const isWorkflowToolEnabled = async () => (await readWorkflowSettings())?.agentWorkflowToolEnabled === true;
 const workflowAgentSessions = createWorkflowAgentSessions({
@@ -1257,8 +1258,7 @@ const announceWaitingPage = createWaitingPageAnnouncer({
 });
 const workflowRuntime = createWorkflowServices({
   dataDir: OPENCHAMBER_DATA_DIR, fsPromises, path,
-  agentSessions: workflowAgentSessions, machines: machineAgentPort,
-  postSynthetic: workflowAgentSessions.postSynthetic,
+  agentSessions: workflowAgentSessions, machines: machineAgentPort, postSynthetic: workflowAgentSessions.postSynthetic,
   broadcast: (event, identity) => {
     if (event.type === 'openchamber:workflow-run') sessionLead.workflow(event.properties.run, identity);
     broadcastOpenChamberUiEvent(event);
@@ -1865,6 +1865,7 @@ const scheduledTaskService = createScheduledTaskService({
 const openChamberSessionService = createOpenChamberSessionService({
   getSessionDirectoryCanonicalizer,
   onSessionArchived: (sessionID, archivedAt) => {
+    if (archivedAt) boards.retire(sessionID);
     sessionIndexRuntime.noteArchiveChange(sessionID);
     extensionSessionEvents.processPayload({ type: 'openchamber:session-archived', properties: { sessionID, archivedAt } });
   },
@@ -2044,7 +2045,7 @@ const openChamberControlService = createOpenChamberControlService({
   extensionWaits: extensionWaitsRuntime,
   laterPages: process.env.OPENCHAMBER_SPACE_IDLE_STOP_FILE ? null : laterPagesRuntime,
   workflowRuntime,
-  poolRuntime,
+  poolRuntime, boards,
   leadActions: sessionLead.actions,
   sharePages: sharePagesRuntime,
   loadQuota: () => import('./lib/quota/index.js'),
@@ -2078,7 +2079,7 @@ const { gracefulShutdown, trackServerConnections } = createGracefulShutdownRunti
   shutdownTimeoutMs: SHUTDOWN_TIMEOUT,
   getExitOnShutdown: () => exitOnShutdown,
   getIsShuttingDown: () => isShuttingDown,
-  setIsShuttingDown: (value) => { isShuttingDown = value; if (value) { watchRuntime.stop(); void accountSync.stop(); managedConfigRuntime?.stopPluginReloads(); closeMachinesRuntimes(); } },
+  setIsShuttingDown: (value) => { isShuttingDown = value; if (value) { boards.close(); watchRuntime.stop(); void accountSync.stop(); managedConfigRuntime?.stopPluginReloads(); closeMachinesRuntimes(); } },
   syncToHmrState,
   openCodeWatcherRuntime,
   chatDirectoryCleanupRuntime,
@@ -2161,8 +2162,7 @@ async function main(options: WebUiServerOptions = {}) {
     path,
     instanceDir,
     env: process.env,
-    executeAction: openChamberControlService.execute,
-    assertWorkerAction: openChamberControlService.assertWorkerAction,
+    boards, executeAction: openChamberControlService.execute, assertWorkerAction: openChamberControlService.assertWorkerAction,
     resolveSessionDirectory: openChamberControlService.resolveSessionDirectory, releaseAnswerWaits: openChamberControlService.releaseAnswerWaits,
     projectActions: { readSettings: readSettingsFromDiskMigrated, getTerminalRuntime: () => terminalRuntime,
       projectPathFor: openChamberSessionService.projectPathFor, readProjectSetup: projectConfigRuntime.readProjectSetup },

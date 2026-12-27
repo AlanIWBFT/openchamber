@@ -66,6 +66,7 @@ interface CreateSessionOptions {
 
 export type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & {
   beforePrompt?: (sessionId: string) => Promise<void>;
+  grantBoard?: (sessionId: string) => Promise<void>;
   bindLocalSlot?: ((sessionId: string) => void) | undefined;
 };
 

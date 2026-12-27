@@ -39,3 +39,9 @@ attachments, including on connections with SQLite foreign keys disabled.
 An owner deletion can precede the last worker report. The same transaction
 removes the bytes and records the affected squad IDs in
 `pool_artifact_revocations` so late reports cannot recreate the files.
+
+Version 10 adds `boards` and `board_` tables from `../boards/schema.ts`.
+The board runtime owns a lazy connection. Publishing the post, updating
+thread activity and recording notices commit together. Squad grants follow
+the canonical queue in its own transaction. Triggers retire notices on
+revocation and remove discussions with a deleted board or squad.

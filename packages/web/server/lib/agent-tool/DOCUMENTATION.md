@@ -415,6 +415,12 @@ metadata and failure handling identical, which is what the caller depends on.
 
 ## Agent context budget
 
+`board-context.ts` adds a bounded tail only to a participating session's
+primary `context` request. The private callback uses the tool's local bearer
+check. It reads current unconfirmed notices without acknowledging them.
+The worker schema gains board actions only after a positive local grant.
+Both plugin forms use the same hook. See `../boards/DOCUMENTATION.md`.
+
 Every tool's description, action descriptions and input schema ride in every
 request, so each rule is stated once, in the fewest words that keep it, at the
 level where the agent needs it: the tool description says what the tool is

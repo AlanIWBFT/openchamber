@@ -1,6 +1,18 @@
 import type { ControlOptions } from '../openchamber-control/service.js';
 import { asNonEmptyString, isBoolean, isRecord, isSafeInteger } from '../shared/object-guards.js';
-import type { AgentToolInput } from './runtime.js';
+import type { ControlInput } from '../openchamber-control/contracts.js';
+import { usesBoard } from '../boards/runtime.js';
+
+export interface AgentToolInput extends ControlInput {
+  action?: unknown;
+  overwrite?: unknown;
+  script?: unknown;
+  runId?: unknown;
+  answer?: unknown;
+  scope?: unknown;
+  memoryId?: unknown;
+  type?: unknown;
+}
 
 export interface AgentToolPayload {
   poolFence?: unknown;
@@ -37,6 +49,7 @@ export function callContext(action: string, payload: AgentToolPayload, sessionId
   const callId = asNonEmptyString(payload.callID);
   const messageId = asNonEmptyString(payload.messageID);
   if (sessionId) result.contextSessionId = sessionId;
+  if (sessionId && callId && payload.tool === 'openchamber' && usesBoard(action, payload.input ?? {})) result.boardToolAuthorized = true;
   if (callId) result.contextCallId = callId;
   if (action === 'lead.team' && payload.tool === 'openchamber' && sessionId && messageId && callId) {
     const snapshot = readWindow(payload.contextWindow, { isRecord, isBoolean, isSafeInteger });

@@ -1,4 +1,5 @@
 import { squadActions } from '../pools/actions.js';
+import { boardActions, boardParameters } from '../boards/actions.js';
 
 export const OPENCHAMBER_CONTROL_ACTION_DEFINITIONS = Object.freeze([
   { action: 'watch.start', title: 'Watch reports or usage', description: 'For this session’s dispatch reports, set childIds for a group or omit for all. Specific beats general, newest match wins. Reuse watchId to replace. Decisions, failures, cancellations and escalations bypass deferral. Mode immediate delivers each result, batch groups them every minutes. A lead starts with batch every 20 minutes over all its sessions. Waiting notes are only in watch.read. Mode quota watches providerId and window from usage.read for a drop to remainingPercent or a reset, without switching models.' },
@@ -6,6 +7,7 @@ export const OPENCHAMBER_CONTROL_ACTION_DEFINITIONS = Object.freeze([
   { action: 'watch.read', title: 'Read watch activity', description: 'Full reports for this session, oldest first. Filter by watchId, batchId or reportId. compact:true shows routine summaries where available. Keep filters with the returned cursor to continue. Limit 100.' },
   { action: 'watch.stop', title: 'Stop watching', description: 'Stop watchId or all watches in this session. Pending scheduled results arrive together. History remains readable.' },
   ...squadActions,
+  ...boardActions,
   { action: 'projects.list', title: 'List session destinations', description: 'Projects and Chats on the target machine, by default the one running this agent' },
   { action: 'models.list', title: 'Show model preferences', description: 'Default, favorite and recent models on the target machine, by default the one running this agent' },
   { action: 'models.search', title: 'Search models', description: 'The model catalog, favorites and recent models first; optional query, provider, all, limit, offset' },
@@ -218,6 +220,7 @@ export const CONTROL_ONLY_PARAMETER_PROPERTIES = Object.freeze({
   supersedes: { type: 'string', description: 'lead.decisions: id of the decision this replaces' },
   directionId: { type: 'string', description: 'session.create (ownWork), session.send and session.fork with returnResult: attribute this prompt to an open lead.digest track. lead.decisions: related track id.' },
   before: { type: 'integer', minimum: 1, description: 'lead.decisions: nextBefore from the previous page' },
+  ...boardParameters,
   squadId: { type: 'string', description: 'The squad returned by squad.create' },
   squad: { type: 'object', description: 'Squad inputs as described by the action', additionalProperties: true },
   url: { type: 'string', description: 'session.unlink: the address of the link to remove' },

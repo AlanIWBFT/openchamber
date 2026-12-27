@@ -19,6 +19,8 @@ import { createModelSearch, modelPreferences } from './model-search.js';
 import { createRemoteChildren, NOT_REMOTE, type MachineWork } from './remote-children.js';
 import { HOLDER_AGENT_ACTIONS, TARGETED_AGENT_ACTIONS } from '../nodes/agent-actions.js';
 import { createAgentToolGate } from './agent-tool-gate.js';
+import { usesBoard, type Boards } from '../boards/runtime.js';
+import type { SessionPayload } from './contracts.js';
 import { createWaitingOn } from './waiting-on.js';
 import { createWorkNamer } from '../openchamber-sessions/work-naming.js';
 import { CHATS_SCOPE_PUBLIC_ID } from '../scheduled-tasks/chats-scope.js';
@@ -118,6 +120,7 @@ export interface ControlDependencies {
   laterPages?: ReturnType<typeof createLaterPages> | null;
   workflowRuntime?: Pick<ReturnType<typeof createWorkflowRuntime>, 'executeAction'> | null;
   poolRuntime?: SquadControl;
+  boards?: Boards;
   leadActions?: AssignmentActions | null;
   sharePages?: Parameters<typeof createRenderPageAction>[0]['sharePages'];
   isOpenCodeDirectoryTrusted?: ((directory: string) => Promise<boolean>) | null;
@@ -136,22 +139,6 @@ const hasText = (value: unknown): value is string => Boolean(asNonEmptyString(va
 const isText = (value: unknown): value is string => typeof value === 'string';
 type Mutable<Value> = { -readonly [Key in keyof Value]: Value[Key] };
 type ControlSession = SessionInfo & { directory?: string; time: SessionInfo['time'] & { archived?: number } };
-interface SessionPayload {
-  directory?: string;
-  projectId?: string;
-  title?: string;
-  prompt?: string;
-  model?: string;
-  agent?: string;
-  variant?: string;
-  goal?: boolean;
-  goalTokenBudget?: unknown;
-  worktree?: { name?: string; branchName?: string; startRef?: string; existingBranch?: string };
-  setUpstream?: boolean;
-  messageId?: string;
-  pullRequest?: unknown;
-  promptedBySessionId?: string;
-}
 type PermissionReply = Mutable<PermissionReplyInput>;
 type FormCancellation = Mutable<SessionFormCancelInput>;
 type SessionCreateOptions = NonNullable<Parameters<ControlDependencies['sessionService']['create']>[1]>;
@@ -628,7 +615,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
           delivery = assertReturnResult(action, input, parentSessionID);
         }
       } else {
-        result = ownWork ? await sessionService.forkOwnWork(sessionID, payload) : await sessionService.fork(sessionID, payload);
+        result = ownWork ? await sessionService.forkOwnWork(sessionID, payload, ...(placement?.grantBoard ? [placement.grantBoard] : [])) : await sessionService.fork(sessionID, payload);
       }
     }
     const publicResult = publicSessionResult(result, input, Boolean(delivery));
@@ -859,14 +846,21 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const worker = createWorkerGate(poolRuntime);
   const execute = async (action: string, input: ControlInput = {}, contextDirectory?: ControlInput['directory'], options: ControlOptions = {}) => {
     await worker.assertAllowed(action, options);
+    let placement: SessionCreateOptions | undefined;
+    if (usesBoard(action, input)) {
+      if (!dependencies.boards) throw new OpenChamberControlError('Local boards are unavailable', 403);
+      const prepared = await dependencies.boards.prepare(action, input, options);
+      if ('result' in prepared) return prepared.result;
+      if (prepared.grantBoard) placement = { grantBoard: prepared.grantBoard };
+    }
     if (action === 'session.fork' && input.ownWork === true) {
       const local = await resolveOwnFork(input, options.hubCaller ? undefined : options.contextSessionId, readSession);
-      return withAssignment(action, local, options, leadActions, now, () => executeHere(action, local, local.directory, options));
+      return withAssignment(action, local, options, leadActions, now, () => executeHere(action, local, local.directory, options, placement));
     }
     return withAssignment(action, input, options, leadActions, now, async () => machineWork && !options.hubCaller
       ? machineWork.route(action, input, contextDirectory, options, (next = input, chosenByAuto, bindLocalSlot) =>
-        executeHere(action, next, contextDirectory, options, chosenByAuto ? { chosenByAuto, bindLocalSlot } : undefined))
-      : executeHere(action, input, contextDirectory, options));
+        executeHere(action, next, contextDirectory, options, chosenByAuto ? { chosenByAuto, bindLocalSlot } : placement))
+      : executeHere(action, input, contextDirectory, options, placement));
   };
 
   const agentTools = createAgentToolGate(dependencies);
