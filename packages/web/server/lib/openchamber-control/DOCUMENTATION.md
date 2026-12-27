@@ -464,12 +464,12 @@ constructor retains its existing `Object.assign` behavior.
 
 ## Invariants
 
-- `lead.group`, `board.*`, attaching `boardId` to ordinary local ownWork and opting a squad into
+- `board.*`, attaching `boardId` to ordinary local ownWork and opting a squad into
   a board require the authenticated `openchamber` plugin's session and
   call identity. Check these before machine routing. The board service
   rechecks membership and live permissions (`../boards/DOCUMENTATION.md`).
-  Check the Lead role on local ownWork dispatch even when no group fields
-  were supplied. Auto resolves placement first. A send uses the direct
+  Reject obsolete `workGroup` inputs before routing. Auto resolves placement
+  before automatic enrollment on a Lead's local board. A send uses the direct
   owner check in the session service, regardless of result delivery.
 
 - `squad.*` uses the calling tool session only. The squad runtime resolves its

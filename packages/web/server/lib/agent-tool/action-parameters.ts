@@ -1,6 +1,6 @@
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import { squadActions } from '../pools/actions.js';
-import { boardActions } from '../boards/actions.js';
+import { boardActions, obsoleteGroupError } from '../boards/actions.js';
 import { SCHEDULE_PARAMETER_NAMES } from './schedule-parameters.js';
 
 export const LINK_PARAMETER = {
@@ -17,7 +17,7 @@ export const LINK_PARAMETER = {
 
 const project = ['projectId', 'directory'];
 const session = [...project, 'sessionId'];
-const dispatch = ['prompt', 'model', 'agent', 'variant', 'goal', 'goalTokenBudget', 'returnResult', 'directionId', 'workGroup'];
+const dispatch = ['prompt', 'model', 'agent', 'variant', 'goal', 'goalTokenBudget', 'returnResult', 'directionId'];
 const checkout = ['worktree', 'branch', 'startRef', 'existingBranch', 'folder'];
 const task = [...project, 'taskId', 'target'];
 const target = ['ref', 'selector'];
@@ -58,7 +58,6 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'lead.team': ['compact'],
   'lead.decisions': [...session, 'topic', 'decision', 'reason', 'supersedes', 'directionId', 'before'],
   'lead.digest': [...session, 'questions', 'tracks', 'news', 'suggestions'],
-  'lead.group': ['title', 'requestId', 'sessionId', 'before'],
   'file.open': ['path', 'directory'],
   'folder.list': project,
   'folder.create': [...project, 'name', 'parentId'],
@@ -126,6 +125,7 @@ const DISPATCH_ACTIONS = new Set(['session.create', 'session.send', 'session.for
 
 export const agentOnlyUsageError = (action: string, input: ControlInput) => {
   if (!action.startsWith('session.')) return null;
+  if ('workGroup' in input) return obsoleteGroupError;
   if (input.wait === true || input.timeout !== undefined) {
     return action === 'session.messages'
       ? 'session.messages does not wait: it returns the current messages and sessionStatus. To get a session\'s answer when it finishes, dispatch the prompt with returnResult'

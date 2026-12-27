@@ -1863,18 +1863,23 @@ describe('openchamber session routes', () => {
   };
 
   it.each([['create', { prompt: 'Inspect', goal: true, returnResult: false }], ['create', {}], ['fork', { prompt: 'Inspect' }]])(
-    'requires a Lead workGroup before %s %j', async (mode, input) => {
+    'rejects legacy workGroup before any %s side effects %j', async (mode, input) => {
       const { start, createSessionGoal, register } = await boardDispatch(mode, 'build', true);
-      await expect(start(input)).rejects.toThrow(/workGroup/);
+      await expect(start({ ...input, workGroup: 'old' })).rejects.toThrow(/workGroup/);
       for (const effect of [sessionCreateMock, sessionForkMock, createSessionGoal, sessionPromptMock, sessionSyntheticMock, register]) expect(effect).not.toHaveBeenCalled();
     });
 
-  const task = { title: 'Timer', requestId: 'timer-1' };
+  const enrollment = async (call, id) => {
+    const { boards } = await call('board.list', {});
+    expect(boards).toHaveLength(1);
+    const { boardId } = boards[0];
+    const { members } = await call('board.members', { boardId });
+    return { boardId, memberId: members.find(m => m.sessionId === id)?.memberId };
+  };
   it('rejects a forbidden Lead send before changing the child selection and retries with its original defaults', async () => {
     const { start, call, send, id } = await boardDispatch('create', 'build', true);
-    const { workGroup } = await call('lead.group', task);
-    await start({ workGroup, prompt: 'First', variant: 'high' });
-    const binding = await call('lead.group', { sessionId: id });
+    await start({ prompt: 'First', variant: 'high' });
+    const binding = await enrollment(call, id);
     const selected = { agent: 'build', model: { id: 'gpt-5.5', providerID: 'openai', variant: 'high' } };
     expect(await sessionGetMock({ sessionID: id })).toMatchObject(selected);
     sessionSwitchAgentMock.mockClear();
@@ -1886,7 +1891,7 @@ describe('openchamber session routes', () => {
     expect(sessionSwitchAgentMock).not.toHaveBeenCalled();
     expect(sessionSwitchModelMock).not.toHaveBeenCalled();
     expect(await sessionGetMock({ sessionID: id })).toMatchObject(selected);
-    expect(await call('lead.group', { sessionId: id })).toEqual(binding);
+    expect(await enrollment(call, id)).toEqual(binding);
     expect(await send({ model: undefined })).toMatchObject({ promptDispatched: true, agent: 'build', variant: 'high' });
     expect(sessionPromptMock).toHaveBeenCalledTimes(2);
   });
@@ -1906,11 +1911,10 @@ describe('openchamber session routes', () => {
 
   it.each(['revoke', 'close', 'takeover', 'prompt failure', 'no receipt', 'after admission', 'queued takeover', 'newer goal', 'success'])(
     'protects a previous goal across Lead send and objective distillation: %s', async change => {
-      const { start, call, send, id, createSessionGoal, sessionMetadataStore, notifyGoal } = await boardDispatch('create', 'build', true);
-      const { workGroup } = await call('lead.group', task);
-      await start({ workGroup, prompt: 'First' });
-      const { boardId } = await call('lead.group', { sessionId: id });
-      const old = { id: 'old', status: 'paused', objectiveFile: true };
+      const { start, call, send, id, owner, register, createSessionGoal, sessionMetadataStore, notifyGoal } = await boardDispatch('create', 'build', true);
+      await start({ prompt: 'First' });
+      const { boardId } = await enrollment(call, id);
+      const old = { id: 'old', status: change === 'newer goal' ? 'active' : 'paused', objectiveFile: true };
       await sessionMetadataStore.setSessionMetadata(id, { openchamber: { goal: old } });
       await writeObjective(id, 'Old objective');
       setSessionMessages([{ id: 'earlier', type: 'assistant', time: { created: 2, completed: 3 } }]);
@@ -1920,7 +1924,8 @@ describe('openchamber session routes', () => {
       createSessionGoal.mockImplementation(input => createRealGoal({ ...input, generate }));
       sessionSyntheticMock.mockClear();
       sessionPromptMock.mockClear();
-      const pending = send({ goal: true, goalTokenBudget: 12345, prompt: 'x'.repeat(5001) });
+      register.mockClear();
+      const pending = send({ goal: true, goalTokenBudget: 12345, prompt: 'x'.repeat(5001), returnResult: true });
       await started.promise;
       expect(sessionPromptMock).not.toHaveBeenCalled();
       expect(notifyGoal).not.toHaveBeenCalled();
@@ -1947,6 +1952,13 @@ describe('openchamber session routes', () => {
       else {
         const receipt = await pending;
         expect(receipt.promptDispatched).toBe(change !== 'no receipt');
+        if (change === 'after admission') {
+          expect(receipt).toMatchObject({ assignmentId: 'admitted', resultDelivery: { status: 'pending' } });
+          expect(register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId: id, parentSessionId: owner, requiresOwner: true, prompt: { id: 'admitted' },
+          }));
+        }
+        if (change === 'no receipt') expect(register).not.toHaveBeenCalled();
         if (change === 'success') {
           expect(receipt).toMatchObject({ goalEnabled: true, goalTokenBudget: 12345 });
           const { goal } = (await sessionMetadataStore.get(id)).openchamber;
@@ -1966,25 +1978,22 @@ describe('openchamber session routes', () => {
       expect(sessionSyntheticMock).not.toHaveBeenCalled();
     });
 
-  it('leaves a Lead peer message alone but requires enrollment on the first direct send to an old child', async () => {
+  it('keeps peer messages separate and enrolls an old direct child automatically on first send', async () => {
     const { call, sessionMetadataStore, id, owner } = await boardDispatch('fork', 'build', true);
-    const { workGroup } = await call('lead.group', task);
     const message = { sessionId: id, prompt: 'Inspect', directory: '/repo/app', model: 'openai/gpt-5.5', returnResult: false };
     expect(await call('session.send', message)).toMatchObject({ promptDispatched: true });
-    await expect(call('session.send', { ...message, workGroup })).rejects.toThrow(/Board access/);
-    expect((await call('lead.group', task)).boardId).toBeNull();
+    await expect(call('session.send', { ...message, workGroup: 'legacy' })).rejects.toThrow(/workGroup/);
+    expect(await call('board.list', {})).toEqual({ boards: [] });
     await sessionMetadataStore.setSessionMetadata(id, { openchamber: { kind: 'operator-child', parentID: owner } });
-    expect(await call('lead.group', { sessionId: id })).toEqual({ state: 'unassigned' });
-    await expect(call('session.send', message)).rejects.toThrow(/workGroup/);
-    expect(await call('session.send', { ...message, workGroup })).toMatchObject({ promptDispatched: true });
-    expect(await call('lead.group', { sessionId: id })).toMatchObject({ state: 'active', workGroup });
+    expect(await call('board.list', {})).toEqual({ boards: [] });
+    expect(await call('session.send', message)).toMatchObject({ promptDispatched: true });
+    expect(await enrollment(call, id)).toMatchObject({ memberId: expect.any(String) });
     expect(sessionPromptMock).toHaveBeenCalledTimes(2);
   });
 
   it.each(['create', 'fork', 'empty'])('enrolls before the first Lead %s prompt and goal, then enforces the binding on send', async mode => {
     const { call, start, send, id, createSessionGoal } = await boardDispatch(mode, 'build', true);
-    const { workGroup } = await call('lead.group', task);
-    const status = () => call('lead.group', { sessionId: id });
+    const status = () => enrollment(call, id);
     const events = [];
     createSessionGoal.mockImplementation(async input => {
       events.push(['goal', await status()]);
@@ -1994,78 +2003,73 @@ describe('openchamber session routes', () => {
       events.push(['prompt', await status()]);
       return { id: 'msg_ok' };
     });
-    await expect(start({ workGroup, prompt: '/audit', goal: true })).rejects.toThrow(/plain task/);
+    await expect(start({ prompt: '/audit', goal: true })).rejects.toThrow(/plain task/);
     expect(sessionCreateMock).not.toHaveBeenCalled();
     expect(sessionForkMock).not.toHaveBeenCalled();
-    expect((await call('lead.group', task)).boardId).toBeNull();
-    const receipt = await start({ workGroup, ...(mode !== 'empty' && { prompt: 'Inspect', goal: true }) });
+    expect(await call('board.list', {})).toEqual({ boards: [] });
+    const receipt = await start(mode === 'empty' ? {} : { prompt: 'Inspect', goal: true });
     expect(receipt.promptDispatched).toBe(mode !== 'empty');
     expect(receipt.goalEnabled).toBe(mode === 'empty' ? undefined : true);
     const enrolled = await status();
-    expect(enrolled).toMatchObject({ state: 'active', workGroup, memberId: expect.any(String), boardId: expect.any(String) });
+    expect(enrolled).toMatchObject({ memberId: expect.any(String), boardId: expect.any(String) });
     expect(events).toEqual(mode === 'empty' ? [] : [['goal', enrolled], ['prompt', enrolled]]);
     expect((await send({ returnResult: false })).promptDispatched).toBe(true);
     expect(events.at(-1)).toEqual(['prompt', enrolled]);
-    const other = await call('lead.group', { ...task, requestId: 'other' });
-    await expect(send({ workGroup: other.workGroup })).rejects.toThrow(/different workGroup/);
+    await expect(send({ workGroup: 'other' })).rejects.toThrow(/workGroup/);
     await expect(send({ prompt: '/audit' })).rejects.toThrow(/plain task/);
     await expect(send({ agent: 'plan', goal: true })).rejects.toThrow(/Board access/);
     await call('board.revoke', { boardId: enrolled.boardId, board: { sessionId: id } });
-    await expect(send({ workGroup, goal: true })).rejects.toThrow(/retired/);
+    await expect(send({ goal: true })).rejects.toThrow(/retired/);
     expect(events).toHaveLength(mode === 'empty' ? 1 : 3);
     expect(sessionCommandMock).not.toHaveBeenCalled();
   });
 
   it('allows only a new, isolated Lead review and never enrolls it on a later send', async () => {
-    const { start, call, send, id } = await boardDispatch('create', 'build', true);
-    const { workGroup } = await call('lead.group', task);
+    const { start, call, send } = await boardDispatch('create', 'build', true);
     const review = { independentReview: true, prompt: 'Audit' };
-    await expect(start({ ...review, workGroup })).rejects.toThrow(/independentReview/);
+    await expect(start({ ...review, workGroup: 'old' })).rejects.toThrow(/workGroup/);
+    await expect(start({ ...review, target: { kind: 'auto' } })).rejects.toThrow(/independentReview/);
+    await expect(start({ ...review, independentReview: false })).rejects.toThrow(/independentReview/);
     await expect(start({ independentReview: true })).rejects.toThrow(/independentReview/);
     await expect(call('session.fork', { ...review, ownWork: true })).rejects.toThrow(/independentReview/);
     expect(await start(review)).toMatchObject({ promptDispatched: true });
-    expect(await call('lead.group', { sessionId: id })).toEqual({ state: 'review' });
     expect(await call('board.list', {})).toEqual({ boards: [] });
-    await expect(send({ workGroup })).rejects.toThrow(/reviewer/);
     await expect(send({})).rejects.toThrow(/reviewer/);
     expect(sessionPromptMock).toHaveBeenCalledTimes(1);
   });
 
-  it('does not create an empty board or start a goal after an effective agent denial; retries enroll explicitly', async () => {
+  it('does not create an empty board or start a goal after an effective agent denial; retries enroll automatically', async () => {
     const { start, call, send, createSessionGoal } = await boardDispatch('create', 'build', true);
-    const { workGroup } = await call('lead.group', task);
-    expect(await start({ workGroup, prompt: 'Check', agent: 'plan', goal: true })).toMatchObject({ promptDispatched: false, promptError: expect.stringContaining('Board access') });
-    expect((await call('lead.group', task)).boardId).toBeNull();
+    expect(await start({ prompt: 'Check', agent: 'plan', goal: true })).toMatchObject({ promptDispatched: false, promptError: expect.stringContaining('Board access') });
+    expect(await call('board.list', {})).toEqual({ boards: [] });
     expect(createSessionGoal).not.toHaveBeenCalled();
-    await expect(send({})).rejects.toThrow(/workGroup/);
-    expect(await send({ workGroup, agent: 'build' })).toMatchObject({ promptDispatched: true });
+    await expect(send({})).rejects.toThrow(/Board access/);
+    expect(await send({ agent: 'build' })).toMatchObject({ promptDispatched: true });
   });
 
-  it('blocks admission if the group closes during knowledge sync', async () => {
+  it('blocks admission if the board closes during knowledge sync', async () => {
     const { start, call, sync, createSessionGoal } = await boardDispatch('create', 'build', true);
-    const { workGroup } = await call('lead.group', task);
     sync.mockImplementationOnce(async () => {
-      const { boardId } = await call('lead.group', task);
+      const { boards: [{ boardId }] } = await call('board.list', {});
       await call('board.close', { boardId });
       return true;
     });
-    expect(await start({ workGroup, prompt: 'Inspect', goal: true })).toMatchObject({ promptDispatched: false, promptError: expect.stringContaining('Board access') });
-    expect((await call('lead.group', task)).closed).toBe(true);
+    expect(await start({ prompt: 'Inspect', goal: true })).toMatchObject({ promptDispatched: false, promptError: expect.stringContaining('Board access') });
+    expect(await call('board.list', {})).toEqual({ boards: [] });
     expect(createSessionGoal).not.toHaveBeenCalled();
     expect(sessionPromptMock).not.toHaveBeenCalled();
   });
 
-  it('requires a group after Auto picks local and keeps the slot reservation with the board grant', async () => {
+  it('enrolls after Auto picks local and keeps the slot reservation with the board grant', async () => {
     const { boards, owner, call } = await boardDispatch('create', 'build', true);
     const { control, status } = localAuto({ boards });
     const run = input => control.execute('session.create', {
       ownWork: true, model: 'openai/gpt-5.5', prompt: 'Inspect', target: { kind: 'auto' }, returnResult: false, ...input,
     }, '/repo/app', { contextSessionId: owner, boardToolAuthorized: true });
-    await expect(run({})).rejects.toThrow(/workGroup/);
+    await expect(run({ workGroup: 'old' })).rejects.toThrow(/workGroup/);
     expect((await status.readSlots()).free).toBe(1);
-    const { workGroup } = await call('lead.group', task);
-    expect(await run({ workGroup })).toMatchObject({ target: { kind: 'local' }, promptDispatched: true });
-    expect((await call('lead.group', task)).boardId).toEqual(expect.any(String));
+    expect(await run({})).toMatchObject({ target: { kind: 'local' }, promptDispatched: true });
+    expect((await call('board.list', {})).boards).toHaveLength(1);
     expect((await status.readSlots()).free).toBe(0);
   });
 

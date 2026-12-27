@@ -23,8 +23,7 @@ function connect() {
   const call = (session, action, board, id = boardId, options = {}) => service.execute('board.' + action,
     { board, ...(!['create', 'list'].includes(action) && { boardId: id }) }, undefined,
     { contextSessionId: session, boardToolAuthorized: true, ...options });
-  const group = (session, fields = {}, options = {}) => service.execute('lead.group', fields, undefined, { contextSessionId: session, boardToolAuthorized: true, ...options });
-  return { runtime, call, group };
+  return { runtime, call };
 }
 const grant = (sessionId, id) => run(owner, 'grant', { sessionId }, id);
 const topic = (requestId, extra) => ({ channel: 'general', title: 'Timer', body: 'Run 14', requestId, ...extra });
@@ -139,37 +138,35 @@ it('keeps the whole batch and unbatched notices after unfollow, honors later men
 });
 
 const lead = 'ses_lead';
-const task = { title: 'Clock', requestId: 'clock-1' };
-const assign = async (runtime, sessionId, workGroup, contextSessionId = lead) => {
-  const dispatch = await runtime.dispatch('session.send', { sessionId, workGroup }, { contextSessionId, boardToolAuthorized: true });
+const assign = async (runtime, sessionId, contextSessionId = lead) => {
+  const dispatch = await runtime.dispatch('session.send', { sessionId }, { contextSessionId, boardToolAuthorized: true });
   await dispatch.grantBoard(sessionId);
 };
 const markLead = (id, at = 1) => records.set(id, { metadata: { openchamber: { lead: { at } } } });
+const onlyBoard = async (call, session) => {
+  const { boards } = await call(session, 'list');
+  expect(boards).toHaveLength(1);
+  return boards[0];
+};
 
-it('shares one empty board across writers, retries, restart and paging, without mixing owners or Lead generations', async () => {
+it('shares one empty board across concurrent writers, retries and restart, isolating other Leads and later generations', async () => {
   markLead(lead);
   markLead('second');
   const first = connect();
   const second = connect();
-  const [issued, retry] = await Promise.all([first.group(lead, task), second.group(lead, task)]);
-  expect(issued).toEqual(retry);
-  expect(issued.boardId).toBeNull();
   expect((await run(lead, 'list')).boards).toEqual([]);
-  await expect(first.group(lead, { ...task, title: 'Other' })).rejects.toMatchObject({ statusCode: 409 });
-  for (const options of [{ contextPoolFence: 'f' }, { startedByExtension: 'ext' }, { boardToolAuthorized: false }, { hubCaller: {} }]) {
-    await expect(first.group(lead, task, options)).rejects.toMatchObject({ statusCode: 403 });
-  }
-  for (const id of ['a', 'b', 'c']) records.set(id, child(lead));
-  const { workGroup } = issued;
-  await Promise.all([assign(first.runtime, 'a', workGroup), assign(second.runtime, 'b', workGroup)]);
-  const { boardId: board } = await first.group(lead, task);
-  expect((await run(lead, 'list')).boards).toHaveLength(1);
+  await expect(run(lead, 'create', { title: 'Another' })).rejects.toThrow(/automatically/);
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'fresh']) records.set(id, child(lead));
+  records.set('other', child('second'));
+  const prepare = (runtime, sessionId) => runtime.dispatch('session.send', { sessionId }, { contextSessionId: lead, boardToolAuthorized: true });
+  await Promise.all([assign(first.runtime, 'a'), assign(second.runtime, 'b'), assign(second.runtime, 'other', 'second')]);
+  const { boardId: board } = await onlyBoard(run, lead);
+  expect((await onlyBoard(run, 'other')).boardId).not.toBe(board);
   expect((await run('a', 'members', {}, board)).members.map(m => m.sessionId).sort()).toEqual(['a', 'b', lead]);
   expect((await run('b', 'topics', {}, board)).posts).toEqual([]);
   await expect(run(lead, 'grant', { sessionId: 'c' }, board)).rejects.toMatchObject({ statusCode: 403 });
-  await expect(first.group('second', { sessionId: 'a' })).rejects.toMatchObject({ statusCode: 403 });
-  await expect(assign(second.runtime, 'c', workGroup, 'second')).rejects.toMatchObject({ statusCode: 403 });
-  expect((await first.group('second', task)).workGroup).not.toBe(workGroup);
+  await expect(run('second', 'members', {}, board)).rejects.toMatchObject({ statusCode: 403 });
+  await expect(assign(second.runtime, 'c', 'second')).rejects.toMatchObject({ statusCode: 403 });
   await run('a', 'subscribe', { channel: 'general' }, board);
   await run('b', 'post', topic('observed'), board);
   const batch = await run('a', 'inbox', {}, board);
@@ -177,25 +174,63 @@ it('shares one empty board across writers, retries, restart and paging, without 
   second.runtime.close();
   boards.close();
   const next = connect();
-  expect(await next.group(lead, task)).toEqual({ ...issued, boardId: board });
   await assign(next.runtime, 'a');
+  await assign(next.runtime, 'c');
   expect(await next.call('a', 'inbox', {}, board)).toEqual(batch);
-  for (let i = 0; i < 20; i++) await next.group(lead, { ...task, requestId: `p${i}` });
-  const page = await next.group(lead);
-  expect(page.groups).toHaveLength(20);
-  expect((await next.group(lead, { before: page.nextBefore })).groups).toEqual([{ ...issued, boardId: board }]);
-  const pending = await next.runtime.dispatch('session.send', { sessionId: 'c', workGroup }, { contextSessionId: lead, boardToolAuthorized: true });
+  expect((await next.call('c', 'topics', {}, board)).posts).toHaveLength(1);
+  const pending = await prepare(next.runtime, 'd');
   await next.call(lead, 'close', {}, board);
-  await expect(pending.grantBoard('c')).rejects.toMatchObject({ statusCode: 403 });
+  await expect(pending.grantBoard('d')).rejects.toMatchObject({ statusCode: 403 });
   await expect(assign(next.runtime, 'a')).rejects.toThrow(/retired/);
-  expect(await next.group(lead, task)).toMatchObject({ closed: true, workGroup });
+  expect(await next.call(lead, 'list')).toEqual({ boards: [] });
+  const early = await prepare(next.runtime, 'e');
+  await assign(next.runtime, 'd');
+  const reopened = await onlyBoard(next.call, lead);
+  expect(reopened.boardId).not.toBe(board);
+  expect((await next.call('d', 'topics', {}, reopened.boardId)).posts).toEqual([]);
+  await expect(pending.grantBoard('d')).rejects.toMatchObject({ statusCode: 403 });
+  await expect(assign(next.runtime, 'a')).rejects.toThrow(/retired/);
   markLead(lead, 2);
-  expect((await next.group(lead)).groups).toEqual([]);
-  expect((await next.group(lead, task)).workGroup).not.toBe(workGroup);
-  await expect(assign(next.runtime, 'c', page.groups[0].workGroup)).rejects.toMatchObject({ statusCode: 403 });
+  await expect(early.grantBoard('e')).rejects.toMatchObject({ statusCode: 403 });
+  await expect(assign(next.runtime, 'd')).rejects.toThrow(/retired/);
+  await assign(next.runtime, 'fresh');
+  expect((await onlyBoard(next.call, 'fresh')).boardId).not.toBe(reopened.boardId);
+  await expect(next.call('fresh', 'members', {}, reopened.boardId)).rejects.toMatchObject({ statusCode: 403 });
 });
 
-it('rolls back the group and owner rows on failed enrollment and preserves v10 child pins and inboxes on upgrade', async () => {
+it('leaves v11 task boards, unused keys and blind reviews separate from new collaborators', async () => {
+  const old = [boardId, (await run(owner, 'create', { title: 'Lead collaborators' })).boardId];
+  for (const [i, session] of ['one', 'two'].entries()) {
+    await grant(session, old[i]);
+    await run(session, 'post', topic(session), old[i]);
+  }
+  boards.close();
+  const db = openOrchestrator(dir);
+  for (const [i, board] of old.entries()) db.run('INSERT INTO board_groups VALUES(?,?,?,?,?,?,0)', [randomUUID(), owner, 1, i ? 'default' : 'lead', 'Lead collaborators', board]);
+  db.run('INSERT INTO board_groups VALUES(?,?,?,?,?,NULL,0)', [randomUUID(), owner, 1, 'unused', 'Unused']);
+  db.run('INSERT INTO board_reviewers VALUES(?)', ['late']);
+  db.close();
+  markLead(owner);
+  const { runtime, call } = connect();
+  await expect(assign(runtime, 'late', owner)).rejects.toThrow(/reviewer/);
+  for (const [i, session] of ['one', 'two'].entries()) {
+    await assign(runtime, session, owner);
+    expect((await onlyBoard(call, session)).boardId).toBe(old[i]);
+    expect((await call(session, 'topics', {}, old[i])).posts).toHaveLength(1);
+    await expect(call(session, 'topics', {}, old[1 - i])).rejects.toMatchObject({ statusCode: 403 });
+  }
+  expect((await call(owner, 'list')).boards).toHaveLength(2);
+  await assign(runtime, 'three', owner);
+  const shared = await onlyBoard(call, 'three');
+  expect(old).not.toContain(shared.boardId);
+  expect(shared.newest).toBe(0);
+  await call(owner, 'close', {}, old[0]);
+  await expect(assign(runtime, 'one', owner)).rejects.toThrow(/retired/);
+  await assign(runtime, 'three', owner);
+  expect(await onlyBoard(call, 'three')).toEqual(shared);
+});
+
+it('rolls back the default board and owner rows on failed enrollment and preserves v10 child pins and inboxes on upgrade', async () => {
   await grant('one');
   await run('one', 'subscribe', { channel: 'general' });
   await run(owner, 'post', topic('old'));
@@ -206,42 +241,40 @@ it('rolls back the group and owner rows on failed enrollment and preserves v10 c
   old.close();
   const next = connect();
   markLead(owner);
-  const { workGroup } = await next.group(owner, task);
-  await assign(next.runtime, 'one', undefined, owner);
-  expect(await next.group(owner, { sessionId: 'one' })).toMatchObject({ state: 'active', boardId, workGroup: null });
+  await assign(next.runtime, 'one', owner);
+  expect((await onlyBoard(next.call, 'one')).boardId).toBe(boardId);
   expect(await next.call('one', 'inbox')).toEqual(inbox);
-  await expect(assign(next.runtime, 'one', workGroup, owner)).rejects.toThrow(/different workGroup/);
   await expect(next.call(owner, 'grant', { sessionId: 'two' })).rejects.toMatchObject({ statusCode: 403 });
   const db = openOrchestrator(dir);
   close.push(() => db.close());
   expect(db.get('PRAGMA user_version').user_version).toBe(11);
   db.exec("CREATE TRIGGER refuse BEFORE INSERT ON board_children BEGIN SELECT RAISE(ABORT,'no space'); END");
-  await expect(assign(next.runtime, 'two', workGroup, owner)).rejects.toThrow(/no space/);
-  expect((await next.group(owner, task)).boardId).toBeNull();
+  await expect(assign(next.runtime, 'two', owner)).rejects.toThrow(/no space/);
+  expect(db.all('SELECT * FROM board_groups')).toEqual([]);
   expect((await next.call(owner, 'list')).boards).toHaveLength(1);
   db.exec('DROP TRIGGER refuse');
-  await assign(next.runtime, 'two', workGroup, owner);
+  await assign(next.runtime, 'two', owner);
   next.runtime.retire('two');
-  await expect(assign(next.runtime, 'two', workGroup, owner)).rejects.toThrow(/retired/);
+  await expect(assign(next.runtime, 'two', owner)).rejects.toThrow(/retired/);
   next.runtime.retire(owner, true);
   expect(db.all('SELECT * FROM board_groups')).toEqual([]);
 });
 
 it('requires a live Lead throughout admission and blocks manual grants even after the Lead role ends', async () => {
   markLead(owner);
-  const { group, runtime } = connect();
-  const { workGroup } = await group(owner, task);
+  const { runtime } = connect();
   const options = { contextSessionId: owner, boardToolAuthorized: true };
-  const request = { workGroup, ownWork: true, prompt: 'Inspect' };
+  const request = { ownWork: true, prompt: 'Inspect' };
   await expect(runtime.dispatch('session.create', request, { ...options, boardToolAuthorized: false })).rejects.toMatchObject({ statusCode: 403 });
   await expect(runtime.dispatch('session.create', { ownWork: true, boardId }, options)).rejects.toMatchObject({ statusCode: 403 });
   await expect(runtime.dispatch('session.create', request, { ...options, startedByExtension: 'ext' })).rejects.toMatchObject({ statusCode: 403 });
+  await expect(runtime.dispatch('session.create', request, { ...options, contextPoolFence: 'f' })).rejects.toMatchObject({ statusCode: 403 });
   const start = await runtime.dispatch('session.create', request, options);
   const review = await runtime.dispatch('session.create', { ownWork: true, independentReview: true, prompt: 'Audit' }, options);
   await review.beforePrompt('two');
   const { check } = await start.grantBoard('one');
   check();
-  const shared = (await group(owner, task)).boardId;
+  const shared = (await onlyBoard(run, 'one')).boardId;
   const previous = records.get(owner).metadata;
   records.delete(owner);
   runtime.changed(owner, previous, {});
@@ -316,18 +349,16 @@ it('pages only boards of the active identity across Lead handover, takeover and 
   const batch = await run(owner, 'inbox');
   const ids = [boardId];
   for (let i = 0; i < 21; i++) ids.push((await run(owner, 'create', { title: `Private ${i}` })).boardId);
-  const { group } = connect();
-  const { workGroup } = await group(lead, task);
   await adopt();
   await expect(run(owner, 'inbox')).rejects.toMatchObject({ statusCode: 403 });
   await expect(run('one', 'topics')).rejects.toMatchObject({ statusCode: 403 });
   await expect(run(lead, 'topics')).rejects.toMatchObject({ statusCode: 403 });
-  const join = () => assign(boards, owner, workGroup);
+  const join = () => assign(boards, owner);
   await join();
-  const { memberId, boardId: shared } = await group(lead, { sessionId: owner });
+  const { memberId, boardId: shared } = await onlyBoard(run, owner);
   await run(owner, 'subscribe', { channel: 'general' }, shared);
   await run(lead, 'post', topic('shared'), shared);
-  expect(await run(owner, 'list')).toEqual({ boards: [{ boardId: shared, memberId, title: task.title, newest: 1, owner: false }] });
+  expect(await run(owner, 'list')).toEqual({ boards: [{ boardId: shared, memberId, title: 'Lead collaborators', newest: 1, owner: false }] });
   expect(await run(owner, 'list', { after: shared })).toEqual({ boards: [] });
   expect(await boards.context(owner, 'build')).toMatchObject({ more: false, boards: [{ boardId: shared, pending: [{ postId: 1 }] }] });
   await release();
@@ -345,7 +376,7 @@ it('pages only boards of the active identity across Lead handover, takeover and 
   await expect(join()).rejects.toThrow(/retired/);
   await expect(run(lead, 'grant', { sessionId: owner }, shared)).rejects.toMatchObject({ statusCode: 403 });
   await expect(run(owner, 'inbox', {}, shared)).rejects.toMatchObject({ statusCode: 403 });
-  expect(await group(lead, { sessionId: owner })).toEqual({ state: 'retired' });
+  expect((await run(lead, 'members', {}, shared)).members.map(m => m.sessionId)).toEqual([lead]);
 });
 
 it.each(['close', 'archive', 'delete'])('does not restore a retired board after takeover: %s', async reason => {

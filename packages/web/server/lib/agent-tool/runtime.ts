@@ -158,7 +158,7 @@ const ALL_PARAMETER_PROPERTIES = {
   goal: { type: 'boolean', description: 'Goal Mode; requires prompt. Only when the user explicitly asks' },
   goalTokenBudget: { type: 'integer', minimum: 1000, maximum: 100_000_000, description: 'Requires goal' },
   returnResult: { type: 'boolean', description: 'Return this prompt’s result under your Watch policy. On by default for ownWork creation with a prompt, required for an ownWork fork. False skips new registration where optional. Use watch.start to reduce noise.' },
-  ownWork: { type: 'boolean', description: 'Nest a worker here. session.create starts fresh; session.fork inherits your settled history. You handle user questions. Once registered, reports continue across turns. Omit for user chats.' },
+  ownWork: { type: 'boolean', description: 'Nest a worker here. session.create starts fresh; session.fork inherits your settled history. Local Lead collaborators share a board across tasks. You handle user questions. Registered reports continue across turns. Omit for user chats.' },
   lead: { type: 'boolean', description: 'session.create: start a lead to own an ongoing goal. Only when the user asks for a lead; not with ownWork' },
   lastAssistant: { type: 'boolean', description: 'Only the last assistant message' },
   limit: { type: 'integer', minimum: 1, description: 'Default 10' },

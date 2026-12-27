@@ -46,8 +46,11 @@ thread activity and recording notices commit together. Squad grants follow
 the canonical queue in its own transaction. Triggers retire notices on
 revocation and remove discussions with a deleted board or squad.
 
-Version 11 adds `board_groups` and `board_reviewers`. A group key is unique
-per owner, Lead mark and request ID. The first local enrollment writes the
-board, group link, channel and both grants under one immediate lock.
-Existing board pins, subscriptions and batches stay in place. No migration
-assigns children to groups. Keep reviewer pins until child deletion.
+Version 11 adds `board_groups` and `board_reviewers`. The empty request key,
+which earlier versions rejected, reserves one default board per owner and
+Lead mark. The first local enrollment writes that row, the board, channel
+and both grants under one immediate lock. The row ID starts as `lead:<mark>:<owner>`.
+After closure the closed board ID becomes the next row ID. This lets concurrent
+dispatches agree on a new board and rejects stale grants across closure.
+Old task rows have nonempty keys. Their pins, subscriptions and batches
+stay separate. Keep reviewer pins until child deletion.

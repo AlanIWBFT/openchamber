@@ -215,9 +215,9 @@ requests one follow-up, so a newly completed turn is not lost.
 
 ### Directions and team statistics: attribution
 
-Before local ownWork dispatch, use `lead.group {title,requestId}` once per
-collaborative task. `workGroup` scopes sharing independently of progress
-links. An independent review needs a clean `session.create` with
+Local ownWork collaborators share one board across tasks for the current
+Lead mark. A direction attributes progress only. Use topics and subscriptions
+to follow relevant evidence. An independent review needs a clean `session.create` with
 `independentReview:true`. For retries, existing children and termination,
 see [local boards](../boards/DOCUMENTATION.md).
 

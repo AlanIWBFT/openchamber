@@ -18,7 +18,7 @@ This module owns server-side session creation, dispatch, forking, archive and me
   write paths notify the board runtime after OpenCode accepts a change of
   parent. See [board ownership](../boards/DOCUMENTATION.md).
 
-- A Lead dispatch with a group grant fits a goal in memory and checks live
+- A Lead dispatch with a board grant fits a goal in memory and checks live
   permissions again before submitting the prompt. `dispatch-goal.ts` commits
   the draft only after a queued message ID, under the metadata write queue.
   It checks the grant, direct owner and previous goal inside that decision.

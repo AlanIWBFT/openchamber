@@ -15,7 +15,7 @@ import { parseScheduledCommandPrompt } from '../scheduled-tasks/runtime.js';
 import { childOwnerOf } from '../session-lineage.js';
 import { leadMarkSchema } from '../session-lead/metadata.js';
 import type { CreateOptions } from '../openchamber-sessions/create-session.js';
-import { enroll, groupAction, groupForDispatch } from './groups.js';
+import { enroll, planDispatch } from './groups.js';
 import { asNonEmptyString, isRecord } from '../shared/object-guards.js';
 import { isSpaceDirectory } from '../upstreams/remote-directory.js';
 import { denied, grantChild, invalid, invalidateOwnership, memberships, memberSchema, openBoard, retireSession, type Member } from './membership.js';
@@ -147,18 +147,17 @@ export function createBoards(dependencies: Dependencies) {
   }
   async function dispatch(action: string, input: ControlInput, options: ControlOptions, owned = true): Promise<CreateOptions | undefined> {
     const owner = options.contextSessionId;
-    const specified = input.workGroup !== undefined || input.independentReview !== undefined;
     const caller = owner && owned && !options.hubCaller && local() ? await client().session.get({ sessionID: owner }) : undefined;
     if (!owner || !caller || !leadMark(caller.metadata)) {
-      if (specified) throw denied();
+      if (input.independentReview !== undefined) throw denied();
       return;
     }
     if (!options.boardToolAuthorized || options.startedByExtension || options.contextPoolFence || input.boardId !== undefined) throw denied();
     const lead = await leadOwner(owner, caller);
     if (parseScheduledCommandPrompt(asNonEmptyString(input.prompt) ?? undefined)) throw invalid('Use a plain task description for Lead work. A slash command can switch agents.');
     if (input.independentReview !== undefined) {
-      if (input.independentReview !== true || input.workGroup !== undefined || action !== 'session.create' || !asNonEmptyString(input.prompt)) {
-        throw invalid('independentReview:true requires a fresh ownWork create with a prompt and no workGroup');
+      if (input.independentReview !== true || action !== 'session.create' || !asNonEmptyString(input.prompt)) {
+        throw invalid('independentReview:true requires a fresh local ownWork create with a prompt');
       }
       return { beforePrompt: id => dependencies.runForSession(id, async () => {
         const record = await client().session.get({ sessionID: id });
@@ -170,9 +169,8 @@ export function createBoards(dependencies: Dependencies) {
         });
       }) };
     }
-    const workGroup = input.workGroup === undefined ? undefined : parse(z.uuid(), input.workGroup);
     const target = action === 'session.send' ? asNonEmptyString(input.sessionId) : null;
-    const plan = groupForDispatch(open(), lead, workGroup, target ?? undefined);
+    const plan = planDispatch(open(), lead, target ?? undefined);
     const verify = async (id: string, pending: boolean, agent?: string) => {
       const [identity, currentLead] = await Promise.all([live(id, agent), leadOwner(owner)]);
       if (currentLead.mark !== lead.mark || !direct(identity, owner, pending)) throw denied();
@@ -181,7 +179,7 @@ export function createBoards(dependencies: Dependencies) {
       ...(target && {
         selectForSend: (agent, apply) => dependencies.runForSession(target, async () => {
           await verify(target, false, agent);
-          groupForDispatch(open(), lead, workGroup, target);
+          plan(target);
           await apply();
         }),
       }),
@@ -194,16 +192,11 @@ export function createBoards(dependencies: Dependencies) {
   async function prepare(action: string, input: ControlInput, options: ControlOptions) {
     const caller = options.contextSessionId;
     if (!caller || options.hubCaller || options.startedByExtension || !options.boardToolAuthorized || !local()) throw denied();
-    if (action === 'lead.group') {
-      if (input.target !== undefined || options.contextPoolFence || input.boardId !== undefined) throw denied();
-      const lead = await leadOwner(caller);
-      if (input.sessionId !== undefined && !direct(await live(parse(text(128), input.sessionId)), caller)) throw denied();
-      return { result: groupAction(open(), lead, input) };
-    }
-    if (input.workGroup !== undefined || input.independentReview !== undefined) {
-      if (input.boardId !== undefined || !(action === 'session.send' || (input.ownWork === true && (action === 'session.create' || action === 'session.fork')))) throw denied();
-      if (input.target !== undefined && !z.strictObject({ kind: z.enum(['local', 'auto']) }).safeParse(input.target).success) throw denied();
-      if (input.independentReview !== undefined && isRecord(input.target) && input.target.kind === 'auto') throw invalid('Start independent reviews locally');
+    if (input.independentReview !== undefined) {
+      if (input.boardId !== undefined || input.ownWork !== true || action !== 'session.create' ||
+          (input.target !== undefined && !z.strictObject({ kind: z.literal('local') }).safeParse(input.target).success)) {
+        throw invalid('independentReview:true requires a fresh local ownWork create with a prompt');
+      }
       return {};
     }
     if (action.startsWith('board.')) {
@@ -230,7 +223,7 @@ export function createBoards(dependencies: Dependencies) {
       if (input.boardId !== undefined || fence) throw denied();
       const { title } = parse(z.strictObject({ title: text(120) }), input.board);
       const [lead] = await Promise.all([primary(session), gate.assertOn(action)]);
-      if (lead) throw invalid('Use lead.group to start collaborative work');
+      if (lead) throw invalid('Local Lead collaborators share a board automatically. Use board.list after dispatch.');
       const boardId = `board_${randomUUID()}`;
       db.transaction(() => openBoard(db, boardId, session, title));
       return { boardId };
@@ -304,6 +297,6 @@ export function createBoards(dependencies: Dependencies) {
 export type Boards = ReturnType<typeof createBoards>;
 
 export function usesBoard(action: string, input: ControlInput) {
-  return action.startsWith('board.') || action === 'lead.group' || input.boardId !== undefined || input.workGroup !== undefined || input.independentReview !== undefined ||
+  return action.startsWith('board.') || input.boardId !== undefined || input.independentReview !== undefined ||
     ((action === 'squad.create' || action === 'squad.configure') && isRecord(input.squad) && input.squad.board !== undefined);
 }

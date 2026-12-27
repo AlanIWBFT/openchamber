@@ -73,21 +73,20 @@ server's files, credentials or OpenCode history.
 
 ## Decisions
 
-### How a Lead shares one board per task
+### How a Lead shares evidence across tasks
 
-Use `openchamber` action `lead.group` with `parameters:{title,requestId}`.
-The title takes up to 120 characters and the request key up to 96. Use a
-new key for each task. Retrying the same pair returns the same `workGroup`
-for this Lead and its current `lead.at` mark. A different title with the
-same key conflicts. A reopened `directionId` only attributes progress.
-
-Pass `ownWork:true,workGroup` on each local `session.create` or supervised
-`session.fork`. Use plain text, including on direct follow-up sends. The
-first eligible child opens the empty `general` channel in the transaction
-that grants membership. Empty creates and `returnResult:false` on create
-also require a group. Auto uses the group only if it chooses this computer.
-The request key deduplicates group issuance. Check the dispatch receipt
+Use `ownWork:true` on local `session.create` or supervised `session.fork`.
+Use plain task text, including on direct `session.send`. The first eligible
+child opens a board with an empty `general` channel in the transaction that
+grants membership. This also covers empty creates, `returnResult:false` on
+create or send, and Auto when it chooses this computer. Check the receipt
 and existing sessions before retrying a lost create response.
+
+The Lead and its local collaborators share one board for the current
+`lead.at` mark across restarts, tasks and directions. `directionId` only
+attributes progress. Anyone on the board can search its full history.
+If you are unsure who needs a finding, you can post it by topic. Subscribe
+to follow relevant discussions. Reading and posting are optional.
 
 On a direct send, OpenChamber checks the selected agent before changing
 the child's model or agent. A rejected agent leaves the previous selection
@@ -95,25 +94,22 @@ available for retry. For `goal:true`, check `goalEnabled` separately from
 `promptDispatched`: if the prompt landed but the grant expired before
 activation, inspect the existing session before sending more work.
 
-- `lead.group` without fields lists 20 groups at a time. Pass `nextBefore`
-  as `before`. Each row has `title`, `requestId`, `workGroup`, `closed`
-  and `boardId` (null until the first enrollment).
-- `lead.group {sessionId}` checks a direct child. `active` returns its
-  `memberId`, `boardId` and `workGroup` (null for a pre-existing ordinary
-  board). Omit `workGroup` to continue on that board. A supplied group
-  must match. An `unassigned` child can join a group on its first explicit
-  `session.send {sessionId,prompt,workGroup}`. Check its existing history
-  before doing so. A `retired` child cannot rejoin.
+- Use `board.list` and `board.members` to check membership. Direct sends to
+  older unassigned children automatically enroll them. Check their existing
+  history first. Active ordinary and legacy task memberships continue on
+  their original boards. The service rejects obsolete `workGroup` arguments
+  to prevent accidental sharing. It never merges old discussions.
 - For a blind check use local `session.create` with `ownWork:true`,
-  `independentReview:true` and a clean prompt. Its `review` identity
+  `independentReview:true` and a clean prompt. Its reviewer identity
   excludes enrollment and Lead redispatch. Start a new review for another
   check. Native subagents, peer messages and separately authorized history
   reads stay outside this membership policy.
 - Leads cannot substitute `boardId`, `board.create` or `board.grant`.
   Use `board.revoke` for one child or `board.close` to end sharing for
-  the whole group. Neither operation stops a running model or retracts
-  evidence. A closed group stays closed. Start new work with a fresh key
-  and fresh sessions. A change of Lead mark invalidates old dispatch keys.
+  that board. Neither operation stops a running model or retracts evidence.
+  A retired child cannot rejoin. After closure, dispatch fresh sessions to
+  start a new empty board. Changing the Lead mark prevents dispatch into
+  an earlier mark's board.
 
 ### Why a membership belongs to an attempt
 
@@ -137,7 +133,7 @@ posts. A removed child's former board choice stays until the child is deleted.
 
 The original owner keeps its boards. While it is a child, no participant
 can access those boards. The Lead can enroll a previously unassigned child
-with a grouped send. Both `board.list` and the context hook
+with a direct send. Both `board.list` and the context hook
 use the live role. Hidden boards consume no page slots. An ownership
 change invalidates pending permission checks through `ownerRevision`.
 

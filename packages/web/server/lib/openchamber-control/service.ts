@@ -20,6 +20,7 @@ import { createRemoteChildren, NOT_REMOTE, type MachineWork } from './remote-chi
 import { HOLDER_AGENT_ACTIONS, TARGETED_AGENT_ACTIONS } from '../nodes/agent-actions.js';
 import { createAgentToolGate } from './agent-tool-gate.js';
 import { usesBoard, type Boards } from '../boards/runtime.js';
+import { obsoleteGroupError } from '../boards/actions.js';
 import { createWaitingOn } from './waiting-on.js';
 import { createWorkNamer } from '../openchamber-sessions/work-naming.js';
 import { CHATS_SCOPE_PUBLIC_ID } from '../scheduled-tasks/chats-scope.js';
@@ -556,10 +557,8 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     assertSessionActionExistingBranch(action, input);
     const { sessionID, parentSessionID, ownWork } = dispatchSessions(action, input, contextSessionId);
     const { boards } = dependencies;
-    if (ownWork && boards) {
-      const group = await boards.dispatch(action, input, options);
-      if (group) placement = { ...placement, ...group };
-    }
+    const admission = ownWork && await boards?.dispatch(action, input, options);
+    if (admission) placement = { ...placement, ...admission };
     const returnResult = input.returnResult === true
       || (ownWork && input.returnResult === undefined && input.wait !== true && Boolean(dispatchResults) && Boolean(asNonEmptyString(input.prompt)));
     let delivery = returnResult ? assertReturnResult(action, input, parentSessionID) : null;
@@ -827,6 +826,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const worker = createWorkerGate(poolRuntime);
   const execute = async (action: string, input: ControlInput = {}, contextDirectory?: ControlInput['directory'], options: ControlOptions = {}) => {
     await worker.assertAllowed(action, options);
+    if ('workGroup' in input) throw new OpenChamberControlError(obsoleteGroupError, 400);
     let placement: SessionCreateOptions | undefined;
     if (usesBoard(action, input)) {
       if (!dependencies.boards) throw new OpenChamberControlError('Local boards are unavailable', 403);

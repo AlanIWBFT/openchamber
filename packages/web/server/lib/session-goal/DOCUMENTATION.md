@@ -133,7 +133,7 @@ before touching the filesystem). Rationale: metadata rides every
   OpenCode directly, so both implementations exist. `/btw` forks drop the goal
   with the rest of the inherited namespace.
 
-### Goals on Lead group dispatches
+### Goals on Lead dispatches with board access
 
 The session service requests `stageUntilQueued` for a local Lead dispatch
 guarded by a board membership. The fitted objective stays in memory while

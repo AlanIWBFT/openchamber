@@ -103,9 +103,7 @@ export interface SessionPayload {
 }
 
 export interface ControlInput {
-  workGroup?: unknown;
   independentReview?: unknown;
-  requestId?: unknown;
   boardId?: unknown;
   board?: unknown;
   poolId?: unknown;
