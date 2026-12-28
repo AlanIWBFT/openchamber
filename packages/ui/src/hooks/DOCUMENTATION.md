@@ -16,6 +16,7 @@ A hook here owns the lifetime of what it subscribes to. Mechanics that another m
 
 ### Session activity and queued sends
 
+- `useLeadDraft` locks Chat and Overview together during a decision send. `sendingKeys` lists the question revisions in that send so only those steps show progress. An empty list locks a suggestions-only send; an absent list releases the lock.
 - A pending permission or a form that still holds the turn makes a session idle, so the send button stays a send and the user can supersede the prompt. A form whose tool call has ended holds nothing, and the turn keeps Stop and Queue.
 - The trailing assistant message is a transient fallback only until the directory's status snapshot arrives. OpenCode lists only running sessions, so once the snapshot has landed an omitted status means idle. A turn OpenCode was stopped under keeps its assistant message incomplete forever, and must not read as busy.
 - A running background subagent does not hold the prompt queue: the parent session is idle and accepts a prompt, as the server queue does.

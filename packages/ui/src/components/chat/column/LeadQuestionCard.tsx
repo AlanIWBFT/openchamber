@@ -11,7 +11,7 @@ import type { LeadQuestion } from '@/lib/sessionLead';
 import { cn } from '@/lib/utils';
 import type { QuestionDraft } from './leadDigestDraft';
 
-const Prose: React.FC<{ text: string; muted?: boolean }> = ({ text, muted = false }) => (
+export const LeadQuestionProse: React.FC<{ text: string; muted?: boolean }> = ({ text, muted = false }) => (
   <SimpleMarkdownRenderer
     content={text}
     className={cn('typography-meta [&_p]:my-0', muted ? 'text-muted-foreground' : 'text-foreground')}
@@ -103,10 +103,10 @@ export const LeadQuestionCard: React.FC<{
           {origin ? `${t('chat.leadDigest.question.from', { session: origin })} · ${age}` : age}
         </div>
       </div>
-      {item.question ? <Prose text={item.question} /> : null}
+      {item.question ? <LeadQuestionProse text={item.question} /> : null}
       {hasDetails ? (
         <div id={detailsId} hidden={!detailsOpen} className="flex flex-col gap-1.5">
-          {item.about ? <Prose text={item.about} muted /> : null}
+          {item.about ? <LeadQuestionProse text={item.about} muted /> : null}
           {effects.length > 0 ? (
             <dl className="m-0 flex flex-col gap-0.5 typography-meta">
               {effects.map((option) => (
@@ -127,6 +127,7 @@ export const LeadQuestionCard: React.FC<{
           disabled={disabled}
           rows={1}
           autoFocus={noteOpened}
+          onFocus={() => setNoteOpened(false)}
           onChange={(event) => onNote(event.target.value)}
         />
       ) : null}
@@ -136,7 +137,8 @@ export const LeadQuestionCard: React.FC<{
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant={draft?.pick === option.label ? 'default' : 'outline'}
+              aria-pressed={draft?.pick ? draft.pick === option.label : undefined}
               className="h-auto min-h-7 w-fit max-w-full whitespace-normal py-1 text-start typography-meta"
               disabled={disabled}
               onClick={() => onPick(option.label)}

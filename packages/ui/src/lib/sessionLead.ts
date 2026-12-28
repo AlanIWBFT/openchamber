@@ -7,6 +7,8 @@ import type { Metadata, Session } from '@/lib/opencode/model';
 const optionSchema = z.object({ label: z.string(), effect: z.string().optional().catch(undefined) });
 
 const questionSchema = z.object({
+  messageId: z.string().min(1).optional().catch(undefined),
+  messageIndex: z.number().int().nonnegative().optional().catch(undefined),
   id: z.string().min(1),
   title: z.string(),
   about: z.string().catch(''),
@@ -83,6 +85,7 @@ const DISMISSED_LIMIT = 20;
 export const LEAD_ANSWER_METADATA_KEY = 'openchamberLeadAnswer';
 
 const answerSchema = z.object({
+  card: questionSchema.optional().catch(undefined),
   id: z.string().optional(),
   at: z.number().finite().optional(),
   question: z.string(),
@@ -147,6 +150,8 @@ export const getLeadAvatar = (session: Session | null | undefined): SessionLeadA
 };
 
 export const answeredQuestionKey = ({ id, at }: Pick<LeadQuestion, 'id' | 'at'>): string => `${id}@${at}`;
+
+export const getLeadQuestions = (session?: Pick<Session, 'metadata' | 'parentID'>) => readSessionLead(session)?.digest?.questions;
 
 const sameText = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
 

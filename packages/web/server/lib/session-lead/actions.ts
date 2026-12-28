@@ -222,7 +222,8 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
       const stored = readLead(current);
       if (!stored || stored.at !== lead?.at) return null;
       previous = stored.digest;
-      const applied = applyDigestChanges(stored, parsed.changes, now());
+      const pending = stored.answered?.length ? journal?.pendingRevisions(session.id) : undefined;
+      const applied = applyDigestChanges(stored, parsed.changes, now(), messageId, pending);
       outcome.applied = applied;
       return 'error' in applied ? null : digestPatch(applied);
     }, session.directory);
@@ -244,7 +245,7 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
     const saved: SavedDigest = {
       sessionId: session.id,
       saved: true,
-      questions: written.digest.questions.map(({ id }) => id),
+      questions: written.openQuestions,
       tracks: written.digest.tracks.map(({ id }) => id),
       news: written.digest.news.length,
     };

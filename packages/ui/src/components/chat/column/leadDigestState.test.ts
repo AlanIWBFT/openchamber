@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import type { Message } from '@/lib/opencode/model';
 import type { LeadQuestion } from '@/lib/sessionLead';
-import { EMPTY_DIGEST_DRAFT, keepDigestItems, sendsOnLastChoice, type DigestDraft } from './leadDigestDraft';
+import { EMPTY_DIGEST_DRAFT, keepDigestItems, sendsOnLastChoice, type DigestDraft, type QuestionDraft } from './leadDigestDraft';
 import { readLeadReplies } from './leadReplies';
 import { carryMessageFold, leadHistory } from '@/sync/message-fold';
 import { trackState } from './leadTracks';
@@ -77,11 +77,13 @@ describe('digest draft', () => {
   });
 
   test('the last choice sends once every open card has a pick or a note-only answer and every suggestion a decision', () => {
-    const second = (answer: { pick?: string; note: string; noteOpen?: boolean; noteOnly?: boolean }) => ({ answers: new Map([['a@1', { pick: 'Yes', note: '' }], ['b@1', answer]]), suggestions: new Map([['CI', true]]) });
+    const second = (answer: QuestionDraft) => ({ answers: new Map([['a@1', { pick: 'Yes', note: '' }], ['b@1', answer]]), suggestions: new Map([['CI', true]]) });
     expect(sendsOnLastChoice(second({ pick: 'No', note: 'and keep docs' }), ['a@1', 'b@1'], ['CI'])).toBe(true);
     expect(sendsOnLastChoice(second({ note: 'skip it', noteOnly: true }), ['a@1', 'b@1'], ['CI'])).toBe(true);
     expect(sendsOnLastChoice(second({ note: 'still typing', noteOpen: true }), ['a@1', 'b@1'], ['CI'])).toBe(false);
     expect(sendsOnLastChoice(second({ pick: 'No', note: '' }), ['a@1', 'b@1'], ['CI', 'Docs'])).toBe(false);
+    expect(sendsOnLastChoice(second({ pick: 'No', note: '', explicitSend: true }), ['a@1', 'b@1'], ['CI'])).toBe(false);
+    expect(sendsOnLastChoice(second({ note: 'only this', noteOnly: true, explicitSend: true }), ['a@1', 'b@1'], ['CI'])).toBe(false);
   });
 });
 

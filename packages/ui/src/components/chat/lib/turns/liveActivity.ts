@@ -1,5 +1,6 @@
 import { isInvisibleText } from '@/lib/invisibleText';
 import { isLeadProjection, keepsLeadPages } from '@/lib/leadConversation';
+import { readLeadCards } from '@/lib/leadQuestionParts';
 import { getLastConversationRecord, type TextPart, type ToolPart } from '@/lib/opencode/model';
 import { isShownInPlace, openChamberToolCall, renderedPage } from '@/lib/opencode/tools';
 import { isSessionNoticePart } from '@/lib/opencode/session-notices';
@@ -30,7 +31,7 @@ export function getLiveFinalMessage(messages: readonly ChatMessageEntry[]): Chat
 export function hasLiveActivity(turn: TurnRecord, showReasoning: boolean): boolean {
     if (turn.assistantMessages.length === 1 && isLeadProjection(turn.assistantMessages[0].info)) return false;
     return turn.activityParts.some((activity) => (
-        (activity.part.type === 'tool' && !isStandaloneTool(activity.part.tool) && !isSessionNoticePart(activity.part))
+        (activity.part.type === 'tool' && !isStandaloneTool(activity.part.tool) && !isSessionNoticePart(activity.part) && !readLeadCards(activity.part))
         || (showReasoning && activity.kind === 'reasoning')
     ));
 }
@@ -53,14 +54,23 @@ export const hasUiBlock = (text: string): boolean => UI_BLOCK_FENCE.test(fenceUi
 
 export function getShownPages(messages: readonly ChatMessageEntry[], finalMessage?: ChatMessageEntry): ShownPart[] {
     const shown: ShownPart[] = [];
+    let previous: ShownPart | undefined;
     for (const message of messages) {
         for (const part of message.parts) {
             if (part.type === 'tool') {
+                if (readLeadCards(part)) {
+                    shown.push(part);
+                    continue;
+                }
                 const inView = (isShownInPlace(part.tool, part.state) || hasMcpAppViews(part)) && !isSettledAsk(part)
-                    || scriptCards(part).some((card) => !isSettledAsk(card) || continuesShownText(card, shown.at(-1)) || keepsLeadPages(message.info));
-                if (inView || (keepsLeadPages(message.info) && renderedPage(part.tool, part.state)) || continuesShownText(part, shown.at(-1))) shown.push(part);
+                    || scriptCards(part).some((card) => !isSettledAsk(card) || continuesShownText(card, previous) || keepsLeadPages(message.info));
+                if (inView || (keepsLeadPages(message.info) && renderedPage(part.tool, part.state)) || continuesShownText(part, previous)) {
+                    shown.push(part);
+                    previous = part;
+                }
             } else if (part.type === 'text' && message !== finalMessage && hasUiBlock(part.text)) {
                 shown.push(part);
+                previous = part;
             }
         }
     }

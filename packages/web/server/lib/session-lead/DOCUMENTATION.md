@@ -8,10 +8,26 @@ answer in a successful turn qualifies. Steering or another tool cancels it.
 Merge `openchamber.leadPublished[answerID] = true` before removing the request;
 replay writes the same key.
 
-`lead.digest` stages each question card it opens or changes in the same table,
+`lead.digest` stores the calling assistant's `messageId` and the question's
+`messageIndex` within that step on each new revision. Together they keep the
+original order when the user answers in separate batches. Unchanged open cards keep
+their original step and timestamp. The model neither supplies nor receives
+these fields in digest calls. Chat uses the anchor even
+when the lead never publishes text. While a reply is in `lead_pending_answers`,
+unrelated digest edits retain the hidden revision so rollback can reopen it.
+Explicitly setting that id again creates a new revision even with identical
+content. The old batch remains available for reconciliation by message ID.
+Confirmation records its original decisions and rollback can remove only its
+own markers. Neither operation touches the new revision or resends a reply.
+After confirmation the next edit can remove it: the synthetic reply carries
+the card for transcript replay. The journal still resolves the direction and
+validates the choice against the stored revision.
+
+For the publication reminder, `lead.digest` also stages each new revision
+in the same table as `lead.publish`,
 with a `["card",messageID,revision]` anchor, so an older server drops the row
-as an unknown step. When a background turn succeeds and nothing from it
-reached Chat, `publish-reminder.ts` wakes the lead once if the turn left an
+as an unknown step. When a background turn succeeds without publishing text
+to Chat, `publish-reminder.ts` wakes the lead once if the turn left an
 open card or a cancelled `lead.publish`. A turn the user started or joined, an
 interrupted turn, a turn a reminder started, an answered card, and an archived
 or reverted session get none. The rows go only after the reminder is sent, so
@@ -384,7 +400,8 @@ page and lets other clients pay only for the digest they already show.
 - The digest is `{ questions, tracks, news, suggestions, updatedAt }` in
   session metadata, so every client gets it through the metadata broadcast. A
   question is `{ id, title, about, question, options: [{ label, effect? }],
-  recommended?, sessionId?, at }`, a track `{ id, title, line, sessionId? }`,
+  recommended?, sessionId?, directionId?, at, messageId?, messageIndex? }`,
+  a track `{ id, title, line, sessionId? }`,
   a news line `{ text, at }`. The UI reads this shape
   (`packages/ui/src/lib/sessionLead.ts`); the limits are `DIGEST_LIMITS`.
 - `lead.digest` changes parts of the digest and keeps what the call leaves
@@ -396,24 +413,28 @@ page and lets other clients pay only for the digest they already show.
   writes nothing. One call is one write: a question without `about` or with
   one under 40 characters, fewer than 2 options, a recommendation that is no
   option label, a field over its limit, an id named twice, a close of an
-  unknown id or more than 12 open questions or tracks refuses the whole call.
+  unknown id or a queue increase beyond 12 open questions or tracks refuses the whole call.
+  Hidden questions awaiting delivery take no slots. A late rollback can
+  temporarily restore more than 12 open questions. The lead can update the
+  digest without growing that queue, and the user can answer all restored
+  questions together. Each answer must match a distinct open revision.
   A lead without a brief file gets `409` and nothing is written, so the
   context a lead wakes up with never rests on the digest alone.
 - The server sets a question's `at` when its id is first stored and keeps it
-  when the lead sets the same card again unchanged. A changed card, or one set
+  when the lead sets the same open card again unchanged. A changed card, or one set
   again after the user answered it, gets a new `at`: `id` and `at` together
-  name the revision the user saw. It also stamps each news line and
-  `updatedAt`.
+  name the revision the user saw. New anchored revisions advance past the
+  last `updatedAt` even if cleanup and reissue share a millisecond.
 - `lead.answered` names the revisions the user answered as `<id>@<at>`. A
   question is answered only when its own `<id>@<at>` is listed, so an answer
   to an older revision never hides a card the lead asked again. Only the
   server writes it, through `lead.answer` (`{ sessionId, add?, remove? }`):
   the user's alone, like `lead.handover`, it refuses any call that comes from
   a session. Under the same metadata update the digest writes use, it merges
-  into the stored list (removes, then adds only keys that name a stored
-  question's current revision, keeping the newest 50). The UI adds the keys
+  into the stored list (removes, then adds and retains only keys that name a
+  stored question's current revision). The UI adds the keys
   before it sends the answer that wakes the lead and removes them when that
-  send fails. Every digest write drops the answered questions, names them in its answer,
+  send fails. Every digest write drops confirmed answers, names them in its answer,
   and prunes the entries that match no stored question. Closing an answered
   question is accepted. Reads (`openDigest`: the no-argument call, the sleep
   note) leave answered questions out. Suggestions the user declined

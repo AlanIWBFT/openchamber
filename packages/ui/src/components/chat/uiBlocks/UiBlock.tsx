@@ -21,7 +21,7 @@ import { TableCellContent } from '../markdown/TableCellContent';
 import { cn } from '@/lib/utils';
 import { MarkdownContent } from '../MarkdownRenderer';
 import { MarkdownPresentationContext } from '../markdown/MarkdownPresentationContext';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { BlockStack, BlockText } from './BlockLayout';
 import { axisTicks } from './axisTicks';
 import { BlockErrorBoundary } from './BlockErrorBoundary';
 import { ExtensionBlockFrame } from './ExtensionBlockFrame';
@@ -96,13 +96,7 @@ function Markdown({ source, className }: { source?: string; className?: string }
       className={cn('oc-ui-block-text', className)}
     /> : null;
   }
-  return <ScreenMarkdown source={source} className={className} />;
-}
-
-function ScreenMarkdown({ source, className }: { source?: string; className?: string }) {
-  const directory = useEffectiveDirectory() ?? '';
-  if (!source) return null;
-  return <MarkdownContent content={source} singleTilde={false} mode="static" settled directory={directory} className={cn('oc-ui-block-text', className)} />;
+  return <BlockText source={source} className={className} />;
 }
 
 const isButtonNode = (value: BlockValue) => blockNode.safeParse(value).data?.typeName === 'Button';
@@ -146,7 +140,7 @@ function Children({ nodes, skip = 0 }: { nodes: BlockValue[]; skip?: number }) {
 
 function Stack({ props }: NodeProps) {
   const value = useBlockProps(blockProps.Stack, props);
-  return value && <div className="flex flex-col gap-3"><Children nodes={value.children} /></div>;
+  return value && <BlockStack><Children nodes={value.children} /></BlockStack>;
 }
 
 function Row({ props }: NodeProps) {

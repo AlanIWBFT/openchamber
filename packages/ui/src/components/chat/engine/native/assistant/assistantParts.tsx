@@ -1,6 +1,8 @@
 import type { ReactElement, RefObject } from 'react';
 import type { Message, Part, ReasoningPart as ReasoningData, TextPart } from '@/lib/opencode/model';
 import { readSessionNoticePart, readSessionReportPart } from '@/lib/opencode/session-notices';
+import { readLeadCards } from '@/lib/leadQuestionParts';
+import { LeadChatQuestions } from '../../../column/LeadQuestions';
 import { isShownInPlace } from '@/lib/opencode/tools';
 import { replacesScriptRow, scriptCards } from '@/lib/opencode/script-cards';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -202,6 +204,11 @@ export function createAssistantParts(content: HTMLDivElement, end: Comment, onSh
                     continue;
                 }
                 if (part.type !== 'tool') continue;
+                const questions = readLeadCards(part);
+                if (questions) {
+                    island(part.id, part, () => <LeadChatQuestions sessionId={sessionId} cards={questions} />);
+                    continue;
+                }
                 const notice = readSessionNoticePart(part);
                 if (notice) {
                     const view = place(`notice:${part.id}`, () => createSessionNotice(part.id));

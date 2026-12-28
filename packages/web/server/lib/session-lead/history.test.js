@@ -514,9 +514,10 @@ describe('lead history', () => {
     }
   });
 
-  it.each([true, false])('reconciles only the staged answer after a lost response (admitted: %s)', async (admitted) => {
-    const card = { id: 'q', title: 'Layout', about: 'The layout', question: 'Which layout?', at: 1, options: [{ label: 'List' }] };
-    let metadata = { openchamber: { lead: { at: 1, digest: { questions: [card], tracks: [], suggestions: [], news: [], updatedAt: 1 } } } };
+  const question = (id) => ({ id, directionId: 'design', title: 'Layout', about: 'The mobile layout of the dashboard for narrow screens.', question: 'Which layout?', options: ['List', 'Grid'] });
+  const replyFor = (cards) => ({ answers: cards.map(({ id, at, title }) => ({ id, at, question: title, answer: 'List' })), suggestions: [] });
+  const answering = (admitted, digest) => {
+    let metadata = { openchamber: { lead: { at: 1, digest } } };
     const actions = createLeadActions({
       journal, createError, getSession: async () => ({ id: owner, directory: '/repo', metadata }),
       updateMetadata: async (_id, decide) => {
@@ -524,18 +525,118 @@ describe('lead history', () => {
         if (patch) metadata = mergeMetadataPatch(metadata, patch);
         return { changed: Boolean(patch) };
       },
+      briefs: { read: async () => 'Goal' }, now: () => 3,
       answerAdmitted: async (_session, _directory, messageId) => admitted && messageId === 'msg',
     });
     const send = (params) => actions.execute('lead.answer', { sessionId: owner, messageId: 'msg', ...params }, null);
-    await send({ reply: { answers: [{ id: 'q', at: 1, question: 'Layout', answer: 'List' }], suggestions: [] } });
+    const write = (fields, step) => actions.execute('lead.digest', fields, owner, step);
+    const open = async () => (await write({})).digest.questions;
+    return { actions, send, write, open, lead: () => metadata.openchamber.lead };
+  };
+
+  it.each(['rollback', 'admitted', 'confirm'])('reopens the identical question after a disconnect and isolates late %s by revision', async (result) => {
+    const { send, write, open, lead } = answering(result === 'admitted');
+    const fields = { questions: [question('q')] };
+    await write(fields, 'step');
+    const first = replyFor(await open());
+    await send({ reply: first });
+    journal.close();
+    expect(await open()).toEqual([]);
+    expect(await write(fields, 'again')).toMatchObject({ questions: ['q'] });
+    expect(lead().digest.questions).toMatchObject([{ id: 'q', messageId: 'again', at: 4 }]);
+    expect(lead().answered).toEqual([]);
+    expect(journal.matches(owner, 'msg', first)).toBe(true);
+    expect(journal.page(owner).decisions).toEqual([]);
+    await write(fields, 'unchanged');
+    expect(lead().digest.questions[0].messageId).toBe('again');
+    const second = replyFor(await open());
+    await send({ messageId: 'new', reply: second });
+    const late = result === 'confirm' ? { confirm: true } : { remove: ['q@3'] };
+    await send(late);
+    await send(late);
+    expect(lead().answered).toEqual(['q@4']);
+    expect(journal.matches(owner, 'new', second)).toBe(true);
+    await send({ messageId: 'new', confirm: true });
+    expect(journal.page(owner).decisions.map((item) => item.questionRevision)).toEqual(result === 'rollback' ? ['q@4'] : ['q@4', 'q@3']);
+    expect(journal.pending()).toEqual([]);
+  });
+
+  it('does not reuse the revision of a closed pending card or a cleaned up decision', async () => {
+    const { send, write, open } = answering(false);
+    const fields = { questions: [question('q')] };
+    await write(fields, 'original');
+    await send({ reply: replyFor(await open()) });
+    await write({ questions: [{ id: 'q', close: true }] }, 'close');
+    await write(fields, 'reopen');
+    expect(await open()).toMatchObject([{ at: 4 }]);
+    await send({ messageId: 'second', reply: replyFor(await open()) });
+    await send({ remove: ['q@3'] });
+    expect(await open()).toEqual([]);
+    await send({ messageId: 'second', confirm: true });
+    expect(await write({ news: ['Updated'] }, 'cleanup')).toMatchObject({ answeredRemoved: ['q'] });
+    await write(fields, 'after-cleanup');
+    expect(await open()).toMatchObject([{ at: 5 }]);
+  });
+
+  it('keeps every pending revision hidden across more than 50 staged answers', async () => {
+    const { write, send, open } = answering(false);
+    for (let i = 0; i < 5; i++) {
+      const questions = Array.from({ length: 12 }, (_, n) => question(`card-${i}-${n}`));
+      await write({ questions }, `step-${i}`);
+      await send({ messageId: `reply-${i}`, reply: replyFor(await open()) });
+      expect(await open()).toEqual([]);
+    }
+    await send({ messageId: 'reply-0', remove: Array.from({ length: 12 }, (_, n) => `card-0-${n}@3`) });
+    expect((await open()).map(({ id }) => id)).toEqual(Array.from({ length: 12 }, (_, n) => `card-0-${n}`));
+  });
+
+  it('counts only open questions and keeps a late rollback answerable even when the queue has refilled', async () => {
+    const { write, send, open } = answering(false);
+    const batch = (prefix) => Array.from({ length: 12 }, (_, i) => question(`${prefix}-${i}`));
+    await write({ questions: batch('old') }, 'step');
+    const original = await open();
+    await send({ reply: replyFor(original) });
+    journal.close();
+    const next = batch('new');
+    const saved = await write({ questions: next }, 'later');
+    expect(saved.questions).toEqual(next.map(({ id }) => id));
+    expect(saved).not.toHaveProperty('answeredRemoved');
+    expect(await open()).toHaveLength(12);
+    const extra = { questions: [question('extra')] };
+    await expect(write(extra, 'full')).rejects.toThrow('at most 12');
+    await send({ remove: original.map(({ id, at }) => `${id}@${at}`) });
+    const restored = await open();
+    expect(restored).toHaveLength(24);
+    expect(restored.slice(0, 12)).toEqual(original);
+    await expect(write(extra, 'overflow')).rejects.toThrow('at most 12');
+    await write({ news: ['Progress'] }, 'update');
+    await expect(send({ messageId: 'duplicate', reply: replyFor([...restored, restored[0]]) })).rejects.toThrow('changed');
+    expect(journal.pending()).toEqual([]);
+    await send({ messageId: 'all', reply: replyFor(restored) });
+    await send({ messageId: 'all', confirm: true });
+    expect(journal.page(owner).decisions).toHaveLength(24);
+    expect((await write(extra, 'available')).questions).toEqual(['extra']);
+  });
+
+  it.each([true, false])('reconciles only the staged answer after a lost response (admitted: %s)', async (admitted) => {
+    const card = { id: 'q', messageId: 'step', directionId: 'design', title: 'Layout', about: 'The layout', question: 'Which layout?', at: 1, options: [{ label: 'List' }] };
+    const { actions, send, lead } = answering(admitted, { questions: [card], tracks: [], suggestions: [], news: [], updatedAt: 1 });
+    const reply = { answers: [{ id: 'q', at: 1, question: 'Layout', answer: 'List', note: 'Mobile', card }], suggestions: [] };
+    await send({ reply });
+    expect(await actions.execute('lead.digest', { news: ['New progress'] }, owner, 'later')).toMatchObject({ questions: [] });
+    expect(lead().digest.questions).toEqual([card]);
+    await expect(send({ messageId: 'duplicate', reply })).rejects.toThrow('changed');
     await send({ messageId: 'unrelated', remove: ['q@1'] });
-    expect(metadata.openchamber.lead.answered).toEqual(['q@1']);
+    expect(lead().answered).toEqual(['q@1']);
     const result = admitted ? { confirmed: true } : { answered: [] };
     expect(await send({ remove: ['q@1'] })).toMatchObject(result);
     expect(await send({ remove: ['q@1'] })).toMatchObject(result);
-    expect(metadata.openchamber.lead.answered).toEqual(admitted ? ['q@1'] : []);
+    expect(lead().answered).toEqual(admitted ? ['q@1'] : []);
     expect(journal.pending()).toEqual([]);
     expect(journal.page(owner).decisions).toHaveLength(admitted ? 1 : 0);
+    if (admitted) expect(journal.page(owner).decisions[0]).toMatchObject({ directionId: 'design', note: 'Mobile', questionRevision: 'q@1' });
+    await actions.execute('lead.digest', { news: ['Done'] }, owner, 'last');
+    expect(lead().digest.questions).toEqual(admitted ? [] : [card]);
   });
 
   it('resumes quota history at the committed cursor across pages and read failure', () => {

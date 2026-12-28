@@ -17,6 +17,7 @@ import { useLeadReplyBlocks } from '../uiBlocks/useLeadReplyBlocks';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import type { Session } from '@/lib/opencode/model';
 import { useLeadView } from '@/hooks/useLeadView';
+import { useDigestQuestions } from './useLeadDecisions';
 
 const EMPTY_MESSAGES: Array<{ info: Message; parts: Part[] }> = [];
 const selectPublished = (session?: Session) => session ? leadPublications(session.metadata) ?? null : undefined;
@@ -63,6 +64,7 @@ export const useColumnMessages = ({
         return isPageWaiting ? holdPendingSynthetic(sessionMessageRecords) : sessionMessageRecords;
     }, [currentSessionId, isPageWaiting, sessionMessageRecords]);
     const { conversation } = useLeadView(currentSessionId, effectiveSessionDirectory);
+    const questions = useDigestQuestions(conversation ? currentSessionId : null, effectiveSessionDirectory);
     const live = useSessionSelector(conversation ? currentSessionId : null, effectiveSessionDirectory, selectPublished);
     const published = useGlobalSessionsStore((state) => live === undefined && conversation && currentSessionId
         ? leadPublications(state.entityById.get(currentSessionId)?.metadata) : live ?? undefined);
@@ -71,8 +73,8 @@ export const useColumnMessages = ({
     [conversation, allMessages, suspendedMessageId]);
     const streamId = conversation && active ? suspendedMessageId : null;
     const historyReader = useLeadReplyBlocks(historyBlocks, effectiveSessionDirectory);
-    const base = React.useMemo(() => conversation ? leadConversation(allMessages, published, historyReader, streamId) : null,
-        [conversation, allMessages, published, historyReader, streamId]);
+    const base = React.useMemo(() => conversation ? leadConversation(allMessages, published, historyReader, streamId, questions) : null,
+        [conversation, allMessages, published, historyReader, streamId, questions]);
     const background = base?.stream?.background;
     const full = base?.stream?.full;
     const source = React.useMemo(() => streamId && background !== undefined

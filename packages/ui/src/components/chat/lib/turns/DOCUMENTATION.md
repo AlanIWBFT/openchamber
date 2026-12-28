@@ -25,6 +25,10 @@ height estimates.
   it drops completed tool parts before remounting them with another reveal
   animation. An empty live array is ambiguous and cannot erase populated
   record parts; attached notice rows retain their placement around live parts.
+  Keep projected lead question cards after the live parts and before trailing
+  notices. Like pages, these cards remain visible when activity folds.
+  Estimate open cards with the background and each vertical choice and effect.
+  A collapsed answer needs one line.
 - Unchanged message/live-parts pairs, history entries and timeline rows retain
   their object identity, and unchanged row arrays retain theirs. Display
   normalization and row memoization depend on these references. Earlier

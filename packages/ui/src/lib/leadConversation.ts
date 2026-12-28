@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { readContextPart } from './messages/contextParts';
 import { parseMetadata } from './metadataParse';
+import { leadCardParts, readLeadCards } from './leadQuestionParts';
+import { LEAD_ANSWER_METADATA_KEY, type LeadQuestion } from './sessionLead';
 import type { Message, Metadata, Part, ToolPart } from './opencode/model';
 import { readPromptOrigin } from './opencode/prompt-origin';
 import { readSessionNotice } from './opencode/session-notices';
@@ -28,7 +30,7 @@ export function leadInput(message: Message): 'human' | 'background' | undefined 
   if (typeof source === 'string' && wakes.has(source)) return 'background';
   const answer = message.metadata?.[UI_BLOCK_ANSWER_METADATA_KEY];
   if (answer && parseMetadata(uiBlockAnswerRecord, answer).success) return 'human';
-  if (message.metadata?.openchamberLeadAnswer || source === 'openchamber-page-answer') {
+  if (message.metadata?.[LEAD_ANSWER_METADATA_KEY] || source === 'openchamber-page-answer') {
     const notice = readSessionNotice(message);
     if (notice?.kind === 'lead-answer' || (notice?.kind === 'page-answer' && notice.outcome !== 'ui-not-drawn')) return 'human';
   }
@@ -101,7 +103,7 @@ function publication(record: Entry, full: boolean, blocks?: Blocks): Entry[] {
   if (cached && cached.full === full && cached.blocks === blocks) return cached.entries;
   const parts: Part[] = [];
   for (const part of record.parts) {
-    if (part.type === 'tool' && isLeadChatCard(part)) parts.push(part);
+    if (part.type === 'tool' && (readLeadCards(part) || isLeadChatCard(part))) parts.push(part);
     if (part.type === 'tool' && part.tool === 'execute') {
       parts.push(...scriptCards(part).filter(isLeadChatCard));
     }
@@ -134,13 +136,15 @@ function publication(record: Entry, full: boolean, blocks?: Blocks): Entry[] {
   return entries;
 }
 
-export function leadConversation(records: Entry[], published?: ReturnType<typeof leadPublications>, blocks?: Blocks, streamingId?: string | null) {
+export function leadConversation(records: Entry[], published?: ReturnType<typeof leadPublications>, blocks?: Blocks, streamingId?: string | null, questions: readonly LeadQuestion[] = []) {
+  const cardsFor = leadCardParts(records, questions);
   const observe = createLeadRun();
   let background = false;
   let hasHuman = false;
+  let orphanCard = false;
   let context: Entry[] = [];
   const messages: Entry[] = [];
-  let stream: { record: Entry; index: number; count: number; background: boolean; full: boolean } | undefined;
+  let stream: { record: Entry; index: number; count: number; background: boolean; full: boolean; cards?: ToolPart } | undefined;
   for (const record of records) {
     const message = record.info;
     const input = leadInput(message);
@@ -148,7 +152,8 @@ export function leadConversation(records: Entry[], published?: ReturnType<typeof
     if (input === 'human') {
       if (message.role === 'user') messages.push(...context);
       context = [];
-      messages.push(message.role === 'synthetic' && message.metadata?.[UI_BLOCK_ANSWER_METADATA_KEY] ? replyBoundary(record) : record);
+      const reply = message.role === 'synthetic' && (message.metadata?.[UI_BLOCK_ANSWER_METADATA_KEY] || message.metadata?.[LEAD_ANSWER_METADATA_KEY]);
+      messages.push(reply ? replyBoundary(record) : record);
       hasHuman = true;
     } else if (input === 'background') {
       context = [];
@@ -158,10 +163,14 @@ export function leadConversation(records: Entry[], published?: ReturnType<typeof
       const index = messages.length;
       const full = message.role === 'assistant' && published?.[message.id] === true && message.finish === 'stop'
           && message.time.completed !== undefined && !message.error && !message.closedLocally;
-      if (!background) messages.push(directEntry(record));
-      else if (message.role === 'assistant') messages.push(...publication(record, full, blocks));
+      const cards = cardsFor(record);
+      const entry = cards?.entry ?? record;
+      if (cards && !hasHuman) orphanCard = true;
+      const limited = background || (orphanCard && !hasHuman);
+      if (!limited) messages.push(directEntry(entry));
+      else if (message.role === 'assistant') messages.push(...publication(entry, full, blocks));
       if (message.role === 'assistant' && message.id === streamingId) {
-        stream = { record, index, count: messages.length - index, background, full };
+        stream = { record, index, count: messages.length - index, background: limited, full, cards: cards?.part };
       }
     } else if (message.role === 'synthetic' && readContextPart({ type: 'text', metadata: message.metadata })) {
       context.push(record);
@@ -173,7 +182,7 @@ export function leadConversation(records: Entry[], published?: ReturnType<typeof
 export function withLeadStream(base: ReturnType<typeof leadConversation>, parts: Part[], blocks?: Blocks) {
   const slot = base.stream;
   if (!slot || (slot.record.parts === parts && !blocks)) return base;
-  const record = { ...slot.record, parts };
+  const record = { ...slot.record, parts: slot.cards ? [...parts, slot.cards] : parts };
   const entries = slot.background ? publication(record, slot.full, blocks) : [directEntry(record)];
   if (!entries.length && !slot.count) return base;
   const messages = base.messages.slice();

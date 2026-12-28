@@ -179,12 +179,12 @@ test('keeps paths literal and double tildes as strikethrough in chat blocks and 
 
 test('a waiting form without buttons gets one that sends its fields', async () => {
   const answers: Answer[] = [];
-  await draw('root = Stack([scope])\nscope = Choice("scope", ["API", "Links"], "Scope")', async (answer) => { answers.push(answer); });
-  const send = [...host.querySelectorAll('button')].find((button) => button.textContent === 'Send');
-  if (!send) throw new Error(`Expected a Send button, got ${buttons().join(', ')}`);
-  await act(async () => send.click());
-  expect(answers).toHaveLength(1);
-  expect(answers[0].data.button).toBe('Send');
+  await loadMarkdownRendererModule();
+  await draw('root = Stack([Text("**Layout**\\n\\nBackground"), Choice("layout", [{label: "List", description: "One row"}, "Grid"], "Keep **both** versions?")])', async (answer) => { answers.push(answer); });
+  expect(host.querySelector('strong')?.textContent).toBe('Layout');
+  for (const text of ['One row', 'Keep **both** versions?']) expect(host.textContent).toContain(text);
+  await press('Send');
+  expect(answers.map((answer) => answer.data.button)).toEqual(['Send']);
 });
 
 describe('a form the agent prefilled', () => {

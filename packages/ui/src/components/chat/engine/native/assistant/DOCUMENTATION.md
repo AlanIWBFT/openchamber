@@ -38,6 +38,9 @@ send preview requests through the message's list overlay.
 - Stable part keys keep text, tool rows, and their disclosure state in place.
   Plain token growth does not write outside the streaming text part. Expanded
   reasoning uses its own 100 ms body throttle, shared with the React renderer.
+- Lead Chat mounts one `LeadChatQuestions` island per asking step. Only parts
+  created by the local projection carry these cards; matching a tool name
+  cannot create a decision. The column owns the draft and reply history.
 - An explicit reasoning choice outlasts live auto-expansion while the part is
   built. Search opens the matching message's reasoning once per request, including
   a request that was already active when the part was built. Clearing search

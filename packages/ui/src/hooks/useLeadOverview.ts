@@ -4,7 +4,7 @@ import { getDesktopWindowVisibility, isDesktopShell } from '@/lib/desktop';
 import { ClockPausedContext } from './clockPausedContext';
 import { EMPTY_DIGEST_DRAFT, keepDigestItems, type DigestDraft } from '@/components/chat/column/leadDigestDraft';
 import { nodeIdOfLocation, spaceIdOfLocation } from '@/lib/locations/location';
-import type { getLeadDigest } from '@/lib/sessionLead';
+import type { LeadQuestion } from '@/lib/sessionLead';
 import { subscribeOpenchamberEvents } from '@/lib/openchamberEvents';
 import { afterDelay } from '@/lib/timing/afterDelay';
 import { runNextTask } from '@/lib/timing/runNextTask';
@@ -12,25 +12,26 @@ import { useSessionTurnActivity } from '@/sync/global-session-status';
 import { useSessionMessagesSelector } from '@/sync/sync-context';
 import { leadHistory } from '@/sync/message-fold';
 
-const useDrafts = create<ReadonlyMap<string, { draft: DigestDraft; sending: boolean }>>(() => new Map());
+const useDrafts = create<ReadonlyMap<string, { draft: DigestDraft; sendingKeys?: readonly string[] }>>(() => new Map());
 
-export function saveDraft(owner: string, draft: DigestDraft, sending: boolean) {
+export function saveDraft(owner: string, draft: DigestDraft, sendingKeys?: readonly string[]) {
   const entries = new Map(useDrafts.getState());
-  if (sending || draft.answers.size || draft.suggestions.size || draft.sentAnswers.size || draft.sentSuggestions.size) {
-    entries.set(owner, { draft, sending });
+  if (sendingKeys || draft.answers.size || draft.suggestions.size || draft.sentAnswers.size || draft.sentSuggestions.size) {
+    entries.set(owner, { draft, sendingKeys });
   } else entries.delete(owner);
   useDrafts.setState(entries, true);
 }
 
-export function useLeadDraft(owner: string, digest: ReturnType<typeof getLeadDigest> | undefined) {
+export function useLeadDraft(owner: string, digest: { questions: readonly LeadQuestion[]; suggestions: readonly string[] } | undefined) {
   const entry = useDrafts((state) => state.get(owner));
-  const sending = entry?.sending ?? false;
+  const sendingKeys = entry?.sendingKeys;
+  const sending = sendingKeys !== undefined;
   const stored = entry?.draft ?? EMPTY_DIGEST_DRAFT;
   const current = sending || digest === undefined ? stored : keepDigestItems(stored, digest?.questions ?? [], digest?.suggestions ?? []);
   React.useEffect(() => {
-    if (current !== stored && useDrafts.getState().get(owner) === entry) saveDraft(owner, current, false);
+    if (current !== stored && useDrafts.getState().get(owner) === entry) saveDraft(owner, current);
   }, [current, stored, entry, owner]);
-  return { current, sending, isSending: () => useDrafts.getState().get(owner)?.sending };
+  return { current, sending, sendingKeys, canEdit: () => !sending && useDrafts.getState().get(owner) === entry };
 }
 
 const listeners = new Set<() => void>();

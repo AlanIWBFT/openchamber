@@ -191,8 +191,14 @@ describe('a background reply the user has not seen', () => {
       },
     });
     const about = 'The build server disk, where old caches take most of the space.';
-    await actions.execute('lead.digest', { questions: [{ id: 'model', title: 'Which model?', about, question: 'Which?', options: ['A', 'B'] }] }, owner, 'step');
+    const model = { id: 'model', title: 'Which model?', about, question: 'Which?', options: ['A', 'B'] };
+    await actions.execute('lead.digest', { questions: [model] }, owner, 'step');
+    await actions.execute('lead.digest', { questions: [model] }, owner, 'same');
     await actions.execute('lead.digest', { news: ['Caches measured'] }, owner, 'step2');
     expect(journal.database().all('SELECT anchor FROM lead_publications').map(({ anchor }) => anchor)).toEqual([cardAnchor('step', 'model@7')]);
+    expect(metadata.openchamber.lead.digest.questions.at(-1)).toMatchObject({ messageId: 'step', messageIndex: 0, at: 7 });
+    expect((await actions.execute('lead.digest', {}, owner)).digest.questions.at(-1)).not.toHaveProperty('messageId');
+    await actions.execute('lead.digest', { questions: [{ ...model, id: 'first' }, { ...model, question: 'Which one?' }] }, owner, 'changed');
+    expect(metadata.openchamber.lead.digest.questions.find(({ id }) => id === 'model')).toMatchObject({ messageId: 'changed', messageIndex: 1, at: 8 });
   });
 });

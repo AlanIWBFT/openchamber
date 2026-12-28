@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { leadCardParts } from '@/lib/leadQuestionParts';
 import type { AssistantMessage, Metadata, Part, ReasoningPart, TextPart, ToolPart } from '@/lib/opencode/model';
 import { projectTurnRecords } from './projectTurnRecords';
 import { estimateTimelineRowSize, type RowSizeMetrics } from './rowSizeEstimate';
@@ -34,6 +35,30 @@ const rowsOf = (messages: ChatMessageEntry[], prompt = 'Explain'): TimelineRow[]
 };
 
 const messageRow = (rows: TimelineRow[], messageId: string) => rows.find((row) => row.kind === 'turn-message' && row.messageId === messageId)!;
+
+test('a decision step reserves space for each question before the transcript measures it', () => {
+    const step = assistant('step', []);
+    const card = { id: 'a', at: 2, title: 'Size', question: 'Which size?', about: '', options: [{ label: 'Small', effect: '' }], messageId: 'step' };
+    const measure = (questions: typeof card[]) => {
+        const projected = leadCardParts([step], questions)(step)!.entry;
+        const rows = rowsOf([projected, assistant('answer', [text('done', 'Done.')])]);
+        return estimateTimelineRowSize(messageRow(rows, 'step'), metrics)!;
+    };
+    expect(measure([card])).toBeGreaterThan(metrics.lineHeight);
+    expect(measure([{ ...card, about: 'For phone displays.' }])).toBeGreaterThan(measure([card]));
+    expect(measure([{ ...card, options: [{ label: 'Small', effect: 'Fits on a phone' }] }])).toBeGreaterThan(measure([card]));
+    expect(measure([{ ...card, options: [...card.options, { label: 'Large', effect: '' }] }])).toBeGreaterThan(measure([card]));
+    expect(measure([card, { ...card, id: 'b' }])).toBe(2 * measure([card]));
+    const saved = { ...card, title: 'A long title '.repeat(30) };
+    const answers = [{ id: saved.id, at: saved.at, question: saved.title, card: saved, note: 'Long note\n'.repeat(40) }];
+    const reply: ChatMessageEntry = {
+        info: { role: 'synthetic', sessionID: 'session', id: 'reply', time: { created: 3 }, text: 'Answered', metadata: { openchamberLeadAnswer: { answers, suggestions: [] } } },
+        parts: [],
+    };
+    const replay = leadCardParts([step, reply], [])(step)!.entry;
+    const rows = rowsOf([replay, assistant('answer', [text('done', 'Done.')])]);
+    expect(estimateTimelineRowSize(messageRow(rows, 'step'), metrics)).toBe(metrics.lineHeight);
+});
 
 test('a tool step is one line, and reasoning the model kept to itself adds nothing', () => {
     const rows = rowsOf([

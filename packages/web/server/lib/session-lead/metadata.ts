@@ -27,6 +27,8 @@ const DIGEST_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const optionSchema = z.object({ label: z.string(), effect: z.string().optional().catch(undefined) });
 
 const questionSchema = z.object({
+  messageId: z.string().min(1).optional().catch(undefined),
+  messageIndex: z.number().int().nonnegative().optional().catch(undefined),
   directionId: z.string().optional().catch(undefined),
   id: z.string(),
   title: z.string(),
@@ -138,14 +140,12 @@ const answeredTest = (lead: Pick<Lead, 'answered'>) => {
   return (question: LeadQuestion) => answered.has(answeredKey(question));
 };
 
-const ANSWERED_LIMIT = 50;
-
 export const answeredAfter = (lead: Pick<Lead, 'digest' | 'answered'>, add: readonly string[], remove: readonly string[]): string[] => {
   const current = new Set((lead.digest?.questions ?? []).map(answeredKey));
   const removed = new Set(remove);
   const added = new Set(add.filter((key) => current.has(key) && !removed.has(key)));
-  const kept = (lead.answered ?? []).filter((key) => !removed.has(key) && !added.has(key));
-  return [...kept, ...added].slice(-ANSWERED_LIMIT);
+  const kept = (lead.answered ?? []).filter((key) => current.has(key) && !removed.has(key) && !added.has(key));
+  return [...kept, ...added];
 };
 
 export const openDigest = (lead: Pick<Lead, 'digest' | 'answered'>): LeadDigest | undefined => {
@@ -215,7 +215,7 @@ const finish = closeInputSchema.extend({ ...givenLinks, line: z.string().trim().
 const trackInputSchema = z.union([finish, z.object({ id: z.string(), title: optionalText, line: optionalText, sessionId: optionalText, ...givenLinks }).transform(withStoredLinks)]);
 
 type Close = z.infer<typeof closeInputSchema>;
-export type QuestionChange = Close | Omit<LeadQuestion, 'at'>;
+export type QuestionChange = Close | Omit<LeadQuestion, 'at' | 'messageId' | 'messageIndex'>;
 export type TrackChange = z.infer<typeof finish> | LeadTrack;
 
 const invalidId = (id: string) => (DIGEST_ID.test(id) ? null : `"${id.slice(0, 60)}" is not an id: use lowercase letters, digits and hyphens, at most 40`);
@@ -328,6 +328,7 @@ const withChange = <Item extends { id: string }>(items: readonly Item[], next: I
 
 export interface AppliedDigest {
   digest: LeadDigest;
+  openQuestions: string[];
   answered: string[] | null;
   answeredRemoved: string[];
   droppedSuggestions: string[];
@@ -340,10 +341,14 @@ const sameCard = (left: Omit<LeadQuestion, 'at'>, right: Omit<LeadQuestion, 'at'
   && left.options.every((option, index) => option.label === right.options[index]?.label && option.effect === right.options[index]?.effect)
 );
 
-export const applyDigestChanges = (lead: Pick<Lead, 'digest' | 'answered' | 'dismissed'>, changes: DigestChanges, at: number): AppliedDigest | { error: string } => {
+export const applyDigestChanges = (lead: Pick<Lead, 'digest' | 'answered' | 'dismissed'>, changes: DigestChanges, at: number,
+  messageId?: string, pending?: ReadonlySet<string>): AppliedDigest | { error: string } => {
   const stored = lead.digest;
   const isAnswered = answeredTest(lead);
   let questions = stored?.questions ?? [];
+  const lastUpdate = Math.max(stored?.updatedAt ?? 0, ...questions.map((question) => question.at));
+  let updatedAt = Math.max(at, lastUpdate);
+  let index = messageId ? Math.max(-1, ...questions.filter((item) => item.messageId === messageId).map((item) => item.messageIndex ?? 0)) : -1;
   for (const change of changes.questions) {
     const previous = questions.find(({ id }) => id === change.id);
     if ('close' in change) {
@@ -351,14 +356,21 @@ export const applyDigestChanges = (lead: Pick<Lead, 'digest' | 'answered' | 'dis
       questions = questions.filter(({ id }) => id !== change.id);
       continue;
     }
-    const keepsRevision = previous && !isAnswered(previous) && sameCard(previous, change);
-    questions = withChange(questions, { ...change, at: keepsRevision ? previous.at : at });
+    if (previous && !isAnswered(previous) && sameCard(previous, change)) continue;
+    const anchor = messageId ? { messageId, messageIndex: ++index } : {};
+    const revision = messageId || (previous && isAnswered(previous)) ? Math.max(lastUpdate + 1, at) : at;
+    updatedAt = Math.max(updatedAt, revision);
+    questions = withChange(questions, { ...change, at: revision, ...anchor });
   }
-  const answeredRemoved = questions.filter(isAnswered).map(({ id }) => id);
-  questions = questions.filter((question) => !isAnswered(question));
+  const removable = (question: LeadQuestion) => isAnswered(question) && !pending?.has(answeredKey(question));
+  const answeredRemoved = questions.filter(removable).map(({ id }) => id);
+  questions = questions.filter((question) => !removable(question));
   const storedKeys = new Set(questions.map(answeredKey));
   const answered = (lead.answered ?? []).filter((entry) => storedKeys.has(entry));
-  if (questions.length > DIGEST_LIMITS.questions) return { error: `That would leave ${questions.length} open questions; the queue takes at most ${DIGEST_LIMITS.questions}. Close the ones that no longer need the user` };
+  const openQuestions = questions.filter((question) => !isAnswered(question)).map(({ id }) => id);
+  if (openQuestions.length > DIGEST_LIMITS.questions && openQuestions.length > (openDigest(lead)?.questions.length ?? 0)) {
+    return { error: `That would leave ${openQuestions.length} open questions; the queue takes at most ${DIGEST_LIMITS.questions}. Close the ones that no longer need the user` };
+  }
 
   let tracks = stored?.tracks ?? [];
   for (const change of changes.tracks) {
@@ -382,7 +394,8 @@ export const applyDigestChanges = (lead: Pick<Lead, 'digest' | 'answered' | 'dis
   const refused = new Set((lead.dismissed ?? []).map(sameText));
   const offered = changes.suggestions ?? stored?.suggestions ?? [];
   return {
-    digest: { questions, tracks, news: news.slice(-DIGEST_LIMITS.news), suggestions: offered.filter((item) => !refused.has(sameText(item))), updatedAt: at },
+    digest: { questions, tracks, news: news.slice(-DIGEST_LIMITS.news), suggestions: offered.filter((item) => !refused.has(sameText(item))), updatedAt },
+    openQuestions,
     answered: answered.length === (lead.answered ?? []).length ? null : answered,
     answeredRemoved,
     droppedSuggestions: (changes.suggestions ?? []).filter((item) => refused.has(sameText(item))),
@@ -391,6 +404,7 @@ export const applyDigestChanges = (lead: Pick<Lead, 'digest' | 'answered' | 'dis
 
 export const digestForLead = (digest: LeadDigest) => ({
   ...digest,
+  questions: digest.questions.map(({ messageId: _messageId, messageIndex: _messageIndex, ...question }) => question),
   tracks: digest.tracks.map(({ poolIds, ...track }) => (poolIds ? { ...track, squadIds: poolIds.map(shownId) } : track)),
 });
 

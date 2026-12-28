@@ -1,4 +1,5 @@
 import type { Part } from '@/lib/opencode/model';
+import { readLeadCards } from '@/lib/leadQuestionParts';
 import { isShownInPlace, showsPatchFileList, SHELL_FILE_REPORT } from '@/lib/opencode/tools';
 import { mcpAppViews } from '@/lib/opencode/mcp-apps';
 import { filterVisibleParts, isEmptyTextPart } from '../../message/partUtils';
@@ -36,6 +37,15 @@ const PATCH_FILES_EXTRA_PX = 18;
 const PATCH_FILE_ROW_PX = 22;
 
 const toolHeight = (part: Part & { type: 'tool' }, metrics: RowSizeMetrics): number => {
+    const cards = readLeadCards(part);
+    if (cards) return cards.reduce((height, { item, answer }) => {
+        if (answer) return height + metrics.lineHeight;
+        const prose = markdownHeight([item.title, item.about, item.question].join('\n\n'), metrics.columnWidth);
+        const chars = Math.max(20, Math.floor((metrics.columnWidth - 2 * NESTED_INDENT_PX) / CHAR_WIDTH_PX));
+        const choices = item.options.reduce((sum, { label, effect }) =>
+            sum + metrics.lineHeight + (textLines(label, chars) - 1 + (effect ? textLines(effect, chars) : 0)) * TEXT_LINE_PX, 0);
+        return height + prose + choices + metrics.lineHeight;
+    }, 0);
     const metadata = 'metadata' in part.state ? part.state.metadata : undefined;
     if (Array.isArray(metadata?.files) && showsPatchFileList(part.tool, metadata)) {
         const perRow = Math.max(1, metrics.columnWidth / PATCH_FILE_CHIP_PX);

@@ -1,5 +1,6 @@
 import type { Part } from '@/lib/opencode/model';
 import { isLeadProjection } from '@/lib/leadConversation';
+import { readLeadCards } from '@/lib/leadQuestionParts';
 import { isSessionNoticePart, sessionNoticePlacement } from '@/lib/opencode/session-notices';
 
 import { completedFileReports, getNormalizedMessageForDisplay } from '../messageDisplayNormalization';
@@ -24,9 +25,9 @@ type BuildLiveStreamingEntryOptions = {
 const liveMessageByRecord = new WeakMap<ChatMessageEntry, { parts: Part[]; message: ChatMessageEntry }>();
 
 const withNoticeRows = (recordParts: readonly Part[], liveParts: Part[]): Part[] => {
-    if (!recordParts.some(isSessionNoticePart)) return liveParts;
+    if (!recordParts.some((part) => isSessionNoticePart(part) || readLeadCards(part))) return liveParts;
     const before = recordParts.filter((part) => sessionNoticePlacement(part) === 'before');
-    const after = recordParts.filter((part) => sessionNoticePlacement(part) === 'after');
+    const after = recordParts.filter((part) => readLeadCards(part) || sessionNoticePlacement(part) === 'after');
     return [...before, ...liveParts, ...after];
 };
 

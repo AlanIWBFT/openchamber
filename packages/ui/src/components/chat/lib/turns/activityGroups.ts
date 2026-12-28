@@ -1,5 +1,6 @@
 import type { Part, ToolPart } from '@/lib/opencode/model';
 import { isSessionNoticePart } from '@/lib/opencode/session-notices';
+import { readLeadCards } from '@/lib/leadQuestionParts';
 import { hasMcpAppViews } from '@/lib/opencode/mcp-apps';
 import { scriptCards } from '@/lib/opencode/script-cards';
 import {
@@ -40,6 +41,7 @@ const MAX_ABSORBED_LOOKUPS = 5;
 
 export const isStandalonePart = (part: ToolPart): boolean => (
     isSessionNoticePart(part)
+    || !!readLeadCards(part)
     || part.tool === SHELL_FILE_REPORT
     || isStandaloneTool(part.tool)
     || isQuestionTool(part.tool)

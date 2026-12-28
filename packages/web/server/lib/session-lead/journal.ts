@@ -18,11 +18,12 @@ const decisionSchema = z.object({
   questionRevision: text.optional(), question: z.string().optional(), note: text.optional(),
 });
 type Decision = z.infer<typeof decisionSchema>;
+const pendingDecisionsSchema = z.string().transform((body) => z.array(decisionSchema).parse(JSON.parse(body)));
 
 export const replySchema = z.object({
   answers: z.array(z.object({
     id: text, at: z.number(), question: z.string(), answer: text.optional(), note: text.optional(),
-  }).refine((answer) => answer.answer || answer.note)).max(12),
+  }).refine((answer) => answer.answer || answer.note)),
   suggestions: z.array(z.object({ item: text, accepted: z.boolean() })).max(3),
 });
 
@@ -92,15 +93,15 @@ export const createLeadJournal = (dataDir: string, error: (message: string, stat
   const stage = (owner: string, lead: Lead, messageId: string, reply: z.infer<typeof replySchema>, at: number) => {
     const digest = openDigest(lead);
     const decisions: Decision[] = [];
-    const seen = new Set<string>();
+    const available = new Map(digest?.questions.map((card) => [answeredKey(card), card]));
     for (const answer of reply.answers) {
       const revision = answeredKey(answer);
-      const question = digest?.questions.find((card) => answeredKey(card) === revision);
-      if (!question || seen.has(revision) || question.title !== answer.question
+      const question = available.get(revision);
+      if (!question || question.title !== answer.question
         || (answer.answer && !question.options.some(({ label }) => label === answer.answer))) {
         throw error('This question changed. Read the current digest before answering.', 409);
       }
-      seen.add(revision);
+      available.delete(revision);
       decisions.push({
         authority: 'user', id: randomUUID(), at, topic: question.title, question: question.question,
         directionId: question.directionId,
@@ -120,8 +121,10 @@ export const createLeadJournal = (dataDir: string, error: (message: string, stat
   }));
   const pendingDecisions = (owner: string, id: string) => {
     const row = database().get('SELECT body FROM lead_pending_answers WHERE owner=? AND id=?', [owner, id]);
-    return row ? z.array(decisionSchema).parse(JSON.parse(z.string().parse(row.body))) : null;
+    return row ? pendingDecisionsSchema.parse(row.body) : null;
   };
+  const pendingRevisions = (owner: string) => new Set(database().all('SELECT body FROM lead_pending_answers WHERE owner=?', [owner]).flatMap((row) =>
+    pendingDecisionsSchema.parse(row.body).flatMap((entry) => entry.questionRevision ? [entry.questionRevision] : [])));
   const matches = (owner: string, id: string, reply: z.infer<typeof replySchema>) => {
     const decisions = pendingDecisions(owner, id);
     if (!decisions) return false;
@@ -142,7 +145,7 @@ export const createLeadJournal = (dataDir: string, error: (message: string, stat
     db.transaction(() => {
       const pending = db.get('SELECT body FROM lead_pending_answers WHERE owner=? AND id=?', [owner, id]);
       if (!pending) return;
-      const decisions = z.array(decisionSchema).parse(JSON.parse(z.string().parse(pending.body)));
+      const decisions = pendingDecisionsSchema.parse(pending.body);
       for (const value of decisions) insert(owner, value);
       discard(owner, id);
     });
@@ -163,6 +166,6 @@ export const createLeadJournal = (dataDir: string, error: (message: string, stat
     database().run('INSERT OR IGNORE INTO lead_publications VALUES(?,?,?)', [owner, anchor, mark]);
     publications.add(owner);
   };
-  return { database, publications, stagePublication, add, page, directionPages, index, stage, pending, pendingDecisions, matches, confirm, confirmed, discard, remove, rememberObjective, close: () => { connection?.close(); connection = undefined; } };
+  return { database, publications, stagePublication, add, page, directionPages, index, stage, pending, pendingDecisions, pendingRevisions, matches, confirm, confirmed, discard, remove, rememberObjective, close: () => { connection?.close(); connection = undefined; } };
 };
 export type LeadJournal = ReturnType<typeof createLeadJournal>;

@@ -43,7 +43,7 @@ const reminderId = ({ id, time }: TurnEnd) => {
 export const publishReminderText = (titles: readonly string[], cancelled: boolean) => [
   'What you wrote on a recent background turn stayed in Activity, so the user has not seen it.',
   cancelled ? 'lead.publish was cancelled: it sends only a final answer written right after it, with no tool call or new message in between.' : '',
-  titles.length ? `These question cards were opened without telling the user in Chat:\n${titles.map((title) => `- ${title}`).join('\n')}` : '',
+  titles.length ? `These cards already appear in Chat. Publish any missing context for them:\n${titles.map((title) => `- ${title}`).join('\n')}` : '',
   'Call lead.publish as your last tool now, then write what the user must know as a complete reply. If it no longer matters to them, end the turn with one line instead. This reminder comes once.',
 ].filter(Boolean).join('\n\n');
 

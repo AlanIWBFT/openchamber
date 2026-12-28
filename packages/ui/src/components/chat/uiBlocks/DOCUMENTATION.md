@@ -6,6 +6,8 @@ An assistant reply can carry fenced `openui-lang` blocks. This module owns the c
 
 ## Invariants
 
+- `BlockStack`, `BlockText`, `ChoiceInput` and `SendButton` also draw Lead questions in Chat. `ChoiceField.tsx` binds the input to Render's form, where field and page notes are independent and Choice labels are plain text. Lead passes its question Markdown through `labelContent` and supplies its own draft and send handler without creating a Render page or a waiting turn.
+- Lead replay passes the saved selection to the same disabled, read-only `ChoiceInput` and uses `PageAskStatus` for the summary. Its note stays outside the disabled field so even a long note can be read in full. Replay has no send handler or draft access.
 - Assistant replies and their image exports draw blocks: `MarkdownRenderer` sets `uiBlocks` for the `assistant` variant, and a subagent call's expanded row draws the subagent's reply the same way (`ToolPart`). Copies keep the source. User messages, reasoning, other tool output and documents show the fence as code.
 - Block Markdown follows the chat's double-tilde rule for strikethrough, so a path such as `~/a/~ b` stays literal. Plain-text fields such as `KeyValue` do not parse Markdown.
 - The catalog in `catalog.ts` is the one source for the parser, validation and the agent's signatures of the built-in components. An extension's component never takes a catalog name or one an earlier extension holds. After changing it, run `bun run --cwd packages/ui ui-blocks:generate`; `guidance.test.ts` fails while the server copy is stale.
