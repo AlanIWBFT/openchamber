@@ -203,6 +203,7 @@ export const createSessionLeadServer = ({
   });
 
   const handover = createLeadHandover({
+    syncKnowledge,
     resolveSessionDirectory,
     readSessionMetadata,
     updateMetadata,

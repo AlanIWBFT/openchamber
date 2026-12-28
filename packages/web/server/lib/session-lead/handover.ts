@@ -17,6 +17,7 @@ interface LeadHandoverOptions {
   updateMetadata: (sessionId: string, decide: MetadataDecider, directory: string) => Promise<{ changed: boolean }>;
   openCode: (directory: string) => SessionClient;
   isBusy: (sessionId: string) => Promise<boolean>;
+  syncKnowledge: (sessionId: string, directory: string) => Promise<boolean>;
   registerResult: (entry: { parentSessionId: string; sessionId: string; dispatchedAt: number; afterIdleId?: string | null; requiresOwner: true }) => Promise<{ id: string }>;
   createError: (message: string, status: number) => Error;
   warn?: (...args: unknown[]) => void;
@@ -38,6 +39,7 @@ export const createLeadHandover = ({
   updateMetadata,
   openCode,
   isBusy,
+  syncKnowledge,
   registerResult,
   createError,
   warn = (...args) => console.warn(...args),
@@ -120,6 +122,7 @@ export const createLeadHandover = ({
     if (lastIdleId !== undefined) registration.afterIdleId = lastIdleId;
     await registerResult(registration)
       .catch((error: Error) => warn('[session-lead] the handed-over session\'s answer will not reach its lead:', error.message));
+    await syncKnowledge(sessionId, session.directory);
     return { sessionId, leadId };
   });
 

@@ -611,19 +611,19 @@ session.
 
 ### Choosing how to work in the local fork
 
-The lead connects new work to the goals and decisions in its brief. It keeps
-the conclusions needed for coordination and acceptance. Agents keep the
-details of investigation, implementation and testing in their own sessions.
-One agent can own the whole task. For independent parts the lead can divide
-the work. If the scope is unclear, it delegates discovery first.
+`openchamber.delegation` assigns substantive investigation, implementation
+and testing to agents. The lead owns decisions and final acceptance.
+`openchamber.lead` covers the brief, dispatch and evidence checks. Assign
+one agent or split independent parts. Delegate discovery if scope is unclear.
+Give new sessions task titles so authorized peers can find the right owner.
 
 The lead can answer simple questions from context, check governing rules and
 inspect specific cited evidence. It sends open questions back to an agent.
 After a handover it verifies completed work and continues with the existing
 agent or delegates remaining work to another, avoiding duplicate work.
-These are standing instructions in `openchamber.lead` and the lead version
-of `openchamber.delegation` in `../session-knowledge/`. They leave tool
-permissions unchanged and require no reminder on each user message.
+After a successful handover the server refreshes the child's instructions
+without waking it. A failed lead wake rolls back before this refresh.
+Later sends retry the usual sync. These instructions grant no permissions.
 
 Before dispatch the lead reads relevant memory, checks permissions,
 confirms applicable approvals, writes the brief and opens the outcome track.

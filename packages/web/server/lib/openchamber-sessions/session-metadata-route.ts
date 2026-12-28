@@ -21,9 +21,13 @@ export async function setSessionMetadata(
   sessionID: string | undefined,
   payload: MetadataPayload,
   write: (id: string, patch: SessionMetadata, directory: string) => Promise<SessionMetadata | undefined>,
+  syncInstructions: (id: string) => Promise<void>,
 ) {
   const { id, patch, directory } = metadataTarget(sessionID, payload);
-  return { metadata: await write(id, patch, directory) };
+  const metadata = await write(id, patch, directory);
+  const link = patch.openchamber;
+  if (isMetadata(link) && link.kind === null && (link.parentID === null || link.remoteOwner === null)) await syncInstructions(id);
+  return { metadata };
 }
 
 export async function compareAndSetSessionMetadata(

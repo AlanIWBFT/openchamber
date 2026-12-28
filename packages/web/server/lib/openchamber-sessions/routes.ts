@@ -759,6 +759,19 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return { model, agent, variant };
   };
 
+  const syncInstructions = async (sessionID: string, client?: SessionClient, clearStyle = false) => {
+    if (!sessionKnowledgeRuntime) return;
+    try {
+      const session = await (client ?? clientFor()).session.get({ sessionID });
+      const directory = asNonEmptyString(session?.location?.directory);
+      if (!directory) return;
+      if (clearStyle) await sessionKnowledgeRuntime.sync(sessionID, directory, '');
+      else await sessionKnowledgeRuntime.sync(sessionID, directory);
+    } catch (error) {
+      console.warn('[OpenChamberSessions] Failed to sync session instructions:', (hasMessage(error) ? error.message : undefined) || error);
+    }
+  };
+
   const dispatchPrompt = async ({
     client,
     sessionID,
@@ -825,18 +838,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (forkOwner) {
       const ready = await updateMetadata(sessionID, (current) => pendingForkOwner(current) === forkOwner ? { openchamber: { forkPending: null } } : null, directory);
       if (!ready.changed) throw new OpenChamberControlError('The supervised fork changed owners. No prompt was sent.', 409);
-    } else if (sessionKnowledgeRuntime) {
-      try {
-        const session = await client.session.get({ sessionID });
-        const sessionDirectory = asNonEmptyString(session?.location?.directory);
-        if (sessionDirectory) {
-          if (clearResponseStyle) await sessionKnowledgeRuntime.sync(sessionID, sessionDirectory, '');
-          else await sessionKnowledgeRuntime.sync(sessionID, sessionDirectory);
-        }
-      } catch (error) {
-        console.warn('[OpenChamberSessions] Failed to read session directory for knowledge sync:', (hasMessage(error) ? error.message : undefined) || error);
-      }
-    }
+    } else await syncInstructions(sessionID, client, clearResponseStyle);
 
     const activate = goalInput.enabled && grant ? await stageDispatchGoal(grant, goalOptions, createGoal,
       () => sessionMetadataStore.get(sessionID, { directory }), decide => updateMetadata(sessionID, decide, directory)) : undefined;
@@ -911,10 +913,8 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return metadata;
   };
 
-  const setMetadata = (sessionID: string | undefined, payload: SessionPayload = {}) =>
-    setSessionMetadata(sessionID, payload, writeMetadata);
-  const compareAndSetMetadata = (sessionID: string | undefined, payload: SessionPayload = {}) =>
-    compareAndSetSessionMetadata(sessionID, payload, updateMetadata);
+  const setMetadata = (sessionID: string | undefined, payload: SessionPayload = {}) => setSessionMetadata(sessionID, payload, writeMetadata, syncInstructions);
+  const compareAndSetMetadata = (sessionID: string | undefined, payload: SessionPayload = {}) => compareAndSetSessionMetadata(sessionID, payload, updateMetadata);
 
   const getMetadata = async (sessionID: string | undefined, directory = '') => {
     const id = asNonEmptyString(sessionID);

@@ -731,7 +731,7 @@ describe('dispatch results runtime', () => {
         session: { get: async () => ({}), update: async () => {}, synthetic: async () => {} },
         message: { list: async () => ({ data: [idle('failed', 13)] }) },
       }),
-      isBusy: async () => false, registerResult: runtime.register, now: () => 14,
+      isBusy: async () => false, registerResult: runtime.register, syncKnowledge: async () => true, now: () => 14,
     });
     await handover.handOver(child.id, 'ses_parent');
     runtime.stop();

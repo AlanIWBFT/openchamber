@@ -29,8 +29,7 @@ const OPERATOR_CHILD_NOTE = [
   'The user does not interact with this session. Your parent agent started it as part of its own work and can reply with a follow-up message.',
   `When you need a decision to proceed, ask your parent agent. Put the question in plain text in your answer, call ${REPORT_TOOL} with state "needs-decision" and the question, then end your turn. Do not use tools that wait for an answer, and do not draw openui-lang blocks with buttons or choices.`,
   'When an action is refused, do not get it done another way: say in your answer what was refused and why the work needs it.',
-  'session.list {peers:true} lists the other sessions your parent agent runs. Settle shared files, branches or machines with one of them directly through session.send.',
-  'What you start must wake you: run a long command as a background command of your shell tool, or use wait.start. A process you detach yourself (nohup, &, tmux) wakes nobody when it ends.',
+  'Run long commands with the shell tool in the background. Detached processes cannot wake you.',
   OPERATOR_CHILD_STATUS_NOTE,
 ].join('\n\n');
 

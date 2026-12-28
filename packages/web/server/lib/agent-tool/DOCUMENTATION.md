@@ -423,8 +423,8 @@ check. It reads current unconfirmed notices without acknowledging them.
 The worker schema gains board actions only after a positive local grant.
 Both plugin forms use the same hook. See `../boards/DOCUMENTATION.md`.
 
-Every tool's description, action descriptions and input schema ride in every
-request, so each rule is stated once, in the fewest words that keep it, at the
+Direct tools carry descriptions and schemas in the request. Code Mode can
+expose a catalog first and return signatures on demand. State each rule at the
 level where the agent needs it: the tool description says what the tool is
 and the few rules that hold for every call, an action description its required
 inputs and one non-obvious behavior, a parameter description its format,

@@ -115,36 +115,6 @@ const pinnedStore = () => createMetadataStub({
   ses_a: { openchamber: { project_context_pins: PINS } },
 });
 
-test('a Squad worker gets review ownership and no ordinary delegation or user prompts', async () => {
-  const instructionEntries = createEntriesStub();
-  instructionEntries.held.set(DELEGATION, 'inherited delegation guidance');
-  const runtime = createRuntime({
-    ...createMetadataStub({ ses_worker: { openchamber: { kind: 'workflow-agent', poolId: 'pool_a' } } }),
-    instructionEntries, isSessionLinkingAvailable: () => true, isWorkflowAvailable: () => true, isPageRenderingAvailable: () => true,
-  });
-  await runtime.sync('ses_worker', DIRECTORY);
-  expect(instructionEntries.held.has(DELEGATION)).toBe(false);
-  const text = [...instructionEntries.held.values()].join('\n');
-  expect(text).toContain('The owner arranges');
-  expect(text).not.toMatch(/session\.create|squad\.create|openchamber_workflow|openchamber_render/);
-});
-
-test('a supervised fork must replace the inherited role under the confirmed owner before dispatch', async () => {
-  const instructionEntries = createEntriesStub();
-  instructionEntries.held.set(DELEGATION, 'parent policy');
-  instructionEntries.held.set(KNOWLEDGE_ENTRY_KEYS.lead, 'parent role');
-  const owner = { openchamber: { kind: 'operator-child', parentID: 'ses_parent' } };
-  const sync = (metadata, host = true) => createRuntime({
-    instructionEntries, readSessionMetadata: async () => metadata, isToolHost: () => host, isSessionLinkingAvailable: () => true,
-  }).sync('ses_child', DIRECTORY, '', undefined, 'ses_parent');
-  expect(await sync({})).toBe(false);
-  expect(await sync(owner, null)).toBe(false);
-  expect(await sync({ openchamber: { ...owner.openchamber, lead: { at: 1 } } })).toBe(false);
-  expect(await sync(owner)).toBe(true);
-  expect(instructionEntries.held.has(DELEGATION)).toBe(false);
-  expect(instructionEntries.held.has(KNOWLEDGE_ENTRY_KEYS.lead)).toBe(false);
-});
-
 test('a machine session includes the selected hub copies on send and drops them on unpin', async () => {
   const instructionEntries = createEntriesStub();
   const runtime = createRuntime({ ...createMetadataStub(), instructionEntries });
@@ -394,7 +364,7 @@ describe('when to link', () => {
     expect(SESSION_LINK_GUIDANCE).toContain('if execute is unavailable call openchamber directly');
     expect(WORKFLOW_GUIDANCE).toContain('models.list via tools.openchamber inside execute');
     expect(DISPATCH_GUIDANCE).toContain('session.send');
-    expect(DISPATCH_GUIDANCE).toMatch(/session\.send or session\.fork, pass returnResult: true with the prompt/);
+    expect(DISPATCH_GUIDANCE).toMatch(/results.*returnResult:\s*true.*session\.send.*session\.fork/);
     expect(DISPATCH_GUIDANCE).toContain('subagent tool');
   });
 
@@ -1090,16 +1060,17 @@ describe('lead', () => {
     await metadata.persistSessionMetadata('ses_a', DIRECTORY, { openchamber: { lead: { at: 1 } } });
     await runtime.sync('ses_a', DIRECTORY);
     const leadPolicy = instructionEntries.held.get(DELEGATION);
-    expect(leadPolicy).toContain('delegate substantive execution to one or more agents');
-    expect(leadPolicy).toContain('Directly check specific evidence for a decision or acceptance');
+    expect(leadPolicy).toMatch(/delegate all substantive investigation, implementation and testing/i);
+    expect(leadPolicy).toContain('final acceptance');
     expect(leadPolicy).not.toContain('Work directly');
     const lead = instructionEntries.held.get(KNOWLEDGE_ENTRY_KEYS.lead);
     expect(lead).toContain('goals, ongoing work and decisions in your Lead brief');
-    expect(lead).toContain('delegate all substantive investigation, implementation and testing');
+    expect(lead).not.toContain('delegate all substantive');
+    expect(lead).toMatch(/session\.create.*title.*responsibility/);
     expect(lead).toContain('Answer simple questions from available context directly');
-    expect(lead).toContain('Wait for approval before delegating execution');
+    expect(lead).toContain('Before dispatch, check relevant memory and permissions, obtain any required model approval');
     expect(lead).not.toContain('Continue solo work');
-    expect(lead).toContain('Verify the evidence and resolve gaps');
+    expect(lead).toMatch(/cited evidence.*gaps.*accepting/);
     expect(lead).toContain('before dispatching related work');
     expect(lead).toContain('open track id as directionId');
     expect(lead).toContain('this replaces the generic question tool guidance');

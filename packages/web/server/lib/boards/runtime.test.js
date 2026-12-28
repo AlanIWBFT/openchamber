@@ -301,7 +301,7 @@ function handover(synthetic = async () => ({})) {
     resolveSessionDirectory: async () => '/repo', readSessionMetadata: store.get,
     updateMetadata: (id, decide, directory) => store.updateSessionMetadata(id, decide, { directory }),
     openCode: () => ({ session: { get: read, update, synthetic }, message: { list: async () => ({ data: [] }) } }),
-    isBusy: async () => false, registerResult: async () => ({ id: 'dispatch' }), createError: message => new Error(message),
+    isBusy: async () => false, registerResult: async () => ({ id: 'dispatch' }), syncKnowledge: async () => true, createError: message => new Error(message),
   });
   return {
     adopt: () => runtime.handOver(owner, lead),

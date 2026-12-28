@@ -47,22 +47,20 @@ export const KNOWLEDGE_ENTRY_KEYS = {
   leadBrief: 'openchamber.lead-brief',
 } as const;
 
-const TOOL_ENTRY_KEYS = [
-  KNOWLEDGE_ENTRY_KEYS.memory,
+const ROLE_ENTRY_KEYS = [
   KNOWLEDGE_ENTRY_KEYS.guidance,
   KNOWLEDGE_ENTRY_KEYS.delegation,
   KNOWLEDGE_ENTRY_KEYS.naming,
   KNOWLEDGE_ENTRY_KEYS.machines,
-  KNOWLEDGE_ENTRY_KEYS.actions,
   KNOWLEDGE_ENTRY_KEYS.render,
   KNOWLEDGE_ENTRY_KEYS.secrets,
   KNOWLEDGE_ENTRY_KEYS.workflow,
   KNOWLEDGE_ENTRY_KEYS.cards,
-  KNOWLEDGE_ENTRY_KEYS.memoryRules,
-  KNOWLEDGE_ENTRY_KEYS.checkout,
   KNOWLEDGE_ENTRY_KEYS.lead,
   KNOWLEDGE_ENTRY_KEYS.leadBrief,
 ] as const;
+
+const TOOL_ENTRY_KEYS = [...ROLE_ENTRY_KEYS, KNOWLEDGE_ENTRY_KEYS.memory, KNOWLEDGE_ENTRY_KEYS.memoryRules, KNOWLEDGE_ENTRY_KEYS.checkout, KNOWLEDGE_ENTRY_KEYS.actions];
 
 const CONTROL_TOOL = 'openchamber';
 const MEMORY_TOOL = 'openchamber_memory';
@@ -108,24 +106,32 @@ export const SESSION_LINK_GUIDANCE = 'For control actions use tools.openchamber 
 
 export const WORK_NAME_GUIDANCE = "Call work.name once the task is clear: up to 4 words naming the task, never a step, in the language of the user's latest message. A branch name stays in English. Rename only for a different task. Keep user names.";
 
-export const WAIT_GUIDANCE = 'Code Mode: JSON.parse openchamber results, check ok before data. Use wait.start only for pending work that will not wake you itself.'
-  + ' Background subagents and ownWork results wake you. Continue independent work, then end the turn if blocked. Skip extra timers.'
+const waitForWork = 'Code Mode: JSON.parse openchamber results, check ok before data. Use wait.start only for pending work that will not wake you itself.'
+  + ' Background subagents and ownWork results wake you. Continue independent work, then end the turn if blocked. Skip extra timers.';
+
+export const WAIT_GUIDANCE = waitForWork
   + ' Check wait.list, register {source:"script",args:{code,minutes,hours}} for one model-free check and wake, then end turn. No polling or recurring model calls. A recurring check for a duty the user gave you: schedule.create with a check command, which wakes you only on a finding.';
 
-const delegationGuidance = (lead: boolean) => 'Own the outcome through verification.'
-  + (lead ? ' As Lead, delegate substantive execution to one or more agents' : ' Work directly, delegate the whole task or share it,')
+const childGuidance = (local: boolean) => [
+  SESSION_LINK_GUIDANCE, waitForWork,
+  'See wait.list for one-shot checks. No polling. Ask your owner via openchamber_report (needs-decision). Never consult peers on independent reviews.',
+  ...(local ? ['If collaboration is authorized, session.list {peers:true} finds peers by task title, even idle ones. For a specific request use session.send; add returnResult:true only if you need a reply.'] : []),
+].join('\n\n');
+
+const delegationGuidance = (lead: boolean) => (lead
+  ? 'As Lead, delegate all substantive investigation, implementation and testing. Own decisions and final acceptance. Work'
+  : 'Own the outcome through verification. Work directly, delegate the whole task or share it,')
   + ' within user and project rules, refusals, tool permissions, model approvals and budget. Keep tightly coupled work with one owner.'
-  + (lead
-    ? " Keep investigation details in the agents' sessions. Directly check specific evidence for a decision or acceptance. Delegate further investigation."
-    : ' Weigh the context a fresh agent needs against the value of keeping a long investigation in its session, even without parallel speedup. Gather what you need to choose.')
+  + (lead ? '' : ' Weigh the context a fresh agent needs against the value of keeping a long investigation in its session, even without parallel speedup. Gather what you need to choose.')
   + ' Adapt as evidence changes. Pass on scope, constraints, shared workspace checks and acceptance criteria. Let each owner investigate and verify their part.'
-  + ' Ask for concise conclusions, evidence references, risks and open issues. Keep raw data at the source. Verify what matters; reuse an agent for follow-up or start fresh for independence.'
+  + ' Ask for concise conclusions, evidence references, risks and open issues. Keep raw data at the source.'
+  + (lead ? '' : ' Verify what matters; reuse an agent for follow-up or start fresh for independence.')
   + ' The native general subagent can take a whole task. Set the native subagent model only on explicit user request.'
   + ' For supervised work use OpenChamber actions with {ownWork:true,prompt}: session.create for fresh context or session.fork for your full settled history here. Check promptDispatched and resultDelivery.'
   + ' Omit ownWork for user chats. The separate tools.opencode.session.create requires an explicit user request.';
 
 export const DISPATCH_GUIDANCE = 'Fresh context: subagent tool (reuse via sessionID).'
-  + ' Find sessions via session.list. For session.send or session.fork, pass returnResult: true with the prompt.'
+  + ' Find via session.list. For results add returnResult:true to session.send or session.fork prompts.'
   + ' Batch noisy results with watch.start (childIds, minutes); watch.read for detail. For queues, dependencies or shared resources consider squad.create within approved models; verify squad.result evidence.';
 
 export const WAKE_REPLY_GUIDANCE = 'After a background or session wake, say in your final reply what changed since your last one and repeat outstanding questions, decisions and user steps. Do not recap earlier findings.';
@@ -465,21 +471,26 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
       const { toolHost, ...collected } = await collect(directory, session ? readPins(session) : null, { sessionId, nextAgent });
       const owner = childOwnerOf(session);
       if (forkOwner && (owner?.kind !== 'local' || owner.sessionId !== forkOwner || toolHost !== true || readLead(session?.metadata))) return false;
+      if (collected.checkout && (owner || (!session && readSessionMetadata))) collected.checkout.placeholder = false;
       const entries: Partial<KnowledgeEntries> = buildKnowledgeEntries({
         ...collected,
+        ...(owner && { rendering: false, secrets: false, naming: false }),
         responseStyleInstruction,
         extensions: await readExtensionInstructions(directory).catch(() => null) ?? undefined,
         lead: await readLeadContext(sessionId, session),
       });
-      if (owner) entries[KNOWLEDGE_ENTRY_KEYS.delegation] = '';
+      if (owner) {
+        entries[KNOWLEDGE_ENTRY_KEYS.delegation] = '';
+        if (collected.workflows) entries[KNOWLEDGE_ENTRY_KEYS.workflow] = 'Run openchamber_workflow only on request with user approval of the plan and models, even with auto-approval.';
+        if (collected.linking) entries[KNOWLEDGE_ENTRY_KEYS.guidance] = childGuidance(owner.kind === 'local');
+      }
       if (workerLink(session?.metadata)) {
-        for (const key of TOOL_ENTRY_KEYS) {
-          if (key !== KNOWLEDGE_ENTRY_KEYS.checkout && key !== KNOWLEDGE_ENTRY_KEYS.memory &&
-              key !== KNOWLEDGE_ENTRY_KEYS.memoryRules && key !== KNOWLEDGE_ENTRY_KEYS.actions) entries[key] = '';
-        }
+        for (const key of ROLE_ENTRY_KEYS) entries[key] = '';
         entries[KNOWLEDGE_ENTRY_KEYS.guidance] = workerGuidance;
-      } else if (toolHost === null || (readSessionMetadata && !session)) {
-        for (const key of TOOL_ENTRY_KEYS) if (toolHost === null || entries[key]) delete entries[key];
+      } else if (toolHost === null) {
+        for (const key of TOOL_ENTRY_KEYS) delete entries[key];
+      } else if (!session && readSessionMetadata) {
+        for (const key of [...ROLE_ENTRY_KEYS, KNOWLEDGE_ENTRY_KEYS.memoryRules]) if (entries[key]) delete entries[key];
       }
       const current = await instructionEntries.list?.(sessionId, directory).catch(() => undefined);
       const held = current && new Map(current.map(({ key, value }) => [key, value]));

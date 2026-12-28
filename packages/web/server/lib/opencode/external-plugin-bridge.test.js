@@ -957,7 +957,7 @@ describe('external-plugin-bridge', () => {
       ensureCredentials: () => ({ url, token: 'tok' }), isExternalLocal: () => true,
     });
     const fetchMock = vi.fn().mockRejectedValueOnce(new Error('disconnected'))
-      .mockResolvedValueOnce(Response.json({ boards: [{ boardId: 'board_test', title: 'Clock', topics: [], pending: [] }] }));
+      .mockResolvedValueOnce(Response.json({ boards: [{ boardId: 'board_test', title: 'Clock', newest: 1, topics: [], pending: [] }] }));
     vi.stubGlobal('fetch', fetchMock);
     let cleanup;
     try {

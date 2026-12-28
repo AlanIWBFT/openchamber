@@ -274,7 +274,7 @@ description does not repeat it. Stated only in the action's description it went 
 agent handed an issue to investigate saw no reason to open a session-control
 tool, so it never linked anything. It goes into `openchamber.guidance`.
 
-The same sessions are told how to hand work to another session
+Ordinary primary sessions learn how to hand work to another session
 (`DISPATCH_GUIDANCE`). The shared control rule names `tools.openchamber` inside `execute`, and the direct
 `openchamber` tool when `execute` is unavailable. Told only "the openchamber tool", an agent looked for a direct tool
 of that name, found `openchamber_secret` and `openchamber_render`, and called
@@ -287,6 +287,21 @@ tool permission. Unknown session identity preserves the previous value;
 disabling control, running as an operator child or entering a Squad worker
 clears it. A supervised fork must confirm its local owner and clear the copied
 delegation and Lead instructions before its first prompt.
+
+Operator children ask their owner for decisions. On each sync they keep
+control, linking and wait instructions but drop user interaction, work naming,
+general dispatch and user-facing wake summaries. When workflows are available
+they retain the approval requirement. Local children can find an authorized
+peer by task title even after it goes idle. Independent reviews stay isolated:
+the board service records that restriction separately from session metadata.
+Board hints come only from the plugin's live membership check.
+
+The first synthetic note covers ownership, refusals and reporting. Changing
+the instruction entries on a later send cannot rewrite an older note or an
+inherited transcript. A failed role read must not replace a child's entries
+with user prompts. On UI takeover the server refreshes the entries after
+the ownership write so a pending wait can resume with ordinary chat guidance
+before the next user message. This does not wake the session.
 
 Read relevant memory before both direct work and dispatch. One agent can own
 the investigation, changes and checks together. The native subagent model
@@ -340,7 +355,9 @@ the task and dropped the rename, so `work.name` now refuses a placeholder
 worktree without `branch` (`../openchamber-sessions/work-naming.js`). A
 rename changes the entry, so OpenCode tells the agent about the new branch
 and the instruction leaves with it. A failed placeholder check tells only the
-branch. The agent picks the name, since it fits the repository where a slug
+branch. Operator children keep the directory and branch without the rename
+request. A failed role read also omits that request. This changes no tool
+permissions. The agent picks the name, since it fits the repository where a slug
 of the task title would not.
 
 What the agent can do about a busy checkout, moving into a worktree, is
@@ -354,7 +371,7 @@ depends on how the user works.
 
 `ui-blocks-guidance.ts` is generated from `packages/ui/src/components/chat/uiBlocks/guidance.ts` by `bun run --cwd packages/ui ui-blocks:generate`. Changes to the guidance originate in that source so regeneration preserves them.
 
-A session whose agent has the `openchamber_render` tool (the setting is
+A user-facing session whose agent has the `openchamber_render` tool (the setting is
 on and the agent has OpenChamber's tools, read through `isPageRenderingAvailable`)
 is told how to draw UI blocks inside its reply (`UI_BLOCKS_GUIDANCE`, generated
 from the UI's block catalog into `ui-blocks-guidance.ts`, see
@@ -377,7 +394,7 @@ change to the text reaches running sessions on their next message.
 
 ## Commands the user runs
 
-A session with `openchamber_render` is told to give a command the user should
+A user-facing session with `openchamber_render` is told to give a command the user should
 run themselves in a `bash` fence and end the turn (`REPLY_COMMAND_GUIDANCE`):
 that fence gets a Run button,
 and the agent continues from the output by itself
@@ -388,7 +405,7 @@ rules out prompts because OpenCode runs the command with stdin closed.
 
 ## When to ask for a secret
 
-A session whose agent has the `openchamber_secret` tool (the setting is on and
+A user-facing session whose agent has the `openchamber_secret` tool (the setting is on and
 the agent has OpenChamber's tools, read through `isSecretRequestAvailable`) is told
 to ask for any secret on the tool's card and never in the chat
 (`SECRET_REQUEST_GUIDANCE`). An agent needs the rule before it thinks of the
@@ -397,7 +414,7 @@ description says only what the card does.
 
 ## When to offer a workflow
 
-A session whose agent has the `openchamber_workflow` tool (a build with
+An ordinary user chat whose agent has the `openchamber_workflow` tool (a build with
 workflows, the setting on, and the agent has OpenChamber's tools, read through
 `isWorkflowAvailable`) is told when a task is big enough for one
 (`WORKFLOW_GUIDANCE`). A run costs many agents, so the agent starts one only
