@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { REPORT_TOOL, WORKFLOW_ANSWER_TOOL } from '../openchamber-control/actions.js';
+import { workerParameters } from '../openchamber-control/squad-input.js';
 import { workerReport } from '../pools/contracts.js';
 import { workerActions, workerGuidance } from '../pools/worker-policy.js';
 import { MODEL_REQUEST_HOOKS } from '../opencode/model-request-hooks.js';
@@ -34,16 +35,10 @@ const { $schema: _dialect, ...squadParameters } = z.toJSONSchema(workerReport, {
 const workerControl = {
   type: 'object',
   properties: {
-    action: { type: 'string', enum: workerActions },
-    parameters: {
-      type: 'object', required: ['squadId'],
-      properties: {
-        squadId: { type: 'string' },
-        squad: { type: 'object', description: 'squad.status gives a short overview. squad.result returns all results or accepts {key?,attempt?,after?,limit?}. For squad.message use {to:{task:"pin"},text} even for a finished unnamed worker, or {to:{tasks:["pin","pill"]},text}. Read squad.messages with {after?,limit?}. Use squad.knowledge with {knowledge?,query?,after?,limit?}.' },
-      },
-    },
+    action: { type: 'string', enum: [...workerActions, 'help'] },
+    parameters: { type: 'object', properties: workerParameters },
   },
-  required: ['action', 'parameters'],
+  required: ['action'],
 };
 
 export const SQUAD_REPORT_HOOK = `
@@ -68,7 +63,7 @@ export const SQUAD_REPORT_HOOK = `
       }`;
 
 export const SQUAD_CLAIM = `
-          const session = args.action === "report.send" || args.action?.startsWith?.("squad.") || args.action?.startsWith?.("board.")
+          const session = args.action === "report.send" || args.action === "help" || args.action?.startsWith?.("squad.") || args.action?.startsWith?.("board.")
             ? await ctx.session?.get?.({ sessionID: context.sessionID }) : null
           const link = (session?.data ?? session)?.metadata?.openchamber
           const poolFence = link?.kind === "workflow-agent" ? link.poolFence : undefined`;
@@ -88,8 +83,8 @@ export const FETCH_WHEN_SERVER_ANSWERS = `const fetchWhenServerAnswers = async (
 
 export const REPORT_SUBAGENT_HOOK = `
     const removeReportFromSubagents = async (draft) => {
-      if (!draft.tools || !Object.hasOwn(draft.tools, ${JSON.stringify(REPORT_TOOL)})) return
-      const session = await ctx.session.get({ sessionID: draft.sessionID }).catch(() => null)
+      if (!draft.tools?.openchamber && !draft.tools?.openchamber_report) return
+      const session = await ctx.session.get?.({ sessionID: draft.sessionID }).catch(() => null)
       if (session?.parentID ?? session?.data?.parentID) delete draft.tools[${JSON.stringify(REPORT_TOOL)}]${SQUAD_REPORT_HOOK}
     }
     for (const name of ${JSON.stringify(MODEL_REQUEST_HOOKS)}) await ctx.session.hook(name, removeReportFromSubagents)${INTERIM_NOTE_HOOK}`;

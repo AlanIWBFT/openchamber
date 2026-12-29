@@ -13,7 +13,7 @@ import type { Application, Request } from '../shared/http-contracts.js';
 import { WORKFLOW_PARKED, WorkflowAgentStopped, type createWorkflowAgentSessions } from '../workflows/agent-session.js';
 import type { AnswerSlot, PromptAdmission, WorkflowSchema, WorkflowTurnOutcome } from '../workflows/contracts.js';
 import { MACHINE_AGENT_PATH, agentTurnKey, machineAgentRequestSchema } from '../workflows/machine-agents.js';
-import { NODE_SQUAD_CAPABILITY } from './status.js';
+import { controlUnavailable, NODE_SQUAD_CAPABILITY, NODE_SQUAD_ENVELOPES, type ReadSquadControl } from './status.js';
 import type { TurnFields } from '../workflows/machine-agents.js';
 import type { DispatchOutboxStore, OutboxEntry } from './outbox.js';
 import type { HubCaller, ReadAgentsOff } from './routes.js';
@@ -23,7 +23,12 @@ import type { createPoolMailbox } from '../pools/mailbox.js';
 
 const failureFieldsSchema = z.object({ statusCode: z.number().int().min(400).max(599).optional().catch(undefined), code: z.string().optional().catch(undefined) });
 
-type AgentRequest = z.infer<typeof machineAgentRequestSchema>;
+const receiptId = z.string().min(1).max(200);
+const squadReceipt = z.strictObject({
+  action: z.literal(NODE_SQUAD_CAPABILITY), receiptOnly: z.literal(true),
+  input: z.strictObject({ runId: receiptId.startsWith('pool_'), agentKey: receiptId, requestId: receiptId, directory: z.string().min(1) }),
+});
+type AgentRequest = z.infer<typeof machineAgentRequestSchema> | z.infer<typeof squadReceipt>;
 
 interface FailureBody {
   error: string;
@@ -34,7 +39,7 @@ type InputOf<Action extends AgentRequest['action']> = Extract<AgentRequest, { ac
 type AttachInput = InputOf<'workflow-agent.attach'>;
 type SessionInput = InputOf<'workflow-agent.usage'>;
 type CancellationInput = InputOf<'workflow-agent.cancel-admission'>;
-type AdmissionRequest = Extract<AgentRequest, { action: 'workflow-agent.start' | 'workflow-agent.follow-up' }>;
+type AdmissionRequest = Extract<AgentRequest, { action: 'workflow-agent.start' | 'workflow-agent.follow-up' | typeof NODE_SQUAD_CAPABILITY }>;
 type AdmissionReceipt = { sessionId: string; afterIdleId: string | null };
 type TurnFile = Awaited<ReturnType<typeof openMachineWorkflowTurn>>;
 
@@ -51,6 +56,7 @@ interface Turn {
 }
 
 export interface NodeWorkflowAgentsOptions {
+  readSquadControl?: ReadSquadControl;
   poolMailbox?: ReturnType<typeof createPoolMailbox>;
   dataDir: string;
   sessions: Sessions;
@@ -68,7 +74,7 @@ const failure = (error: Error): WorkflowTurnOutcome => ({ state: 'error', text: 
 const storageKey = (hub: string, requestId: string) => crypto.createHash('sha256').update(JSON.stringify([hub, requestId])).digest('hex');
 const cancelledAdmission = () => new OpenChamberControlError('The hub cancelled this workflow admission', 409, { code: 'workflow_admission_cancelled' });
 
-export function createNodeWorkflowAgents({ dataDir, sessions, holdAnswer, outbox, reserveSlot, schemaEnabled, poolMailbox, now = Date.now, logger = console }: NodeWorkflowAgentsOptions) {
+export function createNodeWorkflowAgents({ dataDir, sessions, holdAnswer, outbox, reserveSlot, schemaEnabled, poolMailbox, readSquadControl, now = Date.now, logger = console }: NodeWorkflowAgentsOptions) {
   const armed = new Map<string, AbortController>();
   const controllers = new Set<AbortController>();
   const lifetime = new AbortController();
@@ -177,30 +183,42 @@ export function createNodeWorkflowAgents({ dataDir, sessions, holdAnswer, outbox
   };
 
   const runAdmission = async (request: AdmissionRequest, caller: HubCaller, key: string, signal: AbortController) => {
-    const { input } = request;
+    const { runId, agentKey, directory, requestId } = request.input;
+    const squad = runId.startsWith('pool_');
     const file = await openMachineWorkflowTurn(dataDir, key);
     const prior = file.saved;
     const turn: Turn = {
-      hub: caller.hub, runId: input.runId, agentKey: input.agentKey, directory: input.directory,
-      title: request.action === 'workflow-agent.start' ? request.input.title : '', schema: input.schema, requestId: input.requestId,
+      hub: caller.hub, runId, agentKey, directory, requestId,
+      title: request.action === 'workflow-agent.start' ? request.input.title : '',
+      schema: request.action === NODE_SQUAD_CAPABILITY ? undefined : request.input.schema,
     };
     const promptId = `msg_${key}`;
-    if (!prior?.sessionId && input.schema && !await schemaEnabled()) {
+    if (!prior?.sessionId && turn.schema && !await schemaEnabled()) {
       throw new OpenChamberControlError('This machine needs Workflows enabled to accept a workflow agent with a schema answer', 409, { code: 'workflow_schema_unavailable' });
     }
-    const needsSlot = request.action === 'workflow-agent.start' ? request.input.requireSlot : input.runId.startsWith('pool_');
+    const needsSlot = request.action === 'workflow-agent.start' ? request.input.requireSlot : squad;
+    const checkControl = async () => {
+      if (!readSquadControl) return;
+      const control = await readSquadControl();
+      if (control !== true) throw new OpenChamberControlError(controlUnavailable(control), 409, { code: 'refused_by_policy' });
+    };
     let reservation: SlotReservation | undefined;
     let sessionId = request.action === 'workflow-agent.follow-up' ? request.input.sessionId : prior?.sessionId;
     let release = () => {};
     try {
       if (prior?.sessionId && prior.afterIdleId !== undefined && (prior.admitted ||
-          await sessions.hasPrompt(input.directory, prior.sessionId, promptId, prior.afterIdleId, signal.signal))) {
+          await sessions.hasPrompt(directory, prior.sessionId, promptId, prior.afterIdleId, signal.signal))) {
         if (!prior.admitted) await file.update({ admitted: true });
         if (signal.signal.aborted) throw cancelledAdmission();
         const receipt = { sessionId: prior.sessionId, afterIdleId: prior.afterIdleId };
         watchTurn(turn, receipt, file);
         return receipt;
       }
+      if (squad) await checkControl();
+      if (request.action === NODE_SQUAD_CAPABILITY) {
+        throw new OpenChamberControlError('No matching Squad admission was found on this machine.', 409, { code: 'refused_by_policy' });
+      }
+      const { input } = request;
       if (needsSlot) reservation = await reserveSlot();
       if (signal.signal.aborted) throw cancelledAdmission();
       if (sessionId) reservation?.bind(sessionId);
@@ -210,6 +228,7 @@ export function createNodeWorkflowAgents({ dataDir, sessions, holdAnswer, outbox
         beforePrompt: async (afterIdleId) => {
           if (!sessionId) throw new Error('The workflow prompt has no session');
           if (prior?.afterIdleId === undefined) await file.update({ sessionId, afterIdleId });
+          if (squad) await checkControl();
           release = bindTurn(sessionId, turn, file, signal.signal);
         },
       };
@@ -322,6 +341,7 @@ export function createNodeWorkflowAgents({ dataDir, sessions, holdAnswer, outbox
       case 'workflow-agent.pool-reply':
         poolMailbox?.answer(caller.hub, request.input);
         return { received: true };
+      case NODE_SQUAD_CAPABILITY:
       case 'workflow-agent.start': return admit(request, caller);
       case 'workflow-agent.follow-up': {
         const { afterIdleId } = await admit(request, caller);
@@ -345,13 +365,15 @@ export function createNodeWorkflowAgents({ dataDir, sessions, holdAnswer, outbox
   return { execute, close };
 }
 
-const squadAdmission = z.object({ action: z.literal(NODE_SQUAD_CAPABILITY), input: machineAgentRequestSchema })
+const squadAdmission = z.object({ action: z.enum(NODE_SQUAD_ENVELOPES), receiptOnly: z.literal(false).optional(), input: machineAgentRequestSchema })
   .refine(({ input }) => (input.action === 'workflow-agent.start' || input.action === 'workflow-agent.follow-up') && input.input.runId.startsWith('pool_'))
   .transform(({ input }) => input);
-const incomingRequest = z.union([machineAgentRequestSchema, squadAdmission]);
+const incomingRequest = z.union([machineAgentRequestSchema, squadAdmission, squadReceipt]);
 
-export function registerNodeWorkflowAgents(app: Application, { hubOf, agentsOff, ...options }: NodeWorkflowAgentsOptions & { hubOf: (req: Request) => Promise<HubCaller | null>; agentsOff: ReadAgentsOff }) {
-  const agents = createNodeWorkflowAgents(options);
+export function registerNodeWorkflowAgents(app: Application, { hubOf, agentsOff, ...options }: NodeWorkflowAgentsOptions & {
+  hubOf: (req: Request) => Promise<HubCaller | null>; agentsOff: ReadAgentsOff; readSquadControl: ReadSquadControl;
+}) {
+  const agents = createNodeWorkflowAgents({ ...options, readSquadControl: options.readSquadControl ?? (async () => null) });
   app.post(MACHINE_AGENT_PATH, express.json({ limit: '1mb' }), (req, res) => {
     void (async () => {
       res.setHeader('Cache-Control', 'no-store');

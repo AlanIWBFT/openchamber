@@ -8,11 +8,20 @@ The outbox rejects entries that exceed one page before writing. It drops
 artifact contents on acknowledgement and withholds them from reads when the
 administrator blocks file sharing. See `../pools/DOCUMENTATION.md`.
 
-`node.squad.v1` advertises support for worker reports and permission
-restrictions. It also names the envelope around Squad starts and follow-ups.
-An older server rejects this action if the machine changes version between
-the status read and admission. Existing turns still attach by their saved
-request ID, and ordinary workflow requests keep their original format.
+With the control tool enabled, the machine advertises both Squad envelopes
+for starts and follow-ups. Older hubs send `node.squad.v1` for fenced reports and worker
+permissions. `node.squad.v2` also supports flat worker parameters without
+`squadId` and expands `__OC_SQUAD_ARTIFACT__` in shell commands. Both
+versions use the same claim and mailbox. Existing turns still attach by
+their saved request ID. Ordinary workflow requests keep their original format.
+
+Status and admission read `agentControlToolEnabled` from the authoritative
+instance settings. Only a successful read can use the default of enabled.
+Check again before reserving a slot and just before prompting. An existing
+admission still returns its receipt when control is off or unreadable.
+The v2 `receiptOnly` request carries only the request ID, run ID, agent key
+and machine directory. It joins a pending admission for that hub and ID
+or resumes the saved turn. It cannot start work even if control is back on.
 
 ## Ownership
 

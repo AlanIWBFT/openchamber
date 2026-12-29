@@ -14,6 +14,7 @@ import type { Delegations } from '../nodes/delegations.js';
 const direction = trackSchema.extend({
   closedAt: z.number().nullable(), updatedAt: z.number(), results: z.array(z.string()),
   sessionIds: z.array(z.string()), poolIds: z.array(z.string()),
+  assignmentIds: z.array(z.string()).optional(), reportIds: z.array(z.string()).optional(),
 });
 type Direction = z.infer<typeof direction>;
 interface Stats {
@@ -46,19 +47,20 @@ const worker = z.object({
   settled: z.number().transform(Boolean), tokens: z.number().nullable().transform((n) => n ?? undefined),
   cost: z.number().nullable().transform((n) => n ?? undefined),
 });
-const unique = (values: string[]) => [...new Set(values)];
+const append = (previous: string[] = [], next: string[] = []) => [...new Set([...previous, ...next])];
 const links = (track: TrackChange) => [
   ...('sessionId' in track && track.sessionId ? [track.sessionId] : []), ...track.sessionIds ?? [],
 ];
 const merge = (old: Direction | undefined, track: TrackChange, at: number): Direction => ({
   id: track.id, title: 'title' in track ? track.title : old?.title ?? '',
+  sessionId: 'sessionId' in track && track.sessionId ? track.sessionId : old?.sessionId,
   goal: track.goal ?? old?.goal, line: track.line ?? old?.line ?? '',
   closedAt: 'close' in track ? at : null, updatedAt: at,
-  results: unique([...(old?.results ?? []), ...track.results ?? []]),
-  assignmentIds: unique([...(old?.assignmentIds ?? []), ...track.assignmentIds ?? []]),
-  reportIds: unique([...(old?.reportIds ?? []), ...track.reportIds ?? []]),
-  sessionIds: unique([...(old?.sessionIds ?? []), ...links(track)]),
-  poolIds: unique([...(old?.poolIds ?? []), ...track.poolIds ?? []]),
+  results: append(old?.results, track.results),
+  assignmentIds: append(old?.assignmentIds, track.assignmentIds),
+  reportIds: append(old?.reportIds, track.reportIds),
+  sessionIds: append(old?.sessionIds, links(track)),
+  poolIds: append(old?.poolIds, track.poolIds),
 });
 interface Options {
   journal: LeadJournal;
@@ -83,12 +85,14 @@ export function createDirections({ journal, entries, complete, listPools, create
     return delegated().flatMap(({ parentSessionId, nodeId, sessionId, closedAt, returnResult, createdAt }): AgentStanding[] => {
       if (parentSessionId !== owner || closedAt !== null || returnResult === false) return [];
       const member = `${nodeId}:${sessionId}`;
+      const job = db().get('SELECT sent,id FROM lead_assignments WHERE owner=? AND member=? ORDER BY sent DESC,rowid DESC LIMIT 1', [owner, member]);
       const row = db().get(`SELECT body FROM lead_facts
-        WHERE owner=? AND json_extract(body,'$.sessionId')=? AND json_extract(body,'$.machineId')=? ORDER BY sequence DESC LIMIT 1`, [owner, sessionId, nodeId]);
+        WHERE owner=? AND json_extract(body,'$.sessionId')=? AND json_extract(body,'$.machineId')=?
+        AND (? IS NULL OR json_extract(body,'$.assignment.id') IS NULL OR json_extract(body,'$.assignment.id')=?)
+        ORDER BY sequence DESC LIMIT 1`, [owner, sessionId, nodeId, job?.id ?? null, job?.id ?? null]);
       const report = row ? evidenceSchema.parse(JSON.parse(String(row.body))) : null;
-      const sent = db().get('SELECT MAX(sent) AS sent FROM lead_assignments WHERE owner=? AND member=?', [owner, member])?.sent;
       const agent = { sessionId, machine: report?.machine ?? nodeId };
-      if (isBusy(member) || !report || report.at <= Number(sent ?? Date.parse(createdAt))) return [{ ...agent, state: 'working' }];
+      if (isBusy(member) || !report || report.at <= Number(job?.sent ?? Date.parse(createdAt))) return [{ ...agent, state: 'working' }];
       return [report.state === 'waiting' ? { ...agent, state: 'waiting', wait: report.wait } : { ...agent, state: 'stopped' }];
     });
   };
@@ -167,12 +171,21 @@ export function createDirections({ journal, entries, complete, listPools, create
     return { workers, members, lead, descend, closedDelegations };
   };
   const validate = (owner: string, digest: LeadDigest | undefined, changes: DigestChanges) => {
-    const ids = new Set([...read(owner, digest).keys(), ...changes.tracks.map((track) => track.id)]);
+    const records = read(owner, digest);
+    const ids = new Set([...records.keys(), ...changes.tracks.map((track) => track.id)]);
     for (const q of changes.questions) {
       if ('directionId' in q && q.directionId && !ids.has(q.directionId)) throw createError('Use a track id from this lead', 409);
     }
     const sessions = changes.tracks.flatMap(links);
     for (const track of changes.tracks) {
+      const previous = records.get(track.id);
+      const next = merge(previous, track, 0);
+      for (const key of ['sessionIds', 'assignmentIds', 'reportIds', 'poolIds', 'results'] as const) {
+        const limit = key === 'poolIds' ? 64 : key === 'results' ? 20 : 200;
+        if ((next[key]?.length ?? 0) > Math.max(limit, previous?.[key]?.length ?? 0)) {
+          throw createError(`Track ${track.id} takes up to ${limit} explicit ${key === 'poolIds' ? 'squadIds' : key}.`, 409);
+        }
+      }
       for (const id of track.assignmentIds ?? []) {
         if (!db().get('SELECT 1 FROM lead_assignments WHERE owner=? AND id=?', [owner, id])) throw createError('Use an assignmentId returned to this lead', 409);
       }
@@ -341,14 +354,14 @@ export function createDirections({ journal, entries, complete, listPools, create
       const ordered = new Set(item ? [...active, ...keys, ...direct] : []);
       const sessions = [...ordered].flatMap((key) => {
         const member = workers.get(key);
-        if (!member) return [];
-        const { sessionId, title, machine } = member;
+        if (!member && !work?.scoped.has(key)) return [];
+        const sessionId = member?.sessionId ?? key.slice(key.indexOf(':') + 1);
         const machineId = key === sessionId ? null : key.slice(0, -sessionId.length - 1);
         const wait = work?.waits.get(key);
         const remoteWait = machineId && wait
           ? wait.children.some((child) => live.has(child)) ? 'subagent' : background?.remoteWait(new Set([key, ...wait.children]), wait.since)
           : undefined;
-        return [{ sessionId, title, machine, machineId, active: active.has(key), remoteWait,
+        return [{ sessionId, title: member?.title ?? null, machine: member?.machine ?? machineId, machineId, active: active.has(key), remoteWait,
           wait: wait && !machineId ? { since: wait.since, children: wait.children.filter((child) => !child.includes(':')) } : undefined }];
       });
       return { stats, pools: linked, sessions };

@@ -5,6 +5,8 @@ import type { SqliteConnection } from '../message-search/sqlite.js';
 import { isUnderNodesRoot } from '../nodes/paths.js';
 import type { ControlInput, ControlOptions } from '../openchamber-control/contracts.js';
 import { createAgentToolGate } from '../openchamber-control/agent-tool-gate.js';
+import { OpenChamberControlError } from '../openchamber-control/error.js';
+import { operationRequestId } from '../openchamber-control/operation-identity.js';
 import { isActionDenied } from '../opencode/permission-rules.js';
 import { REVIEW_AGENT } from '../opencode/review-plugin.js';
 import type { SessionClient } from '../openchamber-sessions/opencode-client-contract.js';
@@ -18,8 +20,9 @@ import type { CreateOptions } from '../openchamber-sessions/create-session.js';
 import { enroll, planDispatch } from './groups.js';
 import { asNonEmptyString, isRecord } from '../shared/object-guards.js';
 import { isSpaceDirectory } from '../upstreams/remote-directory.js';
-import { denied, grantChild, invalid, invalidateOwnership, memberships, memberSchema, openBoard, retireSession, type Member } from './membership.js';
-import { handlePosts, parse, parsePost, publish, replay, text } from './posts.js';
+import { childBinding, denied, grantChild, invalid, invalidateOwnership, memberships, memberSchema, openBoard, retireSession, type Member } from './membership.js';
+import { handlePosts, memberRef, parse, parsePost, publish, replay, text } from './posts.js';
+import { bindPost, boardFields, checkPostRange, checkTarget, lowestPostReference, postReceipt, recordChange, targetState } from './calls.js';
 
 interface Dependencies {
   dataDir: string;
@@ -39,6 +42,7 @@ const describe = ({ id, board, session, owner, pool, title, newest }: Member) =>
   ({ boardId: board, memberId: id, owner: session === owner, title, newest, ...(pool && { squadId: shownId(pool) }) });
 const page = z.strictObject({ after: text(128).optional() });
 const child = z.strictObject({ sessionId: text(128) });
+const ambiguous = () => new OpenChamberControlError('Several boards are available. Choose a boardId from board.list.', 400, { code: 'ambiguous_target' });
 const leadMark = (metadata?: SessionMetadata) => {
   const link = metadata?.openchamber;
   return isRecord(link) && link.lead ? leadMarkSchema.safeParse(link.lead).data : undefined;
@@ -61,6 +65,7 @@ export function createBoards(dependencies: Dependencies) {
   let connection: SqliteConnection | undefined;
   const open = () => connection ??= openOrchestrator(dataDir);
   const exists = () => connection || hasOrchestrator(dataDir);
+  const sessionBinding = (session: string) => exists() ? childBinding(open(), session) : null;
   const retire = (session: string, deleted = false) => {
     if (exists()) retireSession(open(), session, deleted);
   };
@@ -96,7 +101,7 @@ export function createBoards(dependencies: Dependencies) {
   function matches(identity: Identity, member: Member, fence: string | undefined) {
     const { session, owner, pool } = member;
     if ((fence ?? null) !== member.fence) return false;
-    if (session === owner) return isPrimary(identity);
+    if (session === owner) return isPrimary(identity) && (member.mark === null || member.mark === leadMark(identity.record.metadata)?.at);
     if (!pool) return direct(identity, owner);
     const { link } = identity;
     return Boolean(fence) && link.kind === 'workflow-agent' && link.parentID === owner && link.poolId === pool && link.poolFence === fence;
@@ -105,23 +110,48 @@ export function createBoards(dependencies: Dependencies) {
     if (!matches(await live(member.session), member, fence)) throw denied();
   }
   async function authorize(member: Member, fence?: string) {
-    await Promise.all([gate.assertOn('board.list'), check(member, fence),
-      ...(member.owner !== member.session ? [primary(member.owner)] : [])]);
+    const [, , lead] = await Promise.all([gate.assertOn('board.list'), check(member, fence),
+      member.owner !== member.session ? primary(member.owner) : undefined]);
+    if (member.owner !== member.session && member.mark !== null && member.mark !== lead?.at) throw denied();
     return current(open(), member);
   }
   async function list(session: string, after: string, limit: number, fence?: string, agent?: string) {
-    const rows = open().all(`SELECT * FROM (${memberships} AND m.session=? AND m.board>? AND b.owner=m.session ORDER BY m.board LIMIT ?)
-      UNION ALL ${memberships} AND m.session=? AND b.owner<>m.session ORDER BY board`, [session, after, limit, session]);
-    if (!rows.length && agent !== undefined) return [];
+    const db = open();
+    const owned = `${memberships} AND m.session=? AND m.board>? AND b.owner=m.session`;
+    const rows = db.all(`SELECT * FROM (${owned} AND g.mark IS NULL ORDER BY m.board LIMIT ?)
+      UNION ALL ${owned} AND g.mark IS NOT NULL
+      UNION ALL ${memberships} AND m.session=? AND b.owner<>m.session ORDER BY board`, [session, after, limit, session, after, session]);
+    if (!rows.length && agent !== undefined) return { mine: [] };
     const [identity] = await Promise.all([live(session, agent), gate.assertOn('board.list')]);
-    const mine = rows.map(row => memberSchema.parse(row)).filter(m => matches(identity, m, agent === undefined ? fence : m.fence ?? undefined));
+    const mark = leadMark(identity.record.metadata)?.at;
+    const mine = rows.map(row => memberSchema.parse(row)).filter(m => matches(identity, m, agent === undefined ? fence : m.fence ?? undefined)).slice(0, limit);
     const first = mine[0];
     if (!first && fence) throw denied();
     if (first && first.owner !== session) {
-      await primary(first.owner);
-      if (first.board <= after) return [];
+      const lead = await primary(first.owner);
+      if (first.board <= after || (first.mark !== null && first.mark !== lead?.at)) return { mine: [] };
     }
-    return mine;
+    return { mine, mark };
+  }
+  async function select(session: string, boardId: ControlInput['boardId'], fence?: string, postId?: number) {
+    const db = open();
+    if (boardId !== undefined) {
+      const row = db.get(`${memberships} AND m.board=? AND m.session=?`, [parse(text(128), boardId), session]);
+      if (!row) throw denied();
+      const member = await authorize(memberSchema.parse(row), fence);
+      return () => current(db, member);
+    }
+    const { mine, mark } = await list(session, '', 2, fence);
+    const member = mine[0];
+    if (!member) throw denied();
+    if (mine.length > 1) throw ambiguous();
+    return () => {
+      const selected = current(db, member);
+      if (member.owner === session && db.get(`${memberships} AND m.session=? AND b.owner=? AND m.id<>?
+        AND (g.mark IS NULL OR g.mark=?) LIMIT 1`, [session, session, member.id, mark ?? null])) throw ambiguous();
+      if (postId !== undefined) checkPostRange(db, selected, postId);
+      return selected;
+    };
   }
   async function owned(session: string, board: string) {
     const row = open().get(`${memberships} AND m.board=? AND m.session=? AND b.owner=? AND b.pool IS NULL
@@ -129,12 +159,12 @@ export function createBoards(dependencies: Dependencies) {
     if (!row) throw denied();
     return authorize(memberSchema.parse(row));
   }
-  async function grant(member: Member, sessionId: string, pending: boolean) {
+  async function grant(member: Member, sessionId: string, pending: boolean, commit = () => current(open(), member)) {
     return dependencies.runForSession(sessionId, async () => {
       const [identity, lead] = await Promise.all([live(sessionId), primary(member.owner), gate.assertOn('board.grant')]);
       if (lead || !direct(identity, member.owner, pending)) throw denied();
       return open().transaction(() => {
-        const { board } = current(open(), member);
+        const { board } = commit();
         if (open().get('SELECT 1 FROM board_groups WHERE board=?', [board])) throw denied();
         return grantChild(open(), board, sessionId);
       });
@@ -201,7 +231,7 @@ export function createBoards(dependencies: Dependencies) {
     }
     if (action.startsWith('board.')) {
       if (input.target !== undefined) throw denied();
-      return { result: await execute(caller, action, input, options.contextPoolFence) };
+      return { result: await execute(caller, action, input, options) };
     }
     if (action === 'squad.create' || action === 'squad.configure') {
       if (input.target !== undefined || input.boardId !== undefined) throw denied();
@@ -217,67 +247,140 @@ export function createBoards(dependencies: Dependencies) {
     return { grantBoard: async (id: string) => { await grant(member, id, action === 'session.fork'); } };
   }
 
-  async function execute(session: string, action: string, input: ControlInput, fence?: string) {
+  function trusted(options: ControlOptions) {
+    if (!options.contextSessionId || !options.controlToolAuthorized || options.hubCaller || options.startedByExtension !== undefined || !local()) throw denied();
+    return options.contextSessionId;
+  }
+
+  async function resolvePostAuthor(options: ControlOptions, postId: number, boardId?: string) {
+    const session = trusted(options);
+    const selected = await select(session, boardId, options.contextPoolFence, postId);
     const db = open();
+    const caller = selected();
+    const row = db.get(`${memberships} AND m.board=? AND m.id=(SELECT author FROM board_posts WHERE board=? AND postId=?)`,
+      [caller.board, caller.board, parse(z.int().positive(), postId)]);
+    if (!row) throw denied();
+    const author = memberSchema.parse(row);
+    const recheck = async () => {
+      trusted(options);
+      await Promise.all([authorize(caller, options.contextPoolFence), check(author, author.fence ?? undefined)]);
+      db.transaction(() => {
+        selected();
+        current(db, author);
+      });
+    };
+    await recheck();
+    return { sessionId: author.session, boardId: caller.board, memberId: author.id, recheck };
+  }
+
+  async function checkPostReceipt(options: ControlOptions, boardId: string, postId: number, memberId: string) {
+    const session = trusted(options);
+    const selected = await select(session, boardId, options.contextPoolFence);
+    const db = open();
+    db.transaction(() => {
+      if (selected().id !== memberId || !db.get('SELECT 1 FROM board_posts WHERE board=? AND postId=? AND author=?', [boardId, postId, memberId])) throw denied();
+    });
+  }
+
+  async function lookupPostReceipt(options: ControlOptions) {
+    const session = trusted(options);
+    const receipt = postReceipt(open(), session, operationRequestId(options));
+    if (receipt) await checkPostReceipt(options, receipt.boardId, receipt.postId, receipt.memberId);
+    return receipt;
+  }
+
+  async function execute(session: string, action: string, input: ControlInput, options: ControlOptions) {
+    const db = open();
+    const fields = boardFields(action, input);
+    const fence = options.contextPoolFence;
+    const call = options.controlToolAuthorized ? operationRequestId(options) : undefined;
     if (action === 'board.create') {
       if (input.boardId !== undefined || fence) throw denied();
-      const { title } = parse(z.strictObject({ title: text(120) }), input.board);
+      const { title } = parse(z.strictObject({ title: text(120) }), fields);
       const [lead] = await Promise.all([primary(session), gate.assertOn(action)]);
       if (lead) throw invalid('Local Lead collaborators share a board automatically. Use board.list after dispatch.');
       const boardId = `board_${randomUUID()}`;
-      db.transaction(() => openBoard(db, boardId, session, title));
+      db.transaction(() => {
+        openBoard(db, boardId, session, title);
+        recordChange(db, action, session, boardId, call);
+      });
       return { boardId };
     }
     if (action === 'board.list') {
-      const { after = '' } = parse(page, input.board);
-      const mine = await list(session, after, 21, fence);
+      const { after = '' } = parse(page, fields);
+      const { mine } = await list(session, after, 21, fence);
       const boards = mine.slice(0, 20).map(m => describe(current(db, m)));
       return { boards, ...(mine.length > 20 && { after: boards.at(-1)?.boardId }) };
     }
-    const board = parse(text(128), input.boardId);
-    const row = db.get(`${memberships} AND m.board=? AND m.session=?`, [board, session]);
-    if (!row) throw denied();
-    const member = await authorize(memberSchema.parse(row), fence);
-    if (action === 'board.grant' || action === 'board.revoke') {
-      const { sessionId } = parse(child, input.board);
-      if (session !== member.owner || member.pool || sessionId === session) throw denied();
-      if (action === 'board.grant') return grant(member, sessionId, false);
-      db.run('UPDATE board_members SET active=0 WHERE board=? AND session=? AND active=1', [board, sessionId]);
-      return { revoked: true };
-    }
-    if (action === 'board.close') {
-      parse(z.strictObject({}), input.board);
-      if (session !== member.owner) throw denied();
-      db.run('UPDATE boards SET closed=1 WHERE id=?', [board]);
-      return { closed: true };
-    }
-    if (action === 'board.members') {
-      const { after = '' } = parse(page, input.board);
-      const members = db.all(`SELECT id AS memberId,session AS sessionId,task,attempt FROM board_members
-        WHERE board=? AND active=1 AND id>? ORDER BY id LIMIT 21`, [board, after]);
-      const more = members.length > 20;
-      if (more) members.pop();
-      return { members, ...(more && { after: members.at(-1)?.memberId }) };
+    const target = action === 'board.grant' || action === 'board.revoke' ? parse(child, fields).sessionId : undefined;
+    const before = target ? targetState(db, session, target) : null;
+    const selected = await select(session, input.boardId, fence, lowestPostReference(fields));
+    const member = selected();
+    const { board } = member;
+    const change = () => {
+      if (!call && input.boardId === undefined) throw invalid('A board change without a managed call requires boardId');
+      const result = selected();
+      if (target) checkTarget(db, session, target, before);
+      recordChange(db, action, session, member.id, call);
+      return result;
+    };
+    if (target) {
+      if (session !== member.owner || member.pool || target === session) throw denied();
+      if (action === 'board.grant') return grant(member, target, false, change);
+      return db.transaction(() => {
+        change();
+        db.run('UPDATE board_members SET active=0 WHERE board=? AND session=? AND active=1', [board, target]);
+        return { revoked: true };
+      });
     }
     if (action === 'board.post' || action === 'board.reply') {
-      const post = parsePost(action, input.board);
-      const old = replay(db, member, post);
-      if (old) return old;
-      await Promise.all(post.mentions.map(async id => {
-        const recipient = db.get(`${memberships} AND m.id=? AND m.board=?`, [id, board]);
-        if (!recipient) throw denied();
-        const target = memberSchema.parse(recipient);
-        await check(target, target.fence ?? undefined);
-      }));
-      return db.transaction(() => publish(db, current(db, member), post));
+      const post = parsePost(db, member, action, fields, call);
+      if (call) db.transaction(() => bindPost(db, action, selected(), call));
+      if (post.mentions.length && !replay(db, member, post)) {
+        await Promise.all(post.mentions.map(async id => {
+          const recipient = db.get(`${memberships} AND m.id=? AND m.board=?`, [id, board]);
+          if (!recipient) throw denied();
+          const target = memberSchema.parse(recipient);
+          await check(target, target.fence ?? undefined);
+        }));
+        await authorize(member, fence);
+      }
+      return db.transaction(() => {
+        const result = publish(db, selected(), post);
+        if (!call) return { ...result, boardId: board };
+        const prior = bindPost(db, action, member, call);
+        if (prior && prior !== result.postId) throw invalid('This call already identifies another post');
+        db.run('UPDATE board_calls SET postId=? WHERE session=? AND call=?', [result.postId, session, call]);
+        return { ...result, boardId: board, memberId: member.id };
+      });
     }
-    return db.transaction(() => handlePosts(db, current(db, member), action, input.board));
+    return db.transaction(() => {
+      if (action === 'board.close') {
+        parse(z.strictObject({}), fields);
+        if (session !== member.owner) throw denied();
+        change();
+        db.run('UPDATE boards SET closed=1 WHERE id=?', [board]);
+        return { closed: true };
+      }
+      if (action === 'board.members') {
+        const { after = '' } = parse(page, fields);
+        selected();
+        const rows = db.all(`${memberships} AND m.board=? AND m.id>? ORDER BY m.id LIMIT 21`, [board, after]);
+        const members = rows.slice(0, 20).map(row => {
+          const { id, session, task, attempt } = memberSchema.parse(row);
+          return { memberId: id, member: memberRef(db, member, id), sessionId: session, task, attempt };
+        });
+        return { members, ...(rows.length > 20 && { after: members.at(-1)?.memberId }) };
+      }
+      const modifies = ['board.channel', 'board.subscribe', 'board.unsubscribe'].includes(action);
+      return handlePosts(db, modifies ? change() : selected(), action, fields);
+    });
   }
 
   async function context(session: string, agent: string) {
     if (!local() || !exists()) return;
     const db = open();
-    const mine = await list(session, '', 4, undefined, agent);
+    const { mine } = await list(session, '', 4, undefined, agent);
     const first = mine[0];
     if (!first) return;
     return db.transaction(() => {
@@ -291,7 +394,8 @@ export function createBoards(dependencies: Dependencies) {
     if (previous?.kind === next?.kind && previous?.sessionId === next?.sessionId && leadMark(before)?.at === leadMark(after)?.at) return;
     if (exists()) invalidateOwnership(open(), session, previous?.kind === 'local' ? previous.sessionId : undefined);
   }
-  return { context, prepare, dispatch, retire, changed, close() { connection?.close(); connection = undefined; } };
+  return { local, context, prepare, dispatch, retire, changed, sessionBinding, resolvePostAuthor, checkPostReceipt, lookupPostReceipt,
+    close() { connection?.close(); connection = undefined; } };
 }
 
 export type Boards = ReturnType<typeof createBoards>;

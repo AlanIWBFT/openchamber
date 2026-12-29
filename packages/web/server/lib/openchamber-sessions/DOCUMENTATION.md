@@ -18,14 +18,27 @@ This module owns server-side session creation, dispatch, forking, archive and me
   write paths notify the board runtime after OpenCode accepts a change of
   parent. See [board ownership](../boards/DOCUMENTATION.md).
 
-- A Lead dispatch with a board grant fits a goal in memory and checks live
-  permissions again before submitting the prompt. `dispatch-goal.ts` commits
-  the draft only after a queued message ID, under the metadata write queue.
-  It checks the grant, direct owner and previous goal inside that decision.
-  If activation fails, keep the assignment ID and `promptDispatched:true`,
-  return `promptError` and omit the goal flags. A failed `beforePrompt`,
-  including refusal of a blind review, reports no goal or budget in either
-  the receipt or the creation event.
+- Managed local sends, sends by reference and Lead dispatches with a grant prepare the goal in
+  memory. Summarization runs outside the metadata queue and leaves the
+  previous objective file intact. After OpenCode returns a queued message ID
+  or accepts a command, `dispatch-goal.ts` rechecks the target, then
+  enters the metadata queue separately. The write checks the previous goal.
+  Grants and references also require current membership and direct ownership.
+  For a plain ID, ownership must match the first target lookup before
+  configuration loads. The check runs before goal preparation, selection,
+  submission and activation. The queued write also compares ownership
+  with the draft snapshot. No owner is a valid identity. A remote owner's
+  identity includes the hub and session ID; renaming the hub has no effect.
+  A failed activation keeps the dispatch receipt and `promptDispatched:true`,
+  adds `promptError` and omits the goal flags.
+
+- After creation, `initial-prompt.ts` keeps the existing failure receipts
+  for `beforePrompt` and board dispatch. A refused review reports no goal or
+  budget in the receipt or creation event. When slot binding or dispatch
+  throws without a receipt, the error keeps its status and message and adds
+  `partial:true`, `partialAction:'session-created'`, the allocated `sessionId`
+  and its directory. Recovery can locate the session even if Auto failed
+  before the first prompt.
 
 - OpenCode owns archive state, including during migration. A pending legacy metadata entry overrides metadata in reads and proxy responses until a metadata write to its session pushes it. Legacy archive entries distinguish a timestamp, an explicit unarchive represented by `null`, and an absent entry represented by `undefined`.
 - Archive-file mutations, persistence, and rollback form one serialized transaction. Serializing only disk writes lets an older rollback erase a later committed batch from memory and from the next snapshot. Temporary files share the destination directory so rename exposes a complete snapshot atomically.
@@ -51,9 +64,41 @@ This module owns server-side session creation, dispatch, forking, archive and me
 - Once OpenCode accepts an archive, the running background shell commands of that session and its descendants stop (`archived-session-shells.ts`, called from `apply()` here and from the VS Code bridge's archive). Descendants follow `sessionWalkParentId`, so OpenChamber links count as well as OpenCode parentage. Right before stopping, it reads the session again and goes ahead only while it is still archived, so a restore that lands before the stop starts keeps its commands. A command whose owner cannot be traced to the archived session keeps running, and so does every command of another session. Each owning session gets a cancellation note (`resume: false`, metadata `openchamberShellCancellation`, the key the UI reads to show the command as stopped) before its commands are cancelled through `experimental.job.cancel`, or removed with `shell.remove` in the shell's folder if cancellation fails; a session whose note fails keeps its commands. Stops run one archive at a time per OpenCode server (the web server holds one queue, the VS Code bridge one per OpenCode manager), so a command archived with its ancestor is stopped once. The archive does not wait for the stop. If the global job list fails twice, discovery falls back to running shells marked `metadata.background: true` in the archived project only. Other projects and unmarked commands (including later handoffs) can be missed. The fallback still checks lineage and archive state, sends the note and tries quiet cancellation before removal. Restoring a session starts nothing again.
 - A send reads the archived tree before restoring its root and yields to a newer archive or restore. When an agent sends to its own operator child, only that child is restored; its descendants keep their archive state. Only the control caller's session ID can authorize this restore. The prompt's sender attribution is display metadata. Restore failure after prompt acceptance is logged without failing the accepted send.
 - The metadata read before a send also identifies the direct owner. Control uses the internal `ownedBySender` receipt to register supervision. A later metadata read can see a handover that happened during delivery.
+- For a managed local `session.send` by ID, control accepts the session's
+  directory or its registered project as scope. It rejects unrelated scopes
+  and sends with the verified session directory alone. Passing the project ID
+  through would select the primary checkout for trust and model checks even
+  when the session runs in a linked worktree.
 - Metadata read, merge, decision, and write are serialized per session; unrelated sessions proceed independently. A failed authoritative read never becomes empty metadata and never permits a write over unseen fields. A session OpenCode does not know reads as empty metadata but cannot receive a metadata write.
 - A merge patch that marks work done gets this server's time as `doneAt` and drops the session's waiting sign inside that queue (`../session-work/DOCUMENTATION.md`, "Why Done removes the sign on the server").
 - The local `session.interrupt` action uses `runForSession` to serialize its ownership check and interrupt request with takeover writes. Code inside that queue must not enqueue another write to the same session.
+- Managed `session.list` calls with `mine` or `peers` give reachable local
+  sessions a `ref`. A local `ownWork` create or fork can also return that
+  number. If its lookup fails after dispatch, keep the receipt and let the
+  caller recover the number through `mine`. An older Lead child without
+  a board needs a first send by `sessionId` to join. List it again after
+  enrollment. Independent reviewers and archived sessions have no address
+  by number. The existing `sessionId` actions keep their own rules.
+- `../openchamber-control/session-refs.ts` binds a number to the caller,
+  local owner, session, membership IDs and Lead mark. A send by peer title
+  requires one exact case-sensitive match across all pages. If an exact
+  match's permissions cannot be verified, the send fails with a generic
+  503. Explicit denials exclude the peer. Partial matches and ties return
+  only verified candidates. A send by post number pins the
+  original board member. Regranting access cannot retarget an old number or
+  make a former author's posts address the new member.
+- Before a managed local send changes selection and again before it submits
+  a prompt or command, `recheckSessionTarget` verifies the target. A plain ID
+  requires the bound ID and original directory with no pending move. A
+  reference verifies the current relationship, board
+  membership, agent and session permissions, location and archive state.
+  Auto passes the routed agent through `checkAgent`; the selection check
+  also verifies the final agent before the first switch.
+  `session-target.ts` takes the location queue before the metadata queue
+  for each check and action. Lead selection supplies its own metadata turn.
+  Goal activation holds the location queue through the metadata write. Archive checks
+  inside the archive queue. These queues serialize this server's writes;
+  another process can change state between the last check and SDK admission.
 - UI takeover restores permissions, then removes the child kind and local or remote owner through the metadata merge route. After that write leaves the queue, the same server awaits a best-effort instruction refresh in the session's current directory. The refresh reads the live role, preserves the response style and runs behind older syncs. A missing directory or failed refresh leaves the takeover in place. The next send syncs again.
 - Conditional metadata writes, used for context pins and goal edits, go through the separate `metadata/compare-and-set` route, compare the expected record inside that queue, and return the current metadata on conflict. A conditional write that lands a goal patch tells the goal loop, as the plain merge route does. An older server cannot silently treat that route as an unconditional write. The queue is process-local and cannot serialize writers in another process.
 - Legacy metadata loading must succeed before writes or migration. An unread file can hold newer state than OpenCode, and loading it after a write can overwrite newer state. Cancelling one reader cancels its wait and SDK read without cancelling the shared file load.

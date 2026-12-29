@@ -95,16 +95,14 @@ constructor retains its existing `Object.assign` behavior.
   non-zero with that message. The refused request applies none of its fields.
   The preceding scheduler sync on `schedule.update` can still write task
   state and reconcile changes made to loop files.
-- `session-listing.js` owns `session.list` and `session.archive`. `mine`
-  lists only the sessions the calling session created with `ownWork`
-  (`metadata.openchamber.kind === 'operator-child'` with its id as
-  `parentID`), across every project unless scoped, each with its status and,
-  when it stated one, its `report` (`state`, `summary`, `waitingFor`,
-  `minutes`, `question`, `at`; the stored `afterIdleId` is left out), so a lead reads its children's states in one
-  call; a call without a calling session is a `400`. `peers` is the same
-  list seen from a child: the other sessions of the session that runs the
-  caller, so siblings reach each other with `session.send`; children used to
-  relay through the lead because the plain list hides owned sessions. The same module hands
+- `session-listing.ts` owns `session.list` and `session.archive`. `mine` lists the caller's `ownWork` children
+  across projects unless scoped, including status and the public report without `afterIdleId`. It needs a calling session.
+  `peers` lists siblings. For eligible local rows, `session-refs.ts` issues a stable number scoped to the caller and owner.
+  Use `to:2` instead of `sessionId` on send, status, messages, archive or interrupt. Only the direct owner can archive or interrupt.
+  Send also accepts `to:{peer:"title words"}` or `to:{authorOf:3}` with an optional `boardId` for a post.
+  Ambiguity returns candidates. A reference grants no permission. Check current ownership, board membership and directory again
+  at use, including after queueing. A local reference bypasses machine routing and cannot select a remote node.
+  `session-listing.ts` hands
   `report.send` to `session-report.js`: the `openchamber_report` tool of a
   session another agent runs. It checks the input (`state` with non-empty
   `summary`; `waiting` needs `waitingFor` and whole `minutes`
@@ -456,11 +454,11 @@ constructor retains its existing `Object.assign` behavior.
 - `routes.js` is the authenticated CLI HTTP adapter. It forwards one action,
   preserves service status and partial-result details, and propagates request
   cancellation. It also carries the chat's answer to a waiting page.
-- `../agent-tool/runtime.js` is the managed-tool adapter. It wraps service
-  results in the versioned native-tool envelope and uses a separate ephemeral
-  loopback credential.
-- `../openchamber-sessions/routes.js` and `../scheduled-tasks/service.js` own
-  their domain operations and are composed into this service.
+- `control-entry.ts` checks worker access, then claims the authenticated write before resolving any selector.
+  It binds the target, prepares board access and routes the assignment. `assignment.ts` accepts one open Lead
+  `direction` number or `directionId`, checks the plain prompt and records the dispatch receipt before Lead indexing.
+  [Recovery](./operation-recovery.md) covers `operation.list` and `operation.read`. The service closes both stores on shutdown.
+  The authenticated loopback adapter in `../agent-tool` exposes `help` by full action name and preserves structured errors.
 
 ## Invariants
 
@@ -472,16 +470,16 @@ constructor retains its existing `Object.assign` behavior.
   before automatic enrollment on a Lead's local board. A send uses the direct
   owner check in the session service, regardless of result delivery.
 
-- `squad.*` uses the calling tool session only. The squad runtime resolves its
-  directory from OpenCode and checks ownership before reading or mutating a
-  squad. See `../pools/DOCUMENTATION.md` for the durable execution contract.
+- `squad-input.ts` folds message, messages, knowledge and result fields into `squad` once and rejects duplicate fields.
+  The runtime checks the calling session and ownership for `squadRef`, exact `squadName`, `squadId` or an implicit choice.
+  See `../pools/DOCUMENTATION.md` for resource declarations and the durable execution contract.
 - A worker's `report.send` must match the calling session's workflow link
   and current fence. Control takes the squad id from that link and passes the
   message and call ids as one retry key. The queue checks the active claim
   again when writing. Ordinary `report.send` stays with `session-report.ts`.
 - Before routing a tool call to another machine or starting an assignment,
-  check the calling session. Squad workers have five Squad actions and the
-  report tool. Their other work tools follow session permissions. Project
+  check the calling session. Workers have five Squad actions, granted board actions, scoped help and
+  the report tool. Their other work tools follow session permissions. Project
   actions run outside control and use the same check before dispatch.
 
 - A directory whose OpenCode configuration runs untrusted code requires the
@@ -944,8 +942,8 @@ constructor retains its existing `Object.assign` behavior.
   or `url` beside it, and is handed to `prWatch`, which keeps its own store.
   `wait.list` merges both stores, `pr` listed after the timer while `prWatch`
   offers it (never inside a space). A pull request's `waitId` is its address,
-  every other one is `wait_…`, so `wait.stop` routes by the id and without
-  one stops both kinds.
+  every other one is `wait_…`. `wait.stop` takes a wait ID, URL or local `ref`; `watch.stop` takes a watch ID or its own `ref`.
+  Omit the selector to list. Only `{all:true}` stops every item of that kind. `watch.read` can follow a wake, member or Lead direction.
 - `pr.watch` and `pr.unwatch` are the same pull request wait under its older
   names. They stay for the CLI and for transcripts that call them, and are off
   the agent's tool (`agentExposed: false`): an agent that saw two ways to wait

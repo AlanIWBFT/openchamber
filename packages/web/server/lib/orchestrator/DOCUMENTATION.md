@@ -54,3 +54,23 @@ After closure the closed board ID becomes the next row ID. This lets concurrent
 dispatches agree on a new board and rejects stale grants across closure.
 Old task rows have nonempty keys. Their pins, subscriptions and batches
 stay separate. Keep reviewer pins until child deletion.
+
+Version 12 creates `local_refs`, `board_calls` and `control_operations` in
+the same transaction as the version change. The three modules export their
+SQL separately from the runtimes that open the database. A failed
+upgrade leaves version 11 and its memberships intact.
+
+## Local numbers
+
+Use `localRefs(db)` inside a transaction on an existing connection. Opening
+a second writer while holding the first lock can time out. A service without
+its own connection can use `openLocalRefs(dataDir)` and close it on shutdown.
+`issue({ caller, kind, scope }, id)` allocates the next positive number for
+that caller and kind in one insert. Concurrent writers issuing the same
+identity read back the same number. `resolve` requires the original scope.
+Use a durable scope such as a membership ID when a grant can be replaced.
+
+Keep mappings after revocation and deletion. A stale number must never select
+a new object, even after a scope change. Each consumer checks current access
+before using a resolved ID. Owners can still use a local child number to
+filter their own recorded Watch reports.

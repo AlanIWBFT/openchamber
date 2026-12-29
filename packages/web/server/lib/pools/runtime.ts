@@ -9,8 +9,10 @@ import { agentTurnKey, createWorkflowAgentRouter, type MachineAgentPort } from '
 import { createInput, readWorkerReport, type Attempt, type Item, type Pool, type Report, type Usage } from './contracts.js';
 import { claim, create, eligibleTasks, enqueue, heldResources, mutate, projection, resourcesFor, settle, validateReport } from './queue.js';
 import { createWorkerAccess } from './worker-access.js';
-import { captureArtifacts, capturedArtifacts, discardStagedArtifacts } from './artifacts.js';
+import { captureArtifacts, capturedArtifacts } from './artifacts.js';
 import { shown, shownId, shownNote, storedId } from './names.js';
+import type { SquadTarget } from './references.js';
+import { workerActions } from './worker-policy.js';
 import { poolStatus, type UsageOf } from './status.js';
 import { createPoolStore, type PoolPlan } from './store.js';
 import { createSupervision, recordReport, type PoolEvents } from './supervision.js';
@@ -29,7 +31,7 @@ interface Options {
 
 const USAGE_TIMEOUT_MS = 15_000;
 const MAX_UPDATE_BYTES = 256 * 1024;
-type Remote = { nodeId: string; key: string; fence: string; captured?: ReturnType<typeof captureArtifacts> | undefined; reportId?: string | undefined };
+type Remote = { nodeId: string; key: string; fence: string; captured?: string[] | undefined; reportId?: string | undefined };
 const reason = (cause: unknown) => cause instanceof Error ? cause.message : 'Squad operation failed';
 function elsewhere(pool: { pid?: number | undefined }) {
   if (!pool.pid || pool.pid === process.pid) return false;
@@ -81,7 +83,7 @@ export function createPoolRuntime(options: Options) {
         const outcome = await sendSyntheticWithConflictRecovery(currentId, {
           isCurrent: () => !closed && Boolean(store.get(pool.poolId)?.outbox.some(n => n.id === currentId)),
           send: (id) => options.postSynthetic(pool.owner, {
-            id, description: 'Squad', text: shownNote(note.text), delivery: 'steer', resume: true,
+            id, description: 'Squad', text: `${shownNote(note.text)}\nUse squadRef:${store.references(pool.owner).issue(pool.poolId)} for this squad.`, delivery: 'steer', resume: true,
             metadata: { source: 'openchamber-pool', poolId: pool.poolId, kind: note.kind },
           }),
           rotateId: rotatedNotes.has(currentId) ? undefined : async (conflictingId) => {
@@ -223,7 +225,7 @@ export function createPoolRuntime(options: Options) {
     const plans = open.length ? store.plans() : [];
     return open.flatMap(({ poolId }) => {
       const pool = store.get(poolId);
-      return pool ? [status(pool, plans)] : [];
+      return pool ? [{ ...status(pool, plans), squadRef: store.references(owner).issue(poolId) }] : [];
     });
   }
 
@@ -309,16 +311,17 @@ export function createPoolRuntime(options: Options) {
     }
   }
 
-  function receiveReport(session: string, id: string, input: ReturnType<typeof readWorkerReport>, remote?: Remote, poolFence?: string, poolReportId?: string) {
+  function receiveReport(session: string, id: string, input: ReturnType<typeof readWorkerReport>, remote?: Remote, poolFence?: string, poolReportId?: string, workerOwner?: string) {
     const { artifacts, help, ...body } = input;
     const fence = remote?.fence ?? z.string().min(1).parse(poolFence);
     const reportId = z.string().min(1).max(512).optional().parse(remote?.reportId ?? poolReportId);
     let duplicate = false;
+    let staged: ReturnType<typeof captureArtifacts> | undefined;
     const accepted = update(id, pool => {
       const task = pool.tasks.find(t => t.state === 'running' && t.attempt?.fence === fence);
       const attempt = task?.attempt;
       if (!task || !attempt || (attempt.sessionId !== session && (!remote || attempt.sessionId)) || (pool.state !== 'running' && pool.state !== 'paused')
-        || (remote ? attempt.placed?.nodeId !== remote.nodeId || task.key !== remote.key : attempt.placed)) return false;
+        || (remote ? attempt.placed?.nodeId !== remote.nodeId || task.key !== remote.key : attempt.placed || (workerOwner && workerOwner !== pool.owner))) return false;
       if (reportId && attempt.reportIds?.includes(reportId)) {
         duplicate = true;
         return false;
@@ -333,8 +336,8 @@ export function createPoolRuntime(options: Options) {
         report.question = `Help requested for attempt ${task.attempts}: ${help.task}\nWhy: ${help.reason}`;
       }
       if (artifacts?.length) {
-        const captured = remote ? capturedArtifacts.parse(remote.captured) : captureArtifacts(fence, artifacts);
-        report.artifacts = store.saveArtifacts(id, task.key, artifacts, captured);
+        if (!remote) staged = captureArtifacts(fence, artifacts);
+        report.artifacts = store.saveArtifacts(id, task.key, artifacts, staged?.captured ?? capturedArtifacts.parse(remote?.captured));
       }
       validateReport(task, report);
       recordReport(attempt, report);
@@ -355,45 +358,51 @@ export function createPoolRuntime(options: Options) {
       }
       return true;
     });
-    if (duplicate) return { accepted: true };
+    if (duplicate) return remote && artifacts?.length ? { accepted: true, duplicate: true } : { accepted: true };
     if (!accepted) throw new OpenChamberControlError('Only the active worker may report for this attempt', 403);
     supervision.reported(fence);
-    if (!remote && artifacts?.length) discardStagedArtifacts(fence, artifacts);
+    staged?.discard();
     return { accepted: true };
   }
 
   function workerAction(session: string, id: string, action: string, raw: JsonValue, remote?: Remote, poolFence?: string, poolReportId?: string) {
-    return action === 'report.send' ? receiveReport(session, id, readWorkerReport(raw), remote, poolFence, poolReportId) : access.workerAction(session, id, action, raw, remote, poolFence);
+    return action === 'report.send' ? receiveReport(session, id, readWorkerReport(raw), remote, poolFence, poolReportId)
+      : access.workerAction(session, () => id, action, raw, remote, poolFence, poolReportId);
   }
 
-  async function executeAction(action: string, input: { squad?: unknown; squadId?: unknown; poolFence?: unknown; poolReportId?: unknown }, owner?: string | null) {
+  async function executeAction(action: string, input: SquadTarget & { squad?: unknown; poolFence?: string | undefined; poolReportId?: string | undefined;
+    workerOwner?: string | undefined; workerHub?: string | undefined }, owner?: string | null) {
     if (!owner || !await options.enabled()) throw new OpenChamberControlError('A squad needs an enabled control tool and a calling session', 403);
-    const id = () => storedId(z.string().min(1).parse(input.squadId));
-    if (['squad.knowledge', 'squad.message', 'squad.messages', 'squad.status', 'squad.result', 'report.send'].includes(action)) {
-      return workerAction(owner, id(), action, z.json().parse(input.squad ?? {}), undefined,
-        z.string().optional().parse(input.poolFence), z.string().optional().parse(input.poolReportId));
+    if (input.workerHub) throw new OpenChamberControlError('No current claim on this machine', 403);
+    const refs = store.references(owner);
+    if (action === 'report.send') {
+      return receiveReport(owner, storedId(z.string().min(1).parse(input.squadId)), readWorkerReport(z.json().parse(input.squad)),
+        undefined, input.poolFence, input.poolReportId, input.workerOwner);
+    }
+    if (workerActions.includes(action)) {
+      return access.workerAction(owner, () => refs.resolve(input), action, z.json().parse(input.squad ?? {}), undefined,
+        input.poolFence, input.poolReportId, input.workerOwner);
     }
     if (input.poolFence !== undefined) throw new OpenChamberControlError('Only the owner can manage this squad', 403);
-    if (action === 'squad.list') return list(owner).map(shown);
+    if ((action === 'squad.list' || action === 'squad.create') && (input.squadId !== undefined || input.squadRef !== undefined || input.squadName !== undefined)) {
+      throw new OpenChamberControlError('Omit squad selectors when creating or listing squads', 400);
+    }
+    if (action === 'squad.list') return store.transaction(() => list(owner).map(pool => ({ ...shown(pool), squadRef: refs.issue(pool.poolId) })));
     const directory = await options.ownerDirectory(owner);
     const owned = () => {
-      const pool = store.get(id());
+      const pool = store.get(refs.resolve(input));
       if (!pool || pool.owner !== owner) throw new OpenChamberControlError('Squad not found for this owner', 404);
       return pool;
     };
     const result = store.transaction(save => {
-      if (action === 'squad.create') {
-        const pool = create(owner, directory, createInput.parse(input.squad));
-        checkLinks(pool);
-        save(pool);
-        return { ...projection(pool), ...(pool.boardId && { boardId: pool.boardId }) };
+      const pool = action === 'squad.create' ? create(owner, directory, createInput.parse(input.squad)) : owned();
+      if (action !== 'squad.create') {
+        if (elsewhere(pool)) throw new Error('Another running server owns this squad');
+        mutate(pool, action, z.json().optional().parse(input.squad));
       }
-      const pool = owned();
-      if (elsewhere(pool)) throw new Error('Another running server owns this squad');
-      mutate(pool, action, z.json().optional().parse(input.squad));
       checkLinks(pool);
       save(pool);
-      return { ...projection(pool), ...(pool.boardId && { boardId: pool.boardId }) };
+      return { ...projection(pool), squadRef: refs.issue(pool.poolId), ...(pool.boardId && { boardId: pool.boardId }) };
     });
     options.changed(owner, result);
     wake();

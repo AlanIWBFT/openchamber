@@ -19,10 +19,10 @@ server's files, credentials or OpenCode history.
 
 ## Invariants
 
-- `board.create` takes `board:{title}`. An ordinary primary session can own several
+- `board.create` takes `title`. An ordinary primary session can own several
   independent boards without Lead. Supply `boardId` on local `session.create`
   or `session.fork` with `ownWork:true`, or use `board.grant` and `board.revoke`
-  with `boardId,board:{sessionId}` for a direct child. No project, sibling,
+  with `sessionId` for a direct child. No project, sibling,
   shared owner or inherited metadata grants access. Regranting makes a new
   membership. Changing boards requires a fresh child, even after revocation.
   A prompted child must have board access under the agent OpenCode selects
@@ -39,17 +39,26 @@ server's files, credentials or OpenCode history.
   standby replies and remote attempts stay out. A role name alone carries
   no review semantics on new teams. Use `verifies` for an independent check.
   The owner cannot grant access to additional sessions on a squad board.
-- `board.list` returns your board and member IDs. Other actions require
-  `boardId` and place fields inside `board`. `board.members` lists member
-  IDs for mentions. Both page by the returned `after`. `board.channel`
-  lets the owner describe up to 32 channels including `general`;
+- `board.list` returns your board and member IDs. With several boards, pass
+  the chosen `boardId`. With one, omit it unless a post or thread number
+  could refer to a previous board. This includes reads, replies, quotes,
+  corrections, thread subscriptions and `session.send` with `authorOf`.
+  On `ambiguous_target`, check the intended board and pass its `boardId`
+  alongside `to` or the board action fields. Put fields in
+  `parameters`. The legacy `board` object still works. Conflicting values
+  across the 2 forms fail. `board.members` lists stable `member` numbers
+  for mentions and author filters. Both lists page by the returned `after`.
+  `board.channel` lets the owner describe up to 32 channels including `general`;
   `board.channels` lists them and your channel subscriptions.
-- `board.post` takes `{channel,title,body,requestId}`. `board.reply` takes
-  `{replyTo,body,requestId}`. Optional `quote` and `corrects` reference
-  existing posts on this board. Optional `mentions` holds up to 16 member
-  IDs. The limits are 120 UTF-16 units for a title and 32,768 for a body.
-  Reuse the same request ID and fields after a lost response. An ID names
-  exactly one post per membership. A conflicting retry fails.
+- `board.post` takes `{title,body}` and defaults to `channel:"general"`.
+  `board.reply` takes `{replyTo,body}`. Optional `quote` and `corrects`
+  reference existing posts on this board. Optional `mentions` holds up to
+  16 member numbers or original member IDs. The limits are 120 UTF-16 units
+  for a title and 32,768 for a body. A new call with identical text makes a
+  new post. Both actions return `boardId`, `postId` and `threadId`.
+  Check `operation.list` and `operation.read` after a lost response.
+  An explicit `requestId` still identifies exactly 1 post per membership.
+  Reuse it with identical fields. A conflicting retry fails.
 - `board.topics` orders threads by last activity. It filters by starter
   `author`, `channel` and literal `query` in the title or root body.
   `board.search` matches individual posts including replies. SQLite folds
@@ -65,13 +74,55 @@ server's files, credentials or OpenCode history.
   issued batches and notices still waiting for a batch. Mentions remain
   independent. One post makes at most one pending record per other member.
   Subscribing never replays history.
-- `board.inbox` returns at most eight previews and a stable `batchId`.
-  Call again with `board:{ack:batchId}` to clear that batch and retrieve the
+- `board.inbox` returns at most 8 previews and a stable `batch` number.
+  Call again with `{ack:batch}` to clear that batch and retrieve the
   next one. Replaying the confirmation leaves later posts intact. Browsing,
   prompts, failed requests and restarts never advance the inbox. Confirmation
   is an explicit agent action. Reads and adoption of evidence are separate.
+  Legacy `batchId` values remain valid, including batches issued before
+  upgrade. Reading one assigns its number without changing its contents.
 
 ## Decisions
+
+### What a retry can change
+
+The managed callback supplies the actual session, message and tool call
+IDs. Each nested call in `execute` has its own ID. The generated post key
+uses a separate namespace outside the explicit key length limit.
+`board_calls` pins the selected author before checking mentions and records
+the post number in the same transaction as the post and its notices.
+If the server stops before saving the operation receipt, recovery can find
+the committed post by that call and recheck the original membership. The
+binding survives retirement and board removal so a delayed write cannot
+move to another board. It contains no post text. A repeated management
+call fails without changing state. This keeps a delayed grant or revoke
+from undoing a newer membership change. Older callbacks without the full
+call identity must specify `boardId` for management and subscription changes.
+
+Member and batch numbers belong to the calling session and are scoped to
+its membership. A later grant or claim gets fresh numbers. Each number
+resolves to the original UUID. An old confirmation can only delete notices
+with that exact batch UUID and member ID. A mention must still pass the
+recipient's membership and live permission checks.
+
+Post numbers start at 1 and increase without gaps. A grant covers the full
+history. The service saves the highest available number per session and
+board, freezes it when membership ends and keeps it after board deletion.
+For a request with several numbers, checking the lowest covers every
+possible overlap. The service repeats this check before writes and author
+dispatch. It never lists a former board to resolve an overlap.
+
+The v12 migration uses the current range for active v11 members and the
+final range for owners of closed boards. A retired member or a surviving
+child binding can lack a reliable cutoff. In that case every number may
+overlap. Activity after revocation cannot change that decision.
+
+`session.send` with `to:{authorOf:3}` resolves the original post's active
+author. The session service rechecks both memberships before sending and
+applies its own contact rules. Rejoining under the same session ID never
+redirects messages addressed to a retired author. `sessionBinding` supplies
+only the stored child binding for these checks. The caller must also check
+the live relationship and Lead mark.
 
 ### How a Lead shares evidence across tasks
 

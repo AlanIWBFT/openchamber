@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { z } from 'zod';
 import { createOpenCodeRequest } from '../opencode/session-request.js';
@@ -36,6 +37,7 @@ const snapshotSchema = z.object({
 });
 const watchSchema = z.object({
   sessionID: sessionIdSchema,
+  generation: z.uuid().optional(),
   directory: z.string().min(1),
   url: z.string().min(1),
   item: z.unknown(),
@@ -157,6 +159,7 @@ export interface PublicPrWatchSnapshot {
 
 export interface PublicPrWait {
   waitId: string;
+  ref?: number;
   sessionID: string;
   directory: string;
   source: 'pr';
@@ -169,7 +172,7 @@ export interface PublicPrWait {
 }
 
 export interface PrWatchStartResult {
-  watching: PublicPrWatch;
+  watching: PublicPrWatch & { ref?: number };
   next: string;
 }
 
@@ -284,6 +287,12 @@ const toPublicWait = (watch: Watch): PublicPrWait => ({
 });
 
 const keyOf = (watch: Watch) => `${watch.sessionID} ${trackedItemKey(watch.item)}`;
+type IssueRef = (identity: string) => number | undefined;
+const waitIdentity = (watch: Watch) => `pr:${JSON.stringify([trackedItemKey(watch.item), watch.startedAt, watch.generation ?? null])}`;
+const refOf = (watch: Watch, issue?: IssueRef) => {
+  const ref = issue?.(waitIdentity(watch));
+  return ref ? { ref } : {};
+};
 
 export function createPrWatchRuntime({
   buildOpenCodeUrl,
@@ -601,7 +610,7 @@ export function createPrWatchRuntime({
     }
   };
 
-  const watch = async ({ sessionID: rawSessionID, directory, url }: PrWatchInput): Promise<PrWatchStartResult> => {
+  const watch = async ({ sessionID: rawSessionID, directory, url }: PrWatchInput, issue?: IssueRef): Promise<PrWatchStartResult> => {
     if (insideSpace) throw httpError('Watching a pull request is not available inside an isolated space', 400);
     const parsedSessionID = sessionIdSchema.safeParse(rawSessionID);
     const sessionID = parsedSessionID.success ? parsedSessionID.data : null;
@@ -640,7 +649,8 @@ export function createPrWatchRuntime({
       throw httpError(`The pull request is already ${last.state}: there is nothing to wait for`, 409);
     }
 
-    const record: Watch = { sessionID, directory, url: String(url).trim(), item, startedAt: now(), baselineAt, last, wake: null };
+    const record: Watch = { sessionID, directory, url: String(url).trim(), item, generation: randomUUID(), startedAt: now(), baselineAt, last, wake: null };
+    const reference = refOf(record, issue);
     const key = keyOf(record);
     if (item.provider === 'github') {
       record.queueRemoval = armQueueRemoval(watches.get(key)?.queueRemoval, latestQueueRemoval, baselineAt);
@@ -656,7 +666,7 @@ export function createPrWatchRuntime({
     syncInterest();
     await commit(sessionID);
     return {
-      watching: toPublicWatch(record),
+      watching: { ...toPublicWatch(record), ...reference },
       next: 'A message arrives in this session when a check fails, every check passes, someone comments or reviews, the branch conflicts or falls behind, GitHub removes it from the merge queue, or the pull request is merged or closed. One also arrives, ending the wait, when OpenChamber could not read the pull request for 30 minutes.',
     };
   };
@@ -675,9 +685,18 @@ export function createPrWatchRuntime({
   };
 
   const waitSource = () => (insideSpace ? null : { ...PR_WAIT, params: { ...PR_WAIT.params } });
-  const listWaits = async (sessionID: string) => {
+  const listWaits = async (sessionID: string, issue?: IssueRef) => {
     await load();
-    return watchesOf(sessionID).map(toPublicWait);
+    return watchesOf(sessionID).map((watch) => ({ ...toPublicWait(watch), ...refOf(watch, issue) }));
+  };
+  const stopGeneration = async (sessionID: string, identity: string) => {
+    await load();
+    const current = watchesOf(sessionID);
+    const match = current.find((watch) => waitIdentity(watch) === identity);
+    if (!match || !isCurrent(match)) return false;
+    if (match.generation && current.some((watch) => watch !== match && watch.generation === match.generation)) return false;
+    await drop(match);
+    return true;
   };
 
   const processPayload = (payload: TrackedWatchState['state']) => {
@@ -730,6 +749,7 @@ export function createPrWatchRuntime({
     snapshot,
     watch,
     unwatch,
+    stopGeneration,
     waitSource,
     listWaits,
     attach,

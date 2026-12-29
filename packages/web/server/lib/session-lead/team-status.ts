@@ -79,9 +79,13 @@ const poolRow = (pool: PoolStatus) => {
 
 export const createTeamStatus = ({ journal, directions, roster, steps, team, complete, readWaits, readPoolStatus, clock, localContext }: Options) => {
   const latestReports = (owner: string, sessions: string[]) => {
-    const rows = journal.database().all(`SELECT MAX(sequence),body FROM lead_facts
-      WHERE owner=? AND json_extract(body,'$.source')='session' AND json_extract(body,'$.sessionId') IN (SELECT value FROM json_each(?))
-      GROUP BY json_extract(body,'$.sessionId'),json_extract(body,'$.machineId')`, [owner, JSON.stringify(sessions)]);
+    const rows = journal.database().all(`WITH latest AS (
+      SELECT member,id,row_number() OVER(PARTITION BY member ORDER BY sent DESC,rowid DESC) position FROM lead_assignments WHERE owner=?)
+      SELECT MAX(sequence),body FROM lead_facts f
+      LEFT JOIN latest a ON a.position=1 AND a.member=coalesce(json_extract(body,'$.machineId')||':','')||json_extract(body,'$.sessionId')
+      WHERE f.owner=? AND json_extract(body,'$.source')='session' AND json_extract(body,'$.sessionId') IN (SELECT value FROM json_each(?))
+        AND (a.id IS NULL OR json_extract(body,'$.assignment.id') IS NULL OR json_extract(body,'$.assignment.id')=a.id)
+      GROUP BY json_extract(body,'$.sessionId'),json_extract(body,'$.machineId')`, [owner, owner, JSON.stringify(sessions)]);
     return new Map(rows.map(({ body }) => {
       const report = evidenceSchema.parse(JSON.parse(String(body)));
       return [report.machineId ? `${report.machineId}:${report.sessionId}` : report.sessionId, report];

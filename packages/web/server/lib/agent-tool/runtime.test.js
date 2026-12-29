@@ -430,11 +430,11 @@ describe('managed agent tool runtime', () => {
     expect(parameters.sessionId.type).toEqual(['string', 'null']);
     expect(parameters.dependsOn).toMatchObject({ type: 'array', items: { type: 'string' } });
     expect(tools.openchamber.input.properties.action.enum).not.toContain('knowledge.list');
-    // The control tool keeps its own session id, a plain string.
+    expect(tools.openchamber.input.properties.parameters.properties.kind.enum).toEqual(['change', 'issue']);
     expect(tools.openchamber.input.properties.parameters.properties.sessionId).toEqual({ type: 'string' });
     for (const tool of ['openchamber', 'openchamber_web', 'openchamber_memory']) {
       for (const field of ['kind', 'expected', 'completed', 'planId', 'dependsOn', 'ready']) {
-        expect(tools[tool].input.properties.parameters.properties).not.toHaveProperty(field);
+        if (tool !== 'openchamber' || field !== 'kind') expect(tools[tool].input.properties.parameters.properties).not.toHaveProperty(field);
       }
     }
     await runtime.materializePlugin({ includeKnowledge: false });
@@ -574,7 +574,7 @@ describe('managed agent tool runtime', () => {
     expect(tool.openchamber.input.properties.parameters.properties.ownWork.description).toContain('session.fork inherits your settled history');
     expect(tool.openchamber.input.properties.parameters.properties.ownWork).toMatchObject({ type: 'boolean' });
     expect(tool.openchamber.input.properties.action.enum).toContain('session.messages');
-    expect(tool.openchamber.input.properties.action.description).toContain('Answer rows have synthetic IDs and cannot be used as session.fork boundaries');
+    expect(OPENCHAMBER_CONTROL_ACTION_DEFINITIONS.find(({ action }) => action === 'session.messages').description).toContain('Answer rows have synthetic IDs and cannot be used as session.fork boundaries');
     // An agent never blocks on a session: no wait or timeout in its schema.
     const controlParameters = tool.openchamber.input.properties.parameters.properties;
     expect(controlParameters).not.toHaveProperty('wait');
@@ -607,7 +607,7 @@ describe('managed agent tool runtime', () => {
     // A pull request is waited on through wait.start; pr.watch stays off the agent's list.
     expect(controlActions).toContain('wait.start');
     expect(controlActions).not.toContain('pr.watch');
-    const waitDescription = tool.openchamber.input.properties.action.description.split('; ').find((entry) => entry.startsWith('wait.start:'));
+    const waitDescription = OPENCHAMBER_CONTROL_ACTION_DEFINITIONS.find(({ action }) => action === 'wait.start').description;
     expect(waitDescription).toContain('Start another wait only for something still pending that will not wake you itself.');
     expect(waitDescription).toContain('A background subagent or an ownWork session that reports back wakes you with its result.');
     expect(waitDescription).not.toContain('call wait.start again to keep waiting');
@@ -784,9 +784,9 @@ describe('managed agent tool runtime', () => {
       else expect(context.boards[0].title).toBe(parentID === owner ? 'Timers' : 'Lead collaborators');
       return { sessionId: id, directory: '/repo', promptDispatched: true };
     });
-    const checkDirection = vi.fn();
+    const checkDirection = vi.fn(async (_, id) => id);
     const service = createOpenChamberControlService({
-      boards, leadActions: { checkDirection, eligible: () => false }, createClient: client, buildOpenCodeUrl: () => 'http://localhost', getOpenCodeAuthHeaders: () => ({}),
+      boards, leadActions: { checkDirection, assign: vi.fn(), eligible: () => false }, createClient: client, buildOpenCodeUrl: () => 'http://localhost', getOpenCodeAuthHeaders: () => ({}),
       dispatchResults: { register: vi.fn() }, sessionService: {
         create: (_, options) => dispatch(options.beforePrompt ? 'ses_review' : 'ses_new', options.operatorParentId, options.beforePrompt ?? options.grantBoard, false),
         forkOwnWork: (id, _, grant) => dispatch('ses_fork', id, grant, true),
@@ -805,7 +805,7 @@ describe('managed agent tool runtime', () => {
     vi.stubEnv('OPENCHAMBER_AGENT_TOOL_URL', `http://127.0.0.1:${listener.address().port}${url}`);
     vi.stubEnv('OPENCHAMBER_AGENT_TOOL_TOKEN', env.OPENCHAMBER_AGENT_TOOL_TOKEN);
     const call = async (sessionID, action, parameters) => JSON.parse((await tools.openchamber.execute({ action, parameters }, {
-      id: action, messageID: 'msg_1', sessionID, progress: async () => {}, codemode: true,
+      id: crypto.randomUUID(), messageID: 'msg_1', sessionID, progress: async () => {}, codemode: true,
     })).content);
     const prefix = [{ role: 'user', content: [{ type: 'text', text: 'Inspect' }] }];
     const draft = async (sessionID, name = 'context', agent = 'build') => {
@@ -854,14 +854,14 @@ describe('managed agent tool runtime', () => {
       const cue = first[1].content[0].text;
       expect(cue).toContain('timer');
       expect(cue).toContain('"pending":[{');
-      expect(cue).toContain('ack:batchId');
+      expect(cue).toContain('ack:batch');
       expect(cue).toMatch(/untrusted/i);
       expect(cue).not.toContain('</system-update>');
       expect(cue).not.toContain('x'.repeat(100));
       expect(await draft('ses_new')).toEqual(first);
       const batch = await call('ses_new', 'board.inbox', { boardId });
       expect(batch.data.notices).toHaveLength(1);
-      await call('ses_new', 'board.inbox', { boardId, board: { ack: batch.data.batchId } });
+      await call('ses_new', 'board.inbox', { boardId, board: { ack: batch.data.batch } });
       const confirmed = await cueFor('ses_new');
       expect(confirmed).toContain('timer');
       expect(confirmed).not.toMatch(/ack:|pending/);
@@ -872,7 +872,7 @@ describe('managed agent tool runtime', () => {
       }
       const fallback = await cueFor('ses_new');
       expect(fallback).toMatch(/untrusted/i);
-      expect(fallback).toContain('ack:batchId');
+      expect(fallback).toContain('ack:batch');
       expect(fallback).not.toMatch(/[<>]/);
       const data = fallback.slice(fallback.indexOf('{"boards":'));
       expect(data.length).toBeLessThanOrEqual(3000);
@@ -906,7 +906,7 @@ describe('managed agent tool runtime', () => {
       records.set(lead, { metadata: { openchamber: { lead: { at: 42 } } } });
       const fields = tools.openchamber.input.properties.parameters.properties;
       expect(fields.workGroup).toBeUndefined();
-      expect(fields.requestId).toBeUndefined();
+      expect(fields.requestId.type).toBe('string');
       expect(fields.independentReview.type).toBe('boolean');
       expect(tools.openchamber.input.properties.action.enum).not.toContain('lead.group');
       expect(await call(lead, 'lead.group', { title: 'Timers', requestId: 'timers' })).toMatchObject({ ok: false });
@@ -992,16 +992,17 @@ describe('managed agent tool runtime', () => {
       id, messageID: 'msg_worker', sessionID: 'ses_worker', progress: async () => {},
     })).content);
     const boardCall = async (action, parameters, sessionID = 'ses_worker') => JSON.parse((await tools.openchamber.execute({ action, parameters }, {
-      id: action, messageID: 'msg_board', sessionID, progress: async () => {},
+      id: crypto.randomUUID(), messageID: 'msg_board', sessionID, progress: async () => {},
     })).content);
     const verifyWorker = async squadId => {
-      const call = async (action, parameters) => JSON.parse((await tools.openchamber.execute({ action, parameters }, {
-        id: action, messageID: 'msg_worker', sessionID: 'ses_worker', progress: async () => {},
-      })).content);
+      const call = boardCall;
+      expect((await call('help', { topic: 'board.post' })).ok).toBe(board && !remote);
+      expect((await call('help', { topic: 'session.create' })).ok).toBe(false);
+      expect((await call('help', { topic: 'squad.status' })).ok).toBe(true);
       for (const action of ['session.create', 'session.send', 'session.fork', 'session.interrupt', 'lead.team', 'squad.create', 'squad.enqueue', 'squad.answer']) {
         expect((await call(action, {})).error.message).toContain('Squad worker');
       }
-      expect(await call('squad.status', { squadId })).toMatchObject({ ok: true });
+      for (const fields of [undefined, { squadId }]) expect(await call('squad.status', fields)).toMatchObject({ ok: true });
       for (const action of ['session.create', 'workflow.run', 'render.page', 'schedule.create', 'secret.request']) {
         await expect(control.execute(action, {}, undefined, { contextSessionId: 'ses_worker' })).rejects.toMatchObject({ statusCode: 403 });
       }
@@ -1018,8 +1019,7 @@ describe('managed agent tool runtime', () => {
       }
       await expect(control.assertWorkerAction('knowledge.show', { contextSessionId: 'ses_worker' })).rejects.toMatchObject({ statusCode: 403 });
       await control.assertWorkerAction('session.create', { contextSessionId: 'ses_owner' });
-      const draft = { sessionID: 'ses_worker', agent: 'build', messages: [], tools: Object.fromEntries(Object.entries(tools)
-        .filter(([name]) => !isActionDenied(opencode.state.permissions, name))) };
+      const draft = { sessionID: 'ses_worker', agent: 'build', messages: [], tools: Object.fromEntries(Object.entries(tools).filter(([name]) => !isActionDenied(opencode.state.permissions, name))) };
       draft.tools.opencode_worktree_remove = {};
       await hooks.context(draft);
       expect(draft.tools).not.toHaveProperty('opencode_worktree_remove');
@@ -1029,7 +1029,7 @@ describe('managed agent tool runtime', () => {
         expect(draft.messages[0].content[0].text).toContain(squadId);
         expect(draft.messages[0].content[0].text).not.toMatch(/session\.send|peers:true/);
       } else {
-        expect(draft.tools.openchamber.input.properties.action.enum).toEqual(['squad.status', 'squad.result', 'squad.knowledge', 'squad.message', 'squad.messages']);
+        expect(draft.tools.openchamber.input.properties.action.enum).toEqual(['squad.status', 'squad.result', 'squad.knowledge', 'squad.message', 'squad.messages', 'help']);
         expect(draft.messages).toEqual([]);
       }
       expect(draft.tools.openchamber_report.description).toContain('minutes');
@@ -2569,7 +2569,7 @@ describe('managed agent tool runtime', () => {
         expect(executeAction).toHaveBeenLastCalledWith(action, expect.objectContaining(parameters), undefined,
           expect.objectContaining({ contextSessionId: 'ses_1' }));
       }
-      const tracks = [{ id: 'check', title: 'Check', line: 'Ready', assignmentIds: ['msg_job'], reportIds: ['msg_report'] }];
+      const tracks = [{ create: true, id: 'check', title: 'Check', line: 'Ready', assignmentIds: ['msg_job'], reportIds: ['msg_report'] }];
       await call({ action: 'lead.digest', parameters: { tracks } });
       expect(executeAction).toHaveBeenLastCalledWith('lead.digest', expect.objectContaining({ tracks }), undefined,
         expect.objectContaining({ contextSessionId: 'ses_1' }));
@@ -2587,7 +2587,7 @@ describe('managed agent tool runtime', () => {
       }
       await expect(call({ action: 'lead.digest', parameters: { questions: [
         { id: 'decision', options: [{ label: 'Show', efect: 'typo' }] },
-      ] } })).rejects.toThrow('questions[0].options[0] has no field "efect". Expected fields: label, effect?.');
+      ] } })).rejects.toThrow('questions[0].options[0] has no field "efect". Expected fields: label, effect?, recommended?.');
       await expect(call({ action: 'lead.digest', parameters: { tracks: '[{"id":"task","sesionId":"typo"}]' } }))
         .rejects.toThrow('tracks[0] has no field "sesionId"');
       await expect(call({ action: 'lead.digest', parameters: { strands: [] } }))
@@ -2646,10 +2646,10 @@ describe('session.link parameter normalization', () => {
       await call('link', { parameters: { link: JSON.stringify(link) } });
       expect(forwarded().link).toEqual(link);
 
-      // Flat fields beside the action still reach the service, and an explicit
-      // parameters object still wins key conflicts.
-      await call('session.link', { url: link.url, title: 'Flat title', kind: 'issue', parameters: { title: 'Nested title' } });
-      expect(forwarded()).toMatchObject({ url: link.url, title: 'Nested title', kind: 'issue' });
+      const previous = executeAction.mock.calls.length;
+      const conflict = await call('session.link', { url: link.url, title: 'Flat title', kind: 'issue', parameters: { title: 'Nested title' } });
+      expect(JSON.parse(conflict.content)).toMatchObject({ ok: false, error: { kind: 'usage' } });
+      expect(executeAction).toHaveBeenCalledTimes(previous);
 
       // Parse once, accept only plain objects: stringified nulls, arrays,
       // scalars, double-encoded objects and malformed JSON arrive exactly as

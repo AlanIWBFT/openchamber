@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createSlotReservations } from './slots.js';
 import type { MachineIcon } from './machine-icon.js';
 import type { SlotReservations } from './slots.js';
@@ -12,10 +13,38 @@ export const NODE_QUOTA_CAPABILITY = 'node.quota.v1';
 export const NODE_QUOTA_LIMIT_RESETS_CAPABILITY = 'node.quota-limit-resets.v1';
 
 export const NODE_SECRET_ANSWER_CAPABILITY = 'node.secret-answer.v1';
-export const NODE_SQUAD_CAPABILITY = 'node.squad.v1';
+export const NODE_SQUAD_CAPABILITY = 'node.squad.v2';
+export const NODE_SQUAD_ENVELOPES = ['node.squad.v1', NODE_SQUAD_CAPABILITY] as const;
+const CONTROL_OFF = 'node.squad.control-off';
+const CONTROL_UNKNOWN = 'node.squad.control-unknown';
+export type ReadSquadControl = () => Promise<boolean | null>;
+
+const controlSettings = z.object({ agentControlToolEnabled: z.boolean().optional() });
+export const createSquadControlReader = <Settings,>(readAuthoritativeSettings: () => Promise<Settings>): ReadSquadControl => async () => {
+  try {
+    return controlSettings.parse(await readAuthoritativeSettings()).agentControlToolEnabled !== false;
+  } catch {
+    return null;
+  }
+};
+
+export const controlUnavailable = (control: false | null) => control === false
+  ? 'The control tool is off. Enable it in Settings to run Squad tasks.'
+  : 'Could not verify the control tool setting. Check the machine settings and retry.';
+
+export const squadControlIssue = (capabilities: readonly string[]) => {
+  if (capabilities.includes(CONTROL_OFF)) return controlUnavailable(false);
+  if (capabilities.includes(CONTROL_UNKNOWN)) return controlUnavailable(null);
+  return null;
+};
+
 export const NODE_SESSION_MOVE_WORKTREE_CAPABILITY = 'node.session-move-worktree.v1';
 
-export const NODE_CAPABILITIES = Object.freeze(['node.hub.v1', 'node.delegation.v1', 'node.satellite.v1', SEALED_PROJECT_FILES_CAPABILITY, NODE_UPDATE_CAPABILITY, NODE_QUOTA_CAPABILITY, NODE_QUOTA_LIMIT_RESETS_CAPABILITY, NODE_AGENT_TOOLS_CAPABILITY, NODE_SCHEDULE_APPROVAL_CAPABILITY, NODE_SECRET_ANSWER_CAPABILITY, NODE_SQUAD_CAPABILITY, NODE_SESSION_MOVE_WORKTREE_CAPABILITY]);
+export const NODE_CAPABILITIES = Object.freeze([
+  'node.hub.v1', 'node.delegation.v1', 'node.satellite.v1', SEALED_PROJECT_FILES_CAPABILITY, NODE_UPDATE_CAPABILITY,
+  NODE_QUOTA_CAPABILITY, NODE_QUOTA_LIMIT_RESETS_CAPABILITY, NODE_AGENT_TOOLS_CAPABILITY, NODE_SCHEDULE_APPROVAL_CAPABILITY,
+  NODE_SECRET_ANSWER_CAPABILITY, NODE_SESSION_MOVE_WORKTREE_CAPABILITY,
+]);
 
 const GIB = 1024 ** 3;
 
@@ -49,6 +78,7 @@ export const defaultSlotCount = ({ cores, totalMemoryBytes }: { cores: number; t
 const BUSY_STATES = new Set(['busy', 'retry']);
 
 export interface NodeStatusDependencies {
+  readSquadControl?: ReadSquadControl;
   readIcon?: () => Promise<MachineIcon | undefined>;
   readServerId: () => Promise<string | null>;
   desktopUpdates?: boolean;
@@ -100,6 +130,13 @@ export function createNodeStatusReader(dependencies: NodeStatusDependencies) {
     return { total, busy, free: Math.max(0, total - busy) };
   };
 
+  const capabilities = async () => {
+    const available = NODE_CAPABILITIES.filter(capability => capability !== NODE_UPDATE_CAPABILITY || dependencies.desktopUpdates);
+    if (!dependencies.readSquadControl) return available;
+    const control = await dependencies.readSquadControl();
+    return control === true ? [...available, ...NODE_SQUAD_ENVELOPES] : [...available, control === false ? CONTROL_OFF : CONTROL_UNKNOWN];
+  };
+
   const read = async (): Promise<NodeStatus> => ({
     v: 1,
     serverId: (await dependencies.readServerId()) ?? '',
@@ -107,7 +144,7 @@ export function createNodeStatusReader(dependencies: NodeStatusDependencies) {
     ...(dependencies.readIcon && { icon: await dependencies.readIcon() }),
     version: dependencies.version,
     platform: dependencies.platform,
-    capabilities: NODE_CAPABILITIES.filter((capability) => capability !== NODE_UPDATE_CAPABILITY || dependencies.desktopUpdates),
+    capabilities: await capabilities(),
     slots: await readSlots(),
     models: await dependencies.readModels().catch(() => []),
     satellite: dependencies.readSatellite?.() ?? [],

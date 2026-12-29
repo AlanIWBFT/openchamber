@@ -49,6 +49,10 @@ export function callContext(action: string, payload: AgentToolPayload, sessionId
   const callId = asNonEmptyString(payload.callID);
   const messageId = asNonEmptyString(payload.messageID);
   if (sessionId) result.contextSessionId = sessionId;
+  if (payload.tool === 'openchamber' && sessionId && callId && messageId) {
+    result.controlToolAuthorized = true;
+    result.contextMessageId = messageId;
+  }
   if (sessionId && callId && payload.tool === 'openchamber' && (action === 'session.send' || payload.input?.ownWork === true || usesBoard(action, payload.input ?? {}))) result.boardToolAuthorized = true;
   if (callId) result.contextCallId = callId;
   if (action === 'lead.team' && payload.tool === 'openchamber' && sessionId && messageId && callId) {

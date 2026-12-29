@@ -8,11 +8,27 @@ export const denied = () => new OpenChamberControlError('Board access requires a
 export const invalid = (message: string) => new OpenChamberControlError(message, 400);
 export const memberSchema = z.object({
   id: z.string(), session: z.string(), board: z.string(), owner: z.string(), pool: z.string().nullable(), fence: z.string().nullable(),
-  task: z.string().nullable(), attempt: z.number().nullable(), title: z.string(), newest: z.number(), ownerRevision: z.number(),
+  task: z.string().nullable(), attempt: z.number().nullable(), title: z.string(), newest: z.number(), ownerRevision: z.number(), mark: z.number().nullable(),
 });
 export type Member = z.infer<typeof memberSchema>;
-export const memberships = `SELECT m.*,b.owner,b.pool,b.title,b.newest,b.ownerRevision FROM board_members m JOIN boards b ON b.id=m.board
-  WHERE m.active=1 AND b.closed=0`;
+export const memberships = `SELECT m.*,b.owner,b.pool,b.title,b.newest,b.ownerRevision,g.mark FROM board_members m JOIN boards b ON b.id=m.board
+  LEFT JOIN board_groups g ON g.board=b.id WHERE m.active=1 AND b.closed=0 AND (g.ended IS NULL OR g.ended=0)
+  AND NOT EXISTS(SELECT 1 FROM board_reviewers WHERE session=m.session)`;
+
+type SessionBinding = { boardId: string; memberId: string; owner: string; mark?: number } | null | 'retired';
+
+export function childBinding(db: SqliteConnection, session: string): SessionBinding {
+  const row = db.get(`${memberships} AND m.session=? AND m.session<>b.owner AND b.pool IS NULL
+    AND EXISTS(SELECT 1 FROM board_children WHERE session=m.session AND board=m.board)`, [session]);
+  if (row) {
+    const { board, id, owner, mark } = memberSchema.parse(row);
+    return { boardId: board, memberId: id, owner, ...(mark !== null && { mark }) };
+  }
+  const previous = db.get(`SELECT 1 FROM board_children WHERE session=?
+    UNION ALL SELECT 1 FROM board_reviewers WHERE session=?
+    UNION ALL SELECT 1 FROM board_members WHERE session=? AND fence IS NOT NULL LIMIT 1`, [session, session, session]);
+  return previous ? 'retired' : null;
+}
 
 export function openBoard(db: SqliteConnection, board: string, owner: string, title: string, pool: string | null = null) {
   db.run('INSERT INTO boards(id,owner,title,pool) VALUES(?,?,?,?)', [board, owner, title, pool]);

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -10,7 +11,6 @@ import { claim, create } from './queue.js';
 import { createPoolMailbox, receivePoolKnowledge } from './mailbox.js';
 import { machineAgentRequestSchema } from '../workflows/machine-agents.js';
 import { attachMachineAgentPort } from '../nodes/workflow-agents.js';
-import { shownId } from './names.js';
 
 it('routes a worker control call to its hub and refuses the same worker after its claim ends', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pool-mail-'));
@@ -18,7 +18,8 @@ it('routes a worker control call to its hub and refuses the same worker after it
   const settings = async () => ({ agentControlToolEnabled: true });
   const workflows = { shutdown() {} };
   const hub = createPoolServer(dir, {}, workflows, null, settings, () => {});
-  const worker = createPoolServer(machine, {}, workflows, null, settings, () => {});
+  const client = () => ({ session: { get: async ({ sessionID }) => ({ id: sessionID, metadata: { openchamber: link } }) } });
+  const worker = createPoolServer(machine, {}, workflows, client, settings, () => {});
   const control = createOpenChamberControlService({ poolRuntime: worker });
   const store = createPoolStore(dir);
   const node = { id: 'aaaabbbbcccc', agents: true };
@@ -36,6 +37,8 @@ it('routes a worker control call to its hub and refuses the same worker after it
   task.attempt.placed = { nodeId: node.id, name: 'machine', directory: `/nodes/${node.id}/repo` };
   store.transaction(save => save(pool));
   const route = { hub: 'hub', directory: '/repo', runId: pool.poolId, agentKey: task.key, requestId: task.attempt.fence };
+  const link = { kind: 'workflow-agent', parentKind: 'run', parentID: pool.poolId, poolId: pool.poolId, poolFence: route.requestId,
+    remoteOwner: { sessionId: pool.poolId, hub: route.hub } };
   const receive = receivePoolKnowledge(hub.receive, hub, () => ({
     async call(_nodeId, request) {
       worker.mailbox.answer('other hub', { ...request.input, page: null });
@@ -51,7 +54,8 @@ it('routes a worker control call to its hub and refuses the same worker after it
       }
     },
   });
-  const unbind = worker.mailbox.bind(session, route, () => outbox);
+  let unbind = worker.mailbox.bind(session, route, () => outbox);
+  const file = path.join(os.tmpdir(), `oc-squad-${createHash('sha256').update(route.requestId).digest('hex').slice(0, 32)}-test.txt`);
   attachMachineAgentPort({
     drain() {},
     async call(_nodeId, request) {
@@ -60,11 +64,15 @@ it('routes a worker control call to its hub and refuses the same worker after it
       throw new Error(`Unexpected machine action: ${request.action}`);
     },
   });
-  const publish = () => control.execute('squad.knowledge', { squadId: shownId(pool.poolId), squad: { knowledge: ['observed'] } }, '/repo', { contextSessionId: session, contextPoolFence: route.requestId });
+  const call = (action, squad = {}, contextPoolFence = route.requestId, contextCallId = crypto.randomUUID()) => control.execute(action, { squad }, '/repo', {
+    controlToolAuthorized: true, contextMessageId: 'msg_test', contextCallId, contextSessionId: session, contextPoolFence,
+  });
+  const publish = () => call('squad.knowledge', { knowledge: ['observed'] });
   try {
-    const call = (action, squad = {}, contextPoolFence = route.requestId) => control.execute(action,
-      { squadId: shownId(pool.poolId), squad }, '/repo', { contextSessionId: session, contextPoolFence });
     await expect(call('squad.status', {}, 'stale')).rejects.toThrow(/current claim/);
+    link.remoteOwner.hub = 'other';
+    await expect(call('squad.status')).rejects.toThrow(/current claim/);
+    link.remoteOwner.hub = route.hub;
     await expect(call('squad.configure', { limit: 5 })).rejects.toThrow();
     const result = await call('squad.result');
     expect(result.tasks[0]).toMatchObject({ key: task.key, brief: task.brief });
@@ -75,7 +83,12 @@ it('routes a worker control call to its hub and refuses the same worker after it
     expect(first).toMatchObject({ keys: ['audit', 'label', 'checks'], hasMore: true, after: 2 });
     expect((await call('squad.result', { after: first.after })).tasks[0].evidence).toEqual(evidence);
     await expect(call('squad.messages')).resolves.toMatchObject({ messages: [] });
-    await expect(call('squad.message', { to: { group: 'related' }, text: 'Replace PIN with a pill' })).resolves.toMatchObject({ recipients: ['label'] });
+    const message = { to: { group: 'related' }, text: 'Replace PIN with a pill' };
+    const send = (key, body = message) => call('squad.message', body, route.requestId, key);
+    await expect(send('one')).resolves.toMatchObject({ recipients: ['label'], id: 1 });
+    await expect(send('one')).resolves.toMatchObject({ id: 1 });
+    await expect(send('one', { ...message, text: 'Different' })).rejects.toThrow(/different squad message/);
+    await expect(send('two')).resolves.toMatchObject({ id: 2 });
     expect((await call('squad.messages')).messages[0].text).toBe('Replace PIN with a pill');
     const report = { squadId: pool.poolId, poolFence: route.requestId, poolReportId: 'call-1',
       squad: { state: 'progress', summary: 'Read the evidence', evidence: ['Passed'] } };
@@ -84,20 +97,33 @@ it('routes a worker control call to its hub and refuses the same worker after it
     expect((await publish()).facts[0]).toMatchObject({ text: 'observed', source: task.key, sessionId: session });
     expect(store.latest(pool.poolId).newest).toBe(1);
     const final = { ...report, poolReportId: 'call-2', squad: { state: 'done', summary: 'Read the evidence',
-      artifacts: [{ kind: 'test', label: 'Test', text: 'Passed' }] } };
+      artifacts: [{ kind: 'test', label: 'Test', name: 'test.txt' }] } };
+    await expect(worker.executeAction('report.send', final, session)).rejects.toThrow(/Missing squad artifacts/);
+    await fs.writeFile(file, 'Passed', { flag: 'wx' });
+    const bad = { ...final, squad: { ...final.squad, tasks: [{ key: 'test', brief: 'Test', resources: ['wrong'] }] } };
+    await expect(worker.executeAction('report.send', bad, session)).rejects.toThrow(/wrong.*none/);
+    expect(await fs.readFile(file, 'utf8')).toBe('Passed');
     await expect(worker.executeAction('report.send', final, session)).resolves.toEqual({ accepted: true });
+    await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    unbind();
+    unbind = worker.mailbox.bind(session, route, () => outbox);
+    await expect(worker.executeAction('report.send', final, session)).resolves.toEqual({ accepted: true });
+    await fs.writeFile(file, 'Replacement');
+    await expect(worker.executeAction('report.send', final, session)).resolves.toEqual({ accepted: true });
+    expect(await fs.readFile(file, 'utf8')).toBe('Replacement');
     expect(store.get(pool.poolId).tasks[0].attempt.report.artifacts).toMatchObject([{ label: 'Test', size: 6 }]);
     task.attempt.delivered = { turn: `${session}:`, outcome: { state: 'completed', text: '', errorMessage: '' } };
     store.transaction(save => save(pool));
     await expect(publish()).rejects.toThrow(/current squad answer/);
     unbind();
-    await expect(publish()).rejects.toThrow(/owner or a current claim/);
+    await expect(publish()).rejects.toThrow(/current claim/);
   } finally {
     unbind();
     hub.shutdown();
     attachMachineAgentPort(null);
     worker.shutdown();
     store.close();
+    await fs.rm(file, { force: true });
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

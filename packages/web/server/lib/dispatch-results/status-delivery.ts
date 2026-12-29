@@ -3,6 +3,7 @@ import { REPORT_TOOL } from '../openchamber-control/actions.js';
 import { OPERATOR_CHILD_NOTE_SOURCE, OPERATOR_CHILD_STATUS_NOTE } from '../openchamber-sessions/create-session.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import { askedSchema, firstAnswer, owesAnswerNow, placeAsked } from './asked.js';
+import { type assignmentReader, holdAnswers, measureAssignment } from './assignment.js';
 import { ARCHIVED_NOTICE, combinedOutcome, joinBodies, outcomeBody, UNENDED_WAIT_MS } from './result-text.js';
 import { dispatchResultBody } from './message.js';
 import { endedLine, endedText, historyNotices, inboxNotices, isLive, watchedItemSchema } from './bound-wait.js';
@@ -85,6 +86,7 @@ interface WatchedChild {
   report: SessionReport | null;
   newestIdleId: string | null;
   records: unknown[];
+  assignments: ReturnType<typeof assignmentReader>;
 }
 
 type OpenChild = Pick<WatchedChild, 'title' | 'active' | 'report'>;
@@ -107,6 +109,7 @@ interface StatusDeliveryOptions {
   readChild: (sessionId: string) => Promise<ChildPermissions | null>;
   writePermissions: (sessionId: string, permissions: DispatchPermissionRule[]) => Promise<void>;
   isCurrent: (entry: DispatchEntry) => boolean;
+  recordsQuietly: (entry: DispatchEntry) => boolean;
 }
 
 const recordIdSchema = z.object({ id: z.string() });
@@ -219,7 +222,8 @@ const checkInText = (reason: 'overdue' | 'nothing-runs', wait: Waiting, now: num
   ? `You reported waiting for: ${wait.waitingFor}, expected about ${wait.minutes} minutes; ${minutesSince(wait.at, now)} minutes have passed. If that is still how it should be, report waiting again with a new estimate and nothing changes. If the work finished or is no longer needed, stop what you no longer need and report the result.`
   : `You reported waiting for: ${wait.waitingFor}, but nothing you started is running now that would wake you. Check what happened to it and report where things stand.`);
 
-export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRecheckMs, nothingRunsSince, readInbox, readShell, persist, readOwnWork, createMessageId, buildMessage, postToChild, readChild, writePermissions, isCurrent }: StatusDeliveryOptions) => {
+export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRecheckMs, nothingRunsSince, readInbox, readShell, persist,
+  readOwnWork, createMessageId, buildMessage, postToChild, readChild, writePermissions, isCurrent, recordsQuietly }: StatusDeliveryOptions) => {
   const endedSince = new Map<string, Map<string, number>>();
   const shellsChecked = new Set<string>();
   const rotatedCheckIns = new WeakSet<CheckIn>();
@@ -351,15 +355,60 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
     entry.passed = [...(entry.passed ?? []), ...turns.map((turn) => outcomeBody(turn.outcome, entry.sessionId))].slice(-PASSED_KEPT);
   };
 
-  const deliverBeforeReport = (entry: DispatchEntry, child: WatchedChild, turns: FollowedTurn[]) => {
-    const earlier = turns.slice(0, -1);
+  const deliverEarlier = (entry: DispatchEntry, child: WatchedChild, earlier: FollowedTurn[]) => {
     const message: Parameters<typeof mintForParent>[3] = combinedOutcome(earlier, entry, '');
     if (owesAnswerNow(entry, earlier)) message.wakesLead = true;
     return mintForParent(entry, child.title, earlier.at(-1)?.idleId ?? entry.afterIdleId, message);
   };
 
+  const splitDispatch = async (entry: DispatchEntry, child: WatchedChild, turns: FollowedTurn[], report: SessionReport | null, placement: ReportPlacement | null, archived = false) => {
+    const boundary = child.assignments.nextDispatch(entry, turns);
+    if (!boundary) return;
+    const { index: next, previous, continuation } = boundary;
+    if (report && placement && placement !== 'pending' && placement !== 'passed' && placement !== 'by-time' && placement.turn < next) {
+      const target = turns[placement.turn];
+      const staleWait = report.state === 'waiting' && turns.some(({ outcome }, index) => index > placement.turn && outcome.state !== 'completed');
+      if (target && target.outcome.state === 'completed' && !staleWait) {
+        const batch = turns.slice(0, placement.turn + 1);
+        if (batch.some(({ outcome }) => outcome.state !== 'completed')) return deliverEarlier(entry, child, batch.slice(0, -1));
+        return deliverReported(entry, child, batch, target, report);
+      }
+      entry.reportAt = report.at;
+    }
+    const earlier = turns.slice(0, next);
+    const failed = earlier.some(({ outcome }) => outcome.state !== 'completed');
+    if (failed) {
+      setWaitAside(entry);
+      delete entry.watching;
+    }
+    const answer = firstAnswer(entry, turns);
+    const target = turns[answer];
+    if (entry.waiting && !entry.held && target && answer < next && turns.slice(0, answer + 1).every(({ outcome }) => outcome.state === 'completed')) {
+      return deliverAnswer(entry, child.title, turns.slice(0, answer + 1), target, entry.waiting);
+    }
+    const quiet = continuation && entry.waiting && !failed;
+    const assignment = child.assignments.previousAssignment(entry, earlier, previous, idle => {
+      const [turn] = turnEndedBy(child.records, idle);
+      return turn && outcomeBody(turn.outcome, entry.sessionId);
+    });
+    const quietDelivery = quiet && recordsQuietly(entry);
+    const laterFailure = turns.slice(next).some(turn => turn.outcome.state !== 'completed');
+    if (!archived && quiet && !quietDelivery && !laterFailure && !report && boundary.firstPrompt) return;
+    keepPassed(entry);
+    if (failed || report) delete entry.reminded;
+    const message: Parameters<typeof mintForParent>[3] = combinedOutcome(earlier, entry, '');
+    if (owesAnswerNow(entry, earlier)) message.wakesLead = true;
+    else if (quiet && (quietDelivery || !laterFailure)) {
+      entry.silent = true;
+      message.status = 'waiting';
+    }
+    mintForParent(entry, child.title, previous, message);
+    if (entry.outgoing && assignment) entry.outgoing.metadata.assignment = assignment;
+    return 'separated' as const;
+  };
+
   const deliverReported = async (entry: DispatchEntry, child: WatchedChild, turns: FollowedTurn[], target: FollowedTurn, report: SessionReport, notice = '') => {
-    if (report.state === 'waiting' && (entry.held || (turns.length > 1 && !entry.waiting))) return deliverBeforeReport(entry, child, turns);
+    if (report.state === 'waiting' && (entry.held || (turns.length > 1 && !entry.waiting))) return deliverEarlier(entry, child, turns.slice(0, -1));
     const answersParent = owesAnswerNow(entry, turns);
     entry.reportAt = report.at;
     delete entry.reminded;
@@ -437,6 +486,7 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
     keepForLater(entry, turns.slice(waiting + 1, answer));
     const body = joinBodies([dispatchResultBody(entry.outgoing.text), `Reply to your later message:\n${outcomeBody(target.outcome, entry.sessionId)}`], entry.sessionId);
     entry.outgoing = buildMessage({ sessionId: entry.sessionId, title, outcome: target.outcome, body, status: 'waiting', wakesLead: true });
+    entry.outgoing.metadata.assignment = measureAssignment(records, target.idleId);
     entry.outgoing.metadata.wait = waitNote(entry.waiting);
     entry.targetIdleId = target.idleId;
     delete entry.silent;
@@ -453,15 +503,10 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
     return mintForParent(entry, child.title, entry.afterIdleId, message);
   };
 
-  const remind = async (entry: DispatchEntry, turns: FollowedTurn[], target: FollowedTurn) => {
+  const remind = async (entry: DispatchEntry, turns: FollowedTurn[], target: FollowedTurn, assignments: WatchedChild['assignments']) => {
     const asked = owesAnswerNow(entry, turns);
-    entry.held = {
-      since: entry.held?.since ?? now(),
-      bodies: [...(entry.held?.bodies ?? []), ...turns.map((turn) => outcomeBody(turn.outcome, entry.sessionId))],
-    };
-    if (asked) entry.held.asked = true;
-    entry.afterIdleId = target.idleId;
-    delete entry.watching;
+    const held = holdAnswers(entry, turns, assignments, target.idleId, now());
+    if (asked) held.asked = true;
     entry.reminded = true;
     entry.checkIn = { messageId: createMessageId(now()), reason: 'no-status', text: REMINDER };
     await persist([entry.id]);
@@ -652,8 +697,14 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
     const turns = closeTurns(entry, child.records, ended);
     if (!Array.isArray(turns)) return turns;
     const { missed } = await placeAsked(entry, { records: child.records, turns: ended, readInbox: () => readInbox(entry.sessionId) });
-    keepMissed(entry, child.records, missed);
+    if (missed.length) keepMissed(entry, child.records, missed);
     delete entry.checkIn;
+    if (!entry.lastMessage) {
+      const report = unusedReport(entry, child.report);
+      const split = await splitDispatch(entry, child, ended, report, report && placeReport(entry, report, ended, child.newestIdleId, child.records), true);
+      if (split) return split;
+    }
+    keepPassed(entry);
     if (turns.length === 0 && !entry.held && !entry.waiting) {
       console.log(`[dispatch-results] ${entry.sessionId} no longer reports to ${entry.parentSessionId}`);
       return 'nothing-owed';
@@ -665,7 +716,7 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
     return mintForParent(entry, child.title, turns.at(-1)?.idleId ?? entry.afterIdleId, { ...combinedOutcome(turns, entry, notice), wakesLead: true });
   };
 
-  const decide = async (entry: DispatchEntry, child: WatchedChild, turns: FollowedTurn[]): Promise<'legacy' | 'minted' | { hold: number; newTurn: boolean }> => {
+  const decide = async (entry: DispatchEntry, child: WatchedChild, turns: FollowedTurn[]): Promise<'legacy' | 'minted' | 'separated' | { hold: number; newTurn: boolean }> => {
     const target = turns.at(-1);
     const { forgotten, missed } = await placeAsked(entry, { records: child.records, turns, readInbox: () => readInbox(entry.sessionId) });
     if (missed.length > 0) return deliverMissed(entry, child, missed);
@@ -675,6 +726,8 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
     if (report && placement === 'passed' && entry.afterIdleId) {
       return deliverReported(entry, child, [], { idleId: entry.afterIdleId, outcome: COMPLETED }, report);
     }
+    const split = await splitDispatch(entry, child, turns, report, placement);
+    if (split) return split;
     if (!target) {
       const wait = entry.waiting;
       return wait && !wait.escalated && !entry.held && entry.afterIdleId ? watchWait(entry, child, wait, report !== null) : 'legacy';
@@ -690,7 +743,7 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
       delete entry.reminded;
       if (actionable) {
         delete entry.watching;
-        return deliverBeforeReport(entry, child, reported);
+        return deliverEarlier(entry, child, reported.slice(0, -1));
       }
       if (report && placement !== 'pending') entry.reportAt = report.at;
       return 'legacy';
@@ -711,7 +764,7 @@ export const createStatusDelivery = ({ now, waitCheckMs, waitGraceMs, settleRech
       await persist([entry.id]);
       return { hold: settleRecheckMs, newTurn: false };
     }
-    if (!entry.reminded) return remind(entry, turns, target);
+    if (!entry.reminded) return remind(entry, turns, target, child.assignments);
     entry.unreported = true;
     keepPassed(entry);
     delete entry.reminded;

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import type { JsonValue } from '../shared/json-values.js';
 import { createMessageId } from '../dispatch-results/message.js';
+import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { answerInput, changes, createInput, decisionInput, enqueueInput, helpPrefix, readReport, resolutionInput, taskDefinition, type Attempt, type Item, type Pool, type Profile, type Task, type Usage, type Report } from './contracts.js';
 import type { latest } from './knowledge.js';
 import { shownId } from './names.js';
@@ -56,6 +57,23 @@ export function resourcesFor(item: Item) {
   return [...new Set([...item.resources, ...(item.phases?.[item.phaseIndex ?? 0]?.resources ?? [])])];
 }
 
+function checkResources(pool: Pool, tasks: Task[]) {
+  if (!tasks.length) return;
+  const declared = new Set(pool.resources.map(resource => resource.name));
+  function requireResources(names: string[], where: string) {
+    for (const name of names) {
+      if (declared.has(name)) continue;
+      const available = [...declared].slice(0, 32);
+      throw new OpenChamberControlError(`Undeclared resource "${name}" in ${where}. Available: ${available.join(', ') || 'none'}. The owner can declare resources:[{name:"${name}"}] with squad.configure.`,
+        400, { code: 'unknown_resource', available });
+    }
+  }
+  for (const item of tasks) {
+    requireResources(item.resources, `task ${item.key}`);
+    for (const phase of item.phases ?? []) requireResources(phase.resources, `task ${item.key}, phase ${phase.name}`);
+  }
+}
+
 function validate(pool: Pool) {
   const byKey = new Map(pool.tasks.map(t => [t.key, t]));
   const complete = new Set<string>();
@@ -87,6 +105,7 @@ function validate(pool: Pool) {
 }
 
 export function enqueue(pool: Pool, tasks: Task[], source?: string) {
+  checkResources(pool, tasks);
   for (const input of tasks) {
     const prior = pool.tasks.find(t => t.key === input.key);
     if (prior) {
@@ -133,6 +152,11 @@ function setRoles(pool: Pool, profiles: Profile[]) {
   pool.roles = [...roles.values()];
 }
 
+function declare(pool: Pool, additions: Pool['resources'] = []) {
+  const names = new Set(pool.resources.map(resource => resource.name));
+  pool.resources.push(...additions.filter(resource => !names.has(resource.name)));
+}
+
 export function create(owner: string, directory: string, raw: z.input<typeof createInput>): Pool {
   const { board, ...input } = createInput.parse(raw);
   const pool: Pool = { ...input, version: 1, poolId: `pool_${randomUUID()}`, owner, directory, revision: 0, pid: process.pid,
@@ -173,7 +197,9 @@ export function mutate(pool: Pool, action: string, raw: JsonValue | undefined) {
   if (action === 'squad.enqueue') {
     if (pool.state === 'stopping' || pool.state === 'stopped') throw new Error('This squad is stopping or stopped');
     const previous = pool.tasks.length;
-    enqueue(pool, enqueueInput.parse(raw).tasks);
+    const input = enqueueInput.parse(raw);
+    declare(pool, input.resources);
+    enqueue(pool, input.tasks);
     if (pool.state === 'done' && pool.tasks.length > previous) {
       pool.state = 'running';
       pool.outbox = pool.outbox.filter(n => n.kind !== 'result');
@@ -232,6 +258,8 @@ export function mutate(pool: Pool, action: string, raw: JsonValue | undefined) {
       const input = changes.parse(raw);
       if (input.expectedRevision !== undefined && pool.revision !== input.expectedRevision) throw new Error('Squad changed. Read squad.status again');
       if (input.board) pool.boardId ??= `board_${randomUUID()}`;
+      declare(pool, input.resources);
+      checkResources(pool, input.tasks ?? []);
       if (input.approvedModels) pool.approvedModels = input.approvedModels;
       if (input.title) pool.title = input.title;
       if (input.roles) setRoles(pool, input.roles);
@@ -360,7 +388,7 @@ function finish(pool: Pool) {
     text: completionNote(pool) });
 }
 
-function prompt(pool: Pool, item: Item, profile: Profile, recent: ReturnType<typeof latest>, fence: string) {
+function prompt(pool: Pool, item: Item, profile: Profile, recent: ReturnType<typeof latest>) {
   const phase = item.phases?.[item.phaseIndex ?? 0];
   const more = (item.phaseIndex ?? 0) + 1 < (item.phases?.length ?? 0);
   return [
@@ -373,15 +401,16 @@ function prompt(pool: Pool, item: Item, profile: Profile, recent: ReturnType<typ
     item.verifies ? `Independently verify ${item.verifies}. Require direct evidence for pass. Give reproducible findings for fail.` : '',
     phase ? `Only perform phase ${phase.name}: ${phase.brief}. ${more ? 'Report outcome ready with evidence when this phase ends. The scheduler starts the next phase.' : 'This is the final phase.'}` : '',
     `Resources reserved only during this turn: ${resourcesFor(item).join(', ') || 'none'}.`,
+    `Tasks and phases may reference only these resource names: ${pool.resources.map(resource => resource.name).join(', ') || 'none'}. Ask the owner to declare any missing resource.`,
     item.reason ? `Reason for this attempt: ${item.reason}` : '',
     item.followUp ? `Finding to address: ${JSON.stringify({ ...item.followUp, finding: item.linkedFinding })}` : '',
-    messagePrompt(pool, item), artifactPrompt(fence),
+    messagePrompt(pool, item), artifactPrompt(),
     `Goal: ${pool.goal}`, `Role: ${profile.name}. ${profile.instructions ?? ''}`,
     `Available roles: ${pool.roles.map(r => r.name).join(', ')}. Existing keys: ${pool.tasks.map(t => t.key).join(', ')}`,
     `Task ${item.key}: ${item.brief}`, `Acceptance: ${item.acceptance ?? 'Report evidence of your result.'}`,
     `Owner answer: ${item.answer ?? ''}`, taskInputs(pool, item),
     `Shared facts: ${JSON.stringify(recent)}`,
-    `During this task use openchamber squad.knowledge with squadId "${shownId(pool.poolId)}" and squad:{knowledge?:["fact"],query?,after?,limit?}. Read omitted facts from after:0 or updates from after:${recent.facts.at(-1)?.id ?? 0}. When hasMore use the returned after. Active workers receive batched updates.`,
+    `During this task use openchamber squad.knowledge with parameters:{knowledge?:["fact"],query?,after?,limit?}. Read omitted facts from after:0 or updates from after:${recent.facts.at(-1)?.id ?? 0}. When hasMore use the returned after. Active workers receive batched updates.`,
   ].filter(Boolean).join('\n');
 }
 
@@ -438,7 +467,7 @@ export function claim(pool: Pool, held: Held, recent: () => ReturnType<typeof la
     const facts = recent();
     const fence = randomUUID();
     item.attempt = { fence, profile, ...resumeWorker(pool, item, profile), knowledgeAfter: facts.newest,
-      prompt: prompt(pool, item, profile, facts, fence), admitted: false, claimedAt: Date.now() };
+      prompt: prompt(pool, item, profile, facts), admitted: false, claimedAt: Date.now() };
     if (item.history?.at(-1)?.requestedHelp) delete item.answer;
     delete item.continueAfterQuestion;
     item.state = 'running';
@@ -529,6 +558,7 @@ export function settle(pool: Pool, item: Item, text: string, failure?: string, u
       const parsed = readReport(text);
       if (!parsed.success) throw parsed.error;
       result = parsed.data;
+      checkResources(pool, result.tasks);
     }
     validateReport(item, result);
     failure = result.state === 'failed' ? result.summary : result.question;
@@ -573,8 +603,8 @@ export function settle(pool: Pool, item: Item, text: string, failure?: string, u
     item.state = 'blocked';
     const help = item.continueAfterQuestion && item.history?.at(-1)?.requestedHelp;
     ask(pool, item, failure, help
-      ? `Decide whether the extra work is justified within the agreed scope and models. Use squad.answer with squadId and squad:{key:"${item.key}",attempt:${item.attempts},decision:"approve" or "decline",reason}. To assign it, include helper:{key,brief,role?,resources?,acceptance?} on approval with a new key. The worker resumes with its result. Otherwise include the result or next steps in reason.`
-      : 'Use squad.answer with squadId and squad:{key,answer}.');
+      ? `Decide whether the extra work is justified within the agreed scope and models. Use squad.answer with squad:{key:"${item.key}",attempt:${item.attempts},decision:"approve" or "decline",reason}. To assign it, include helper:{key,brief,role?,resources?,acceptance?} on approval with a new key and declared resource names. The worker resumes with its result. Otherwise include the result or next steps in reason.`
+      : 'Use squad.answer with squad:{key,answer}.');
     return;
   }
   if (item.outcome === 'ready') {

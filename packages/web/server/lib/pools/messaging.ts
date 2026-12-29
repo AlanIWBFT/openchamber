@@ -71,7 +71,7 @@ export function readdressPending(pool: Pool, item: Item) {
   }
 }
 
-export function sendMessage(pool: Pool, { to, text }: z.infer<typeof messageInput>, sender?: Item) {
+export function sendMessage(pool: Pool, { to, text }: z.infer<typeof messageInput>, sender?: Item, callId?: string) {
   if ('tasks' in to) {
     to.tasks = [...new Set(to.tasks)].sort();
     const unknown = to.tasks.find(key => !pool.tasks.some(t => t.key === key && t.state !== 'cancelled'));
@@ -80,8 +80,11 @@ export function sendMessage(pool: Pool, { to, text }: z.infer<typeof messageInpu
   const name = sender && nameOf(pool, sender);
   const from = sender?.replyTo ?? name ?? sender?.key ?? 'owner';
   const duplicate = pool.messages.find(m => m.senderTask === sender?.key && m.senderAttempt === sender?.attempts &&
-    m.text === text && JSON.stringify(m.to) === JSON.stringify(to));
-  if (duplicate) return publicMessage(duplicate);
+    (callId ? m.callId === callId : m.text === text && JSON.stringify(m.to) === JSON.stringify(to)));
+  if (duplicate) {
+    if (duplicate.text !== text || JSON.stringify(duplicate.to) !== JSON.stringify(to)) throw new Error('This call already sent a different squad message');
+    return publicMessage(duplicate);
+  }
   if (sender?.replyTo && !('task' in to || 'agent' in to)) throw new Error('Send a direct reply to an active teammate');
   if (pool.messages.length >= 1000) throw new Error('This squad has reached its message limit');
   const id = pool.messages.length + 1;
@@ -109,7 +112,7 @@ export function sendMessage(pool: Pool, { to, text }: z.infer<typeof messageInpu
   if ('tasks' in to && to.tasks.some(key => key !== sender?.key && !recipients.has(key))) {
     throw new Error('Some requested tasks cannot receive this message. Check squad.status and choose the recipients again.');
   }
-  const message = { id, at: Date.now(), from, to, text, recipients: [...recipients.keys()],
+  const message = { id, callId, at: Date.now(), from, to, text, recipients: [...recipients.keys()],
     senderTask: sender?.key, senderAttempt: sender?.attempts, addressed, wakeDepth, pending: [...new Set(recipients.values())] };
   pool.messages.push(message);
   return publicMessage(message);
@@ -125,8 +128,8 @@ export function messagePrompt(pool: Pool, item: Item) {
   )) : [];
   for (const message of incoming) message.pending = message.pending.filter(key => key !== item.key);
   return [
-    'Use squad.status for progress. Read full criteria and evidence with squad.result and squad:{key,attempt?}. For pages pass after and limit, continuing while hasMore. Use this squadId. Never read other sessions.',
-    'For a concrete request or decision use squad.message with squad:{to:{task:"key"},text:"..."}. For parallel tasks use to:{tasks:["pin","pill"]}. Other addresses: agent name, role, group:"related" for dependencies or shared resources, or group:"resource-name". Never echo, acknowledge or forward automatically. Read agreements with squad.messages. Facts belong in squad.knowledge.',
+    'Omit squadId for your squad. Use squad.status for progress. Read full criteria and evidence with squad.result and parameters:{key,attempt?}. For pages pass after and limit, continuing while hasMore. Never read other sessions.',
+    'For a concrete request or decision use squad.message with parameters:{to:{task:"key"},text:"..."}. For parallel tasks use to:{tasks:["pin","pill"]}. Other addresses: agent name, role, group:"related" for dependencies or shared resources, or group:"resource-name". Never echo, acknowledge or forward automatically. Read agreements with squad.messages. Facts belong in squad.knowledge.',
     ...(agreements.length ? [`Saved agreements for ${item.replyTo} (${agreements.length}, last 4 shown): ${JSON.stringify(agreements.slice(-4).map(publicMessage))}`] : []),
     ...(incoming.length ? [`Incoming messages (${incoming.length}, read earlier ones with squad.messages): ${JSON.stringify(incoming.slice(-4).map(publicMessage))}`] : []),
   ].join('\n');

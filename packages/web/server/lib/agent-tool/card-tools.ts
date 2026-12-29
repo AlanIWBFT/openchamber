@@ -32,7 +32,7 @@ export const cardTool = (name: string, codeMode: boolean) => ({
 
 const catalog = {
   ...cards,
-  openchamber: 'OpenChamber projects, sessions, worktrees and sidebar folders: dispatch a session, link a PR, list models, file in folders, move this session into a worktree (it can help when the checkout looks busy; ask unless the request already calls for separate work)',
+  openchamber: 'OpenChamber projects, sessions, boards, Squads, watches and worktrees. For an example use {action:"help",parameters:{topic:"session.send"}}. Ask before moving to a worktree unless the request calls for separate work.',
   openchamber_schedule: 'Scheduled tasks: prompts OpenChamber runs on a schedule',
   openchamber_web: "OpenChamber's browser panel, to check your work by looking at it: open a page, read it, click and type",
   openchamber_memory: 'Memory that persists across sessions',

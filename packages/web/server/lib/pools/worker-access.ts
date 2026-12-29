@@ -28,17 +28,18 @@ export function createWorkerAccess({ store, wake, status, changed, postSynthetic
   const pending = new Set<string>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  function workerAction(session: string, id: string, action: string, raw: JsonValue,
-    remote?: { nodeId: string; key: string; fence: string }, poolFence?: string) {
+  function workerAction(session: string, target: () => string, action: string, raw: JsonValue,
+    remote?: { nodeId: string; key: string; fence: string; reportId?: string | undefined }, poolFence?: string, callId?: string, workerOwner?: string) {
     let update: { owner: string; summary: ReturnType<typeof projection> } | undefined;
     const result = store.transaction(save => {
+      const id = target();
       const pool = store.get(id);
-      const task = pool?.tasks.find(t => t.state === 'running' && t.attempt && !t.attempt.delivered && !t.attempt.report &&
+      const task = pool?.tasks.find(t => t.state === 'running' && t.attempt?.admitted && !t.attempt.delivered && !t.attempt.report && !t.attempt.resolution &&
         t.attempt.sessionId === session && (remote
           ? t.attempt.placed?.nodeId === remote.nodeId && t.key === remote.key && t.attempt.fence === remote.fence
-          : !t.attempt.placed && (poolFence === t.attempt.fence ||
+          : !t.attempt.placed && (!workerOwner || workerOwner === pool.owner) && (poolFence === t.attempt.fence ||
             (action === 'squad.knowledge' && poolFence === undefined && !t.attempt.reportRequired && !t.attempt.afterIdleId))));
-      const owner = !remote && pool?.owner === session;
+      const owner = !remote && poolFence === undefined && pool?.owner === session;
       const open = pool?.state === 'running' || pool?.state === 'paused';
       if (!remote && !owner && pool?.tasks.some(t => t.attempt?.report && t.attempt.sessionId === session && t.attempt.fence === poolFence)) {
         throw new OpenChamberControlError('Your final report for this attempt is already accepted, so this claim has ended. End your turn.', 403);
@@ -47,7 +48,7 @@ export function createWorkerAccess({ store, wake, status, changed, postSynthetic
       if (action === 'squad.status' || action === 'squad.result') {
         const { stalls, ...overview } = status(pool, store.plans());
         const query = action === 'squad.result' ? resultInput.parse(raw) : undefined;
-        const view = query ? { ...overview, ...taskResults(pool, overview.tasks, query) } : overview;
+        const view = { ...overview, ...(query && taskResults(pool, overview.tasks, query)), ...(owner && { squadRef: store.references(session).issue(id) }) };
         if (owner) {
           if (query && Object.keys(query).length) return view;
           const details = { approvedModels: pool.approvedModels, knowledge: store.latest(id) };
@@ -65,7 +66,7 @@ export function createWorkerAccess({ store, wake, status, changed, postSynthetic
       };
       if (action === 'squad.message') {
         const count = pool.messages.length;
-        const message = sendMessage(pool, messageInput.parse(raw), task);
+        const message = sendMessage(pool, messageInput.parse(raw), task, remote?.reportId ?? callId);
         if (count !== pool.messages.length) commit();
         return message;
       }

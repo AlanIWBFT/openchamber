@@ -27,12 +27,31 @@ Machine admission, permissions and placement use the workflow agent router.
 Only the server claims work. An attempt owns all its reservations until its
 turn ends. A lost connection never authorizes a second writer.
 
-`squad.status`, `squad.result`, `squad.messages`, `squad.message` and
-`squad.knowledge` accept the owner or a worker on this squad. A local worker
-must match the session and attempt. A remote call also matches the assigned
-machine and task. Only knowledge calls from older single-use sessions can
-omit the plugin's fence. The worker loses access on its final report or
-turn result. Only the owner can read a finished squad or change settings.
+`squad.create`, `squad.list`, owner mutations and owner status and result
+views return `squadRef`. The number belongs to the calling owner and survives
+renames and restarts. `squadName` matches a unique exact title. A managed
+caller can omit the selector when it owns exactly one squad, counting closed
+squads too. Otherwise read `squad.list` and choose a number. An explicit
+`squadId` still works. All supplied selectors must agree. The queue resolves
+them in the transaction that reads or changes the selected squad and checks
+ownership again. A deleted target never redirects to another squad. Owner
+notices include the number at delivery. `followUp.squadId` identifies the
+source of a finding and still requires its full ID.
+
+Workers omit the selector for `squad.status`, `squad.result`, `squad.messages`,
+`squad.message` and `squad.knowledge`. For example, send
+`{action:"squad.message",parameters:{to:{task:"build"},text:"Run the smoke test"}}`.
+`help` with `topic:"squad.message"` lists the fields. The control service
+normalizes flat fields and the earlier `squad` object before dispatch.
+The managed call supplies the session, message and call IDs. The service
+re-reads the session and checks its permissions, parent, squad and attempt
+against the plugin's fence. A matching explicit ID is accepted for older
+tools. Workers cannot use owner numbers or titles. A remote call also
+matches the bound hub, machine and task. The queue checks the admitted
+claim inside the transaction. Only explicit knowledge calls from older
+single-use sessions without a stored plugin fence can omit it. A final
+report, owner resolution or turn result ends worker access. Only the
+owner can read a finished squad or change settings.
 Workers can inspect every task's brief, criteria, summaries and evidence
 without reading session transcripts. External resource blockers hide the
 other squad's identity from workers.
@@ -125,11 +144,15 @@ as `squad_<uuid>`, and either form is accepted. So data written before the
 rename needs no migration, and an earlier version can still read what this one
 writes. `squad-names.test.js` runs a store written before the rename.
 
-New remote Squad turns require `node.squad.v1` for fenced reports, worker
-permissions and read-only replies. Auto skips older machines. A named
-machine must be updated before the task can start there. The hub checks
-again on retries and follow-ups and sends a versioned admission request,
-so a downgrade after selection cannot start a less restricted worker.
+New remote Squad turns require `node.squad.v2`. The hub sends its prompt
+unchanged. A v1 worker may require an explicit `squadId` and nested fields,
+and can write the literal `__OC_SQUAD_ARTIFACT__` name shared by other
+attempts. Auto skips older machines and machines whose control tool is off
+or cannot be verified. Update an older named machine before retrying.
+The hub checks again on retries and follow-ups and sends a v2 admission
+request so a downgrade after selection cannot start an incompatible worker.
+After a lost response the hub can still recover the original receipt with
+control off. It must keep the placement until admission is resolved.
 Attaching to a previously admitted turn uses its original protocol. Only
 attempts predating `reportRequired` may finish with a text report.
 
@@ -233,6 +256,18 @@ last idle boundary and cumulative usage. A changed model or target needs a
 new session. Unnamed phases continue within a task. A fresh attempt starts
 without earlier context, and every verification round starts fresh.
 
+Owners declare exclusive names with `squad.resources:[{name:"web-server"}]`
+on create. Configure and enqueue can add names in the same transaction as
+the work. Declarations are additive so pending reports and reopened squads
+retain their original names. `squad.status` lists the declarations. A task,
+phase, approved helper or worker-proposed task references them using
+`resources:["web-server"]`. An unknown name rejects the batch with available
+names. A rejected report leaves the claim open for correction. A stored
+squad without a declaration list inherits names from its existing tasks,
+phases and accepted work awaiting idle. The next save persists the list.
+New squads start with an explicit empty list when none was supplied.
+
+The scheduler still reserves names across all squads in the same store.
 Task resources apply in every phase. Phase resources apply only while that
 phase owns the claim. The scheduler orders eligible claims across its squads
 by queue time, rechecks each under the writer lock and reserves the full
@@ -286,7 +321,7 @@ report format and marks the attempt and its history entry with `requestedHelp`.
 At idle the worker releases its slot and resources before the owner wakes.
 Holding the claim while waiting would strand the helper in a one-slot squad.
 
-`node.squad.v1` also covers machines whose strict report schema predates
+An admitted `node.squad.v1` turn can still use a report schema that predates
 `help`. When that field is absent, send `question:"[squad-help] <task>"`
 with the justification in `summary` and the same `needs-decision` state.
 The hub converts this reserved prefix to `help` and validates the same
@@ -340,8 +375,10 @@ agreements. Forking an author's session would include other work and could
 copy permissions. The reply never replaces the author's binding. It can
 answer an active teammate directly but cannot wake another idle worker,
 create tasks or delegate a question to a role. A sender cannot wake
-itself, and repeating a message to the same address in one attempt returns
-its first receipt. `squad.messages` pages through the history; Overview
+itself. Retrying a managed call returns its first receipt and rejects a
+different payload. A distinct call can repeat the same text. Earlier tools
+without a call identity deduplicate by sender attempt, text and address.
+`squad.messages` pages through the history; Overview
 reads the same public fields on demand. Public messages are append-only.
 The queue includes their count from the same revision of the schedule so a
 delivery or task update can leave an open message list alone. Older schedules
@@ -365,13 +402,25 @@ notice must match the current mailbox on the receiving machine as well.
 
 ### Why a worker stages an attachment on its own machine
 
-A worker can give `report.send` inline text or a flat name in the OS temp
-directory with the prefix from its claim. A fresh prefix per claim prevents
-a reused session from publishing an earlier file by accident. The worker
-removes its staging files after acceptance. The server checks a single
-regular file by its opened descriptor, rejecting links and special files.
-Only the worker machine reads it. The hub validates the captured bytes and
-generates the attachment ID. It never opens a path supplied by a machine.
+A worker can give `report.send` inline text or a flat name. To send
+`name:"proof.png"`, write a file in the worker's OS temp directory from
+a `shell` command, for example with `Join-Path $env:TEMP '__OC_SQUAD_ARTIFACT__proof.png'`.
+The managed and dynamic plugins expand a complete marked basename during
+`execute.before`, before the shell permission check. Only a verified worker
+session gets the ASCII prefix derived from its claim. The hook leaves the
+directory, process environment and other tools alone. The server derives
+the same prefix independently, including after restart. Each attempt has
+its own prefix even when a session is reused. A command started in a prior
+attempt keeps its original path.
+
+Only the worker machine reads the staged file. It checks a single regular
+file by its opened descriptor and rejects links, special files and changes
+during capture. It checks the file identity again before removing it after
+acceptance. The hub validates the captured bytes and generates the attachment
+ID. It never opens a path supplied by a machine. A remote retry after cleanup
+can recover the receipt by call ID even after mailbox reattachment. Missing
+bytes cannot create a new report, and a duplicate receipt never removes a
+replacement file.
 
 Each report allows 8 attachments, 4 MiB each and 5 MiB together before
 base64 encoding. The whole outbox record still has to fit its page. Each

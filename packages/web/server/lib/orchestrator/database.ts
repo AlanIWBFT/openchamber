@@ -4,7 +4,9 @@ import { loadSqliteOpener, type SqliteConnection, type SqliteOpener } from '../m
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { importInlineKnowledge } from '../pools/knowledge.js';
 import { directionSchema, schema } from './schema.js';
-import { boardSchema, groupSchema } from '../boards/schema.js';
+import { boardSchema, groupSchema, boardCallSchema } from '../boards/schema.js';
+import { localRefSchema } from '../openchamber-control/session-refs-schema.js';
+import { operationSchema } from '../openchamber-control/operation-schema.js';
 
 const file = 'openchamber.sqlite';
 const sources = {
@@ -73,18 +75,20 @@ export function openOrchestrator(directory: string) {
     db.exec('PRAGMA journal_mode=WAL');
     const initialized = () => {
       const version = db.get('PRAGMA user_version')?.user_version;
-      if (Number.isInteger(version) && Number(version) >= 0 && Number(version) < 11) return false;
-      if (version !== 11) throw new Error('Unsupported openchamber.sqlite version');
+      if (Number.isInteger(version) && Number(version) >= 0 && Number(version) < 12) return false;
+      if (version !== 12) throw new Error('Unsupported openchamber.sqlite version');
       return true;
     };
     if (!initialized()) db.transaction(() => {
       if (initialized()) return;
-      if (db.get('PRAGMA user_version')?.user_version !== 10) {
-        if (db.get('PRAGMA user_version')?.user_version !== 9) upgradeToNine(db, directory, open);
-        db.exec(boardSchema);
-      }
-      db.exec(groupSchema);
-      db.exec('PRAGMA user_version=11');
+      const version = Number(db.get('PRAGMA user_version')?.user_version);
+      if (version < 9) upgradeToNine(db, directory, open);
+      if (version < 10) db.exec(boardSchema);
+      if (version < 11) db.exec(groupSchema);
+      db.exec(localRefSchema);
+      db.exec(boardCallSchema);
+      db.exec(operationSchema);
+      db.exec('PRAGMA user_version=12');
     });
     return db;
   } catch (error) {

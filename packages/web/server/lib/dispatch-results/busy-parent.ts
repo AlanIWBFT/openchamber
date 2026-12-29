@@ -5,8 +5,8 @@ export const BUSY_PARENT_RECHECK_MS = 5_000;
 
 type ActivityProbe = Pick<SessionActivityProbe, 'fetchActiveSessionStatuses'>;
 
-export const createBusyParentGate = (activityProbe: ActivityProbe) => async (entry: DispatchEntry): Promise<boolean> => {
-  if (!entry.silent || entry.remoteOwner) return false;
+export const createBusyParentGate = (activityProbe: ActivityProbe, recordsQuietly: (entry: DispatchEntry) => boolean) => async (entry: DispatchEntry): Promise<boolean> => {
+  if (recordsQuietly(entry)) return false;
   const statuses = await activityProbe.fetchActiveSessionStatuses();
   return statuses === null || Boolean(statuses[entry.parentSessionId]);
 };

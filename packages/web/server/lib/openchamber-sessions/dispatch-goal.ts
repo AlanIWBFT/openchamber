@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { ownerKeyOfSession } from '../dispatch-results/remote-owner.js';
 import { isRecord } from '../shared/guards.js';
 import { createSessionGoal, type CreateSessionGoalInput } from '../session-goal/create.js';
 import { childOwnerOf } from '../session-lineage.js';
-import type { DispatchGrant } from './create-session.js';
+import type { BoardDispatch, DispatchGrant } from './create-session.js';
+import { withSessionLocation } from './session-location-gate.js';
 import type { MetadataDecider, SessionMetadata } from './session-metadata-store.js';
 import type { SessionPayload } from './routes.js';
 
@@ -29,24 +31,39 @@ export const resolveGoalInput = (payload: SessionPayload, prompt: string | null)
 const goalOf = (metadata: SessionMetadata | undefined) => isRecord(metadata?.openchamber) ? metadata.openchamber.goal : undefined;
 
 export async function stageDispatchGoal(
-  grant: DispatchGrant,
+  grant: DispatchGrant | void,
   input: CreateSessionGoalInput,
   create: typeof createSessionGoal,
   read: () => Promise<SessionMetadata | undefined>,
   update: (decide: MetadataDecider) => Promise<{ changed: boolean }>,
+  recheck?: BoardDispatch['recheckSessionTarget'],
 ) {
-  const previous = goalOf(await read());
-  grant.check();
+  const check = () => {
+    grant?.check();
+    recheck?.membership?.check();
+  };
+  const previous = await read();
+  const expectedOwner = grant || recheck?.membership;
+  const previousOwner = ownerKeyOfSession({ metadata: previous });
+  const previousGoal = goalOf(previous);
+  check();
   const goal = await create({ ...input, stageUntilQueued: true });
+  const activate = async () => {
+    await recheck?.();
+    const result = await update(current => {
+      check();
+      if (expectedOwner) {
+        const owner = childOwnerOf({ metadata: current });
+        if (owner?.kind !== 'local' || owner.sessionId !== expectedOwner.owner) return null;
+      } else if (ownerKeyOfSession({ metadata: current }) !== previousOwner) return null;
+      if (!isDeepStrictEqual(goalOf(current), previousGoal)) return null;
+      return { openchamber: { goal } };
+    });
+    return result.changed;
+  };
   return async () => {
     try {
-      const result = await update(current => {
-        grant.check();
-        const owner = childOwnerOf({ metadata: current });
-        if (owner?.kind !== 'local' || owner.sessionId !== grant.owner || !isDeepStrictEqual(goalOf(current), previous)) return null;
-        return { openchamber: { goal } };
-      });
-      return result.changed;
+      return await (recheck ? withSessionLocation(input.sessionID, activate) : activate());
     } catch {
       return false;
     }

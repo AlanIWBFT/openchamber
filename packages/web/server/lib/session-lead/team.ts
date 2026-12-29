@@ -269,7 +269,7 @@ export function createLeadTeam({ journal, strategy, overview, indexed, ready, is
           if (job && isString(job.id) && job.id !== data.inboxID) continuing.set(key, job.id);
         } else continuing.delete(key);
         db.run(`UPDATE lead_assignments SET superseded=?
-          WHERE member=? AND superseded IS NULL AND id<>?`, [Date.now(), key, data.inboxID]);
+          WHERE owner=? AND member=? AND superseded IS NULL AND id<>?`, [Date.now(), owner, key, data.inboxID]);
         if (peer || continued || db.get('SELECT changes() AS count')?.count) {
           assignmentsChanged?.(owner, key);
           if (!peer) changedOverview?.(owner);

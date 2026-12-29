@@ -37,6 +37,7 @@ test('a Squad worker gets review ownership and no ordinary delegation or user pr
   expect(instructionEntries.held.has(DELEGATION)).toBe(false);
   const text = [...instructionEntries.held.values()].join('\n');
   expect(text).toContain('The owner arranges');
+  expect(text).toContain('topic:"squad.message"');
   expect(text).not.toMatch(/session\.create|squad\.create|openchamber_workflow|openchamber_render/);
 });
 
@@ -114,7 +115,7 @@ test('a child gets owner questions and local peer discovery while the user chat 
     expect(held.get(key)).toBe(original.get(key));
   }
   const text = held.get(GUIDANCE);
-  for (const hint of ['session.link', 'wait.start', 'peers:true', 'session.send', 'returnResult:true', 'openchamber_report']) expect(text).toContain(hint);
+  for (const hint of ['session.link', 'wait.start', 'peers:true', 'session.send', 'to:{authorOf:3}', 'operation.list', 'operation.read', 'returnResult:true', 'openchamber_report']) expect(text).toContain(hint);
   expect(text).not.toMatch(/board\.|squad\.create|schedule\.create|user steps/);
   expect(text).toMatch(/never consult peers.*independent reviews/i);
   calls.length = 0;

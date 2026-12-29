@@ -17,6 +17,7 @@ import { createWorkflowRunStore } from '../workflows/store.js';
 import { createDispatchOutboxStore } from './outbox.js';
 import { createPoolMailbox } from '../pools/mailbox.js';
 import { createSlotReservations } from './slots.js';
+import { createNodeStatusReader } from './status.js';
 import { createNodeWorkflowAgents, registerNodeWorkflowAgents, turnEntryId } from './workflow-agents.js';
 
 const HUB = { hub: 'hub-server-id', hubLabel: 'laptop' };
@@ -31,7 +32,7 @@ const deferred = () => {
 const directories = [];
 afterEach(async () => Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true }))));
 
-const setup = async ({ dataDir, reserveSlot, schemaEnabled = async () => true, realSessions } = {}) => {
+const setup = async ({ dataDir, reserveSlot, schemaEnabled = async () => true, realSessions, readSquadControl = async () => true } = {}) => {
   if (!dataDir) {
     dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'node-workflow-agent-'));
     directories.push(dataDir);
@@ -67,7 +68,7 @@ const setup = async ({ dataDir, reserveSlot, schemaEnabled = async () => true, r
     path,
   });
   const options = {
-    dataDir, sessions: realSessions ?? sessions, schemaEnabled,
+    dataDir, sessions: realSessions ?? sessions, schemaEnabled, readSquadControl,
     holdAnswer: (sessionId, slot) => {
       const release = workflow.holdAnswer(sessionId, slot);
       held.set(sessionId, slot);
@@ -281,12 +282,115 @@ describe('workflow agents run for a hub', () => {
     agents.close();
   });
 
-  it('admits versioned read-only Squad work with a bound report channel and rejects a wrapped workflow', async () => {
+  it('advertises both supported Squad envelopes to paired hubs', async () => {
+    const status = createNodeStatusReader({
+      readSquadControl: async () => true,
+      readServerId: async () => 'server', readName: () => 'machine', version: '1.0.0', platform: 'linux',
+      readSlotSetting: async () => 2, readSessionStates: () => ({}), readModels: async () => [],
+    });
+    const { capabilities } = await status.read();
+    expect(capabilities.filter(value => value.startsWith('node.squad.')).sort()).toEqual(['node.squad.v1', 'node.squad.v2']);
+  });
+
+  it.each([false, null])('refuses new Squad prompts before reserving a slot, control=%s', async enabled => {
+    const reserveSlot = vi.fn(async () => ({ bind() {}, release() {} }));
+    const { options, calls } = await setup({ reserveSlot, readSquadControl: async () => enabled });
+    const app = express();
+    const agents = registerNodeWorkflowAgents(app, { ...options, hubOf: async () => HUB, agentsOff: async () => false });
+    const input = { ...startRequest.input, schema: undefined, runId: 'pool_example', sessionId: 'ses_1' };
+    try {
+      for (const action of ['node.squad.v1', 'node.squad.v2']) {
+        for (const inner of ['workflow-agent.start', 'workflow-agent.follow-up']) {
+          const result = await request(app).post(MACHINE_AGENT_PATH).send({ action, input: { action: inner, input } });
+          expect(result.body.code).toBe('refused_by_policy');
+        }
+      }
+      expect(reserveSlot).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      await request(app).post(MACHINE_AGENT_PATH).send(startRequest).expect(200);
+    } finally {
+      agents.close();
+    }
+  });
+
+  it('never starts new work for a receipt lookup, even after control comes back on', async () => {
+    const { options, calls } = await setup();
+    const app = express();
+    const agents = registerNodeWorkflowAgents(app, { ...options, hubOf: async () => HUB, agentsOff: async () => false });
+    const input = { requestId: 'request', runId: 'pool_example', agentKey: 'task', directory: '/repo' };
+    try {
+      const send = value => request(app).post(MACHINE_AGENT_PATH).send({ action: 'node.squad.v2', receiptOnly: true, input: value });
+      expect((await send(input)).body.code).toBe('refused_by_policy');
+      await send({ action: 'workflow-agent.start', input: { ...startRequest.input, ...input } }).expect(400);
+      expect(calls).toEqual([]);
+    } finally {
+      agents.close();
+    }
+  });
+
+  it('rechecks Squad control after session preparation and releases the slot without prompting', async () => {
+    const release = vi.fn();
+    const { agents, options } = await setup({
+      reserveSlot: async () => ({ bind() {}, release }),
+      readSquadControl: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+    });
+    const prompt = vi.fn();
+    options.sessions.start = async ({ onSession, admission }) => {
+      await onSession('ses_worker');
+      await admission.beforePrompt(null);
+      prompt();
+    };
+    try {
+      const input = { ...startRequest.input, runId: 'pool_example', schema: undefined };
+      await expect(agents.execute({ action: 'workflow-agent.start', input }, HUB)).rejects.toMatchObject({ code: 'refused_by_policy' });
+      expect(prompt).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      agents.close();
+    }
+  });
+
+  it('joins an in-flight Squad follow-up and recovers its receipt after restart while control is off', async () => {
+    const entered = deferred();
+    const resume = deferred();
+    let control = true;
+    const readSquadControl = async () => control;
+    const first = await setup({ readSquadControl });
+    const input = { requestId: 'next', runId: 'pool_example', agentKey: 'task', directory: '/repo' };
+    const query = { action: 'node.squad.v2', receiptOnly: true, input };
+    first.options.sessions.followUp = async ({ admission, onPrompt }) => {
+      await admission.beforePrompt('idle_1');
+      entered.resolve();
+      await resume.promise;
+      await onPrompt('idle_1');
+      return first.turnEnds.promise;
+    };
+    const running = first.agents.execute({ action: 'workflow-agent.follow-up', input: { ...input, sessionId: 'ses_worker', text: 'go' } }, HUB);
+    await entered.promise;
+    control = false;
+    const pending = first.agents.execute(query, HUB);
+    resume.resolve();
+    await expect(running).resolves.toEqual({ afterIdleId: 'idle_1' });
+    const receipt = { sessionId: 'ses_worker', afterIdleId: 'idle_1' };
+    await expect(pending).resolves.toEqual(receipt);
+    first.agents.close();
+    const restored = await setup({ readSquadControl, dataDir: first.dataDir });
+    try {
+      await expect(restored.agents.execute(query, { hub: 'other' })).rejects.toMatchObject({ code: 'refused_by_policy' });
+      await expect(restored.agents.execute(query, HUB)).resolves.toEqual(receipt);
+      await restored.agents.execute({ action: 'workflow-agent.attach', input: { ...input, ...receipt } }, HUB);
+      expect(restored.calls).toEqual([['attach', 'idle_1']]);
+    } finally {
+      restored.agents.close();
+    }
+  });
+
+  it.each(['node.squad.v1', 'node.squad.v2'])('admits read-only Squad work through %s with a bound report channel and rejects a wrapped workflow', async action => {
     const { options, calls, turnEnds, wrote } = await setup();
     const app = express();
     const poolMailbox = createPoolMailbox(async () => {}, async () => true);
     const agents = registerNodeWorkflowAgents(app, { ...options, poolMailbox, hubOf: async () => HUB, agentsOff: async () => false });
-    const send = input => request(app).post(MACHINE_AGENT_PATH).send({ action: 'node.squad.v1', input });
+    const send = input => request(app).post(MACHINE_AGENT_PATH).send({ action, input });
     try {
       await send(startRequest).expect(400);
       expect(calls).toHaveLength(0);
@@ -296,6 +400,28 @@ describe('workflow agents run for a hub', () => {
       expect(calls[0][1]).toMatchObject({ runId: 'pool_example', readOnly: true });
       turnEnds.resolve({ state: 'completed', text: '', errorMessage: '' });
       await wrote.promise;
+    } finally {
+      agents.close();
+    }
+  });
+
+  it.each(['node.squad.v1', 'node.squad.v2'])('binds a new claim for a Squad follow-up through %s', async action => {
+    const { options, turnEnds, wrote, written } = await setup();
+    const app = express();
+    const poolMailbox = createPoolMailbox(async () => {}, async () => true);
+    options.sessions.followUp = async ({ admission, onPrompt }) => {
+      await admission.beforePrompt('idle_1');
+      await onPrompt('idle_1');
+      return turnEnds.promise;
+    };
+    const agents = registerNodeWorkflowAgents(app, { ...options, poolMailbox, hubOf: async () => HUB, agentsOff: async () => false });
+    const input = { ...startRequest.input, runId: 'pool_example', schema: undefined, sessionId: 'ses_1', requestId: 'request2' };
+    try {
+      await request(app).post(MACHINE_AGENT_PATH).send({ action, input: { action: 'workflow-agent.follow-up', input } }).expect(200, { afterIdleId: 'idle_1' });
+      expect(poolMailbox.active(input.sessionId)).toBe(true);
+      turnEnds.resolve({ state: 'completed', text: 'done', errorMessage: '' });
+      await wrote.promise;
+      expect(written[0].metadata.outcome).toMatchObject({ requestId: 'request2', turn: 'ses_1:idle_1' });
     } finally {
       agents.close();
     }

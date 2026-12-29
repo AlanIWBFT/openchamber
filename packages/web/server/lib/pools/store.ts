@@ -8,6 +8,8 @@ import { hasMessages, publicMessage } from './messaging.js';
 import { readArtifact, saveArtifacts } from './artifacts.js';
 import { latest, page, publish } from './knowledge.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
+import { localRefs } from '../openchamber-control/local-refs.js';
+import { squadRefs } from './references.js';
 import { isString } from '../shared/guards.js';
 
 const row = z.object({ body: z.string() });
@@ -197,6 +199,7 @@ export function createPoolStore(dataDir: string) {
     }));
   }
   return { active, owned, get, transaction, details, plans,
+    references: (owner: string) => squadRefs(localRefs(open()), owner, () => owned(owner)),
     saveArtifacts: (poolId: string, key: string, inputs: Parameters<typeof saveArtifacts>[3], captured: Parameters<typeof saveArtifacts>[4]) =>
       saveArtifacts(open(), poolId, key, inputs, captured),
     latest: (id: string) => latest(open(), id),

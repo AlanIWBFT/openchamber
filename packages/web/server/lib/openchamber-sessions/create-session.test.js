@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSession, OPERATOR_CHILD_NOTE_SOURCE } from './create-session.js';
 import { createLeadActions } from '../session-lead/actions.js';
+import { createLeadJournal } from '../session-lead/journal.js';
 
 const fakeClient = () => {
   const calls = [];
@@ -80,14 +81,21 @@ describe('createSession', () => {
       metadata: { openchamber: { lead: { at: expect.any(Number) } } },
     });
     expect(client.session.synthetic).not.toHaveBeenCalled();
-    const actions = createLeadActions({
-      getSession: async (id) => ({ id, metadata: input.metadata, directory: '/repo' }),
-      updateMetadata: vi.fn(),
-      briefs: { pathOf: () => '/data/leads/ses_new.md', read: async () => null, write: vi.fn() },
-      handOver: vi.fn(),
-      createError: (message, status) => Object.assign(new Error(message), { status }),
-    });
-    await expect(actions.execute('lead.digest', {}, 'ses_new')).resolves.toEqual({ sessionId: 'ses_new', empty: true, digest: null });
+    const createError = (message, status) => Object.assign(new Error(message), { status });
+    const journal = createLeadJournal(process.env.OPENCHAMBER_DATA_DIR, createError);
+    try {
+      const actions = createLeadActions({
+        getSession: async (id) => ({ id, metadata: input.metadata, directory: '/repo' }),
+        updateMetadata: vi.fn(),
+        briefs: { pathOf: () => '/data/leads/ses_new.md', read: async () => null, write: vi.fn() },
+        handOver: vi.fn(),
+        createError,
+        journal,
+      });
+      await expect(actions.execute('lead.digest', {}, 'ses_new')).resolves.toEqual({ sessionId: 'ses_new', empty: true, digest: null });
+    } finally {
+      journal.close();
+    }
   });
 
   it('keeps the child when the note cannot be admitted', async () => {

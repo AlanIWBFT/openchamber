@@ -102,6 +102,7 @@ const memorySaveGuidance = (isLead: boolean) => 'openchamber_memory persists acr
   + ' Use global scope for cross-project preferences and circumstances. Save one fact per entry with its conditions and reason. Mention saves and doc changes in the final reply after your last tool call.';
 
 export const SESSION_LINK_GUIDANCE = 'For control actions use tools.openchamber inside execute; if execute is unavailable call openchamber directly.'
+  + ' For examples use {action:"help",parameters:{topic:"session.send"}}. Lost a post or dispatch receipt? Check operation.list then operation.read before sending again.'
   + ' Immediately session.link each issue, PR or MR assigned for work, investigation or review, opened or resolved here. Skip passing mentions.';
 
 export const WORK_NAME_GUIDANCE = "Call work.name once the task is clear: up to 4 words naming the task, never a step, in the language of the user's latest message. A branch name stays in English. Rename only for a different task. Keep user names.";
@@ -115,7 +116,7 @@ export const WAIT_GUIDANCE = waitForWork
 const childGuidance = (local: boolean) => [
   SESSION_LINK_GUIDANCE, waitForWork,
   'See wait.list for one-shot checks. No polling. Ask your owner via openchamber_report (needs-decision). Never consult peers on independent reviews.',
-  ...(local ? ['If collaboration is authorized, session.list {peers:true} finds peers by task title, even idle ones. For a specific request use session.send; add returnResult:true only if you need a reply.'] : []),
+  ...(local ? ['If collaboration is authorized, session.list {peers:true} finds peers by task title, even idle ones. Use session.send with to:ref or to:{authorOf:3} for a post. Add returnResult:true only if you need a reply.'] : []),
 ].join('\n\n');
 
 const delegationGuidance = (lead: boolean) => (lead
@@ -131,7 +132,7 @@ const delegationGuidance = (lead: boolean) => (lead
   + ' Omit ownWork for user chats. The separate tools.opencode.session.create requires an explicit user request.';
 
 export const DISPATCH_GUIDANCE = 'Fresh context: subagent tool (reuse via sessionID).'
-  + ' Find via session.list. For results add returnResult:true to session.send or session.fork prompts.'
+  + ' Find via session.list. Use a local ref as to on session.send. For results add returnResult:true to session.send or session.fork prompts.'
   + ' Batch noisy results with watch.start (childIds, minutes); watch.read for detail. For queues, dependencies or shared resources consider squad.create within approved models; verify squad.result evidence.';
 
 export const WAKE_REPLY_GUIDANCE = 'After a background or session wake, say in your final reply what changed since your last one and repeat outstanding questions, decisions and user steps. Do not recap earlier findings.';

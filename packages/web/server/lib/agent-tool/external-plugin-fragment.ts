@@ -97,7 +97,7 @@ ${allEntries.image}      }`,
 
   const hooksSetup = `    const gateControlTools = async (draft) => {
       const gated = ${JSON.stringify([WORKFLOW_ANSWER_TOOL, REPORT_TOOL])}.filter((name) => draft.tools && Object.hasOwn(draft.tools, name))
-      if (gated.length === 0) return
+      if (gated.length === 0 && !draft.tools?.openchamber) return
       const session = await ctx.session.get({ sessionID: draft.sessionID }).catch(() => null)
       const permissions = session?.permissions ?? session?.data?.permissions
       const subagent = Boolean(session?.parentID ?? session?.data?.parentID)

@@ -29,7 +29,7 @@ import type { MachineWork } from '../openchamber-control/remote-children.js';
 import { repositoryIdentityOfRemotes } from '../projects/repository-identity.js';
 import { getBearerTokenFromRequest } from '../ui-auth/ui-auth.js';
 import { createNodeStatusPublisher } from '../node-self/status-publisher.js';
-import { createNodeStatusReader } from '../node-self/status.js';
+import { createNodeStatusReader, createSquadControlReader } from '../node-self/status.js';
 import { openMachineFilePayload } from '../node-self/file-seal.js';
 import type { RelayIdentity } from '../relay/identity.js';
 import { readOpenCodeCatalog } from '../small-model/client.js';
@@ -246,7 +246,7 @@ export interface MachinesExtension {
   hiddenSources?: readonly string[];
 }
 
-export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes, watchReports, onSessionReport, version, desktopUpdates = false, readSettings, readSessionStates, openCodeClient, getServerId, getRelayIdentity, authenticateClientToken, agentsOff, readSessionMetadata, updateSessionMetadata, globalEventHub, broadcastUiEvent, publishedStatus, seedPendingRequests = () => undefined, isSpaceSessionId = () => false, buildOpenCodeUrl, getOpenCodeAuthHeaders, isSessionArchived = () => false, writeSlotSetting = async () => { throw new Error('This server cannot change its agent slots'); }, updateSettings = async () => { throw new Error('This server cannot register projects'); }, desktopForward = null, subscribeSettingsChanges = () => () => undefined, saveMachineIcon, chatsRoots = () => [], extend }: {
+export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes, watchReports, onSessionReport, version, desktopUpdates = false, readSettings, readAuthoritativeSettings, readSessionStates, openCodeClient, getServerId, getRelayIdentity, authenticateClientToken, agentsOff, readSessionMetadata, updateSessionMetadata, globalEventHub, broadcastUiEvent, publishedStatus, seedPendingRequests = () => undefined, isSpaceSessionId = () => false, buildOpenCodeUrl, getOpenCodeAuthHeaders, isSessionArchived = () => false, writeSlotSetting = async () => { throw new Error('This server cannot change its agent slots'); }, updateSettings = async () => { throw new Error('This server cannot register projects'); }, desktopForward = null, subscribeSettingsChanges = () => () => undefined, saveMachineIcon, chatsRoots = () => [], extend }: {
   saveMachineIcon: SaveMachineIcon;
   watchReports?: Parameters<typeof createResultDelivery>[0]['watchReports'];
   onSessionReport?: Parameters<typeof createResultDelivery>[0]['onSessionReport'];
@@ -267,6 +267,7 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
   version: string;
   desktopUpdates?: boolean;
   readSettings: (options?: SettingsReadOptions) => Promise<Settings>;
+  readAuthoritativeSettings: () => Promise<Settings>;
   readSessionStates: () => Readonly<Record<string, { status: string }>>;
   openCodeClient: () => SessionClient;
   getServerId: () => Promise<string | null>;
@@ -301,9 +302,11 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
   });
 
   const reservations = createSlotReservations();
+  const readSquadControl = createSquadControlReader(readAuthoritativeSettings);
   const readIcon = () => readMachineSettings(readSettings).then(settings => settings.nodeIcon).catch(() => undefined);
   let currentIcon = readIcon();
   const status = createNodeStatusReader({
+    readSquadControl,
     readIcon: () => currentIcon,
     desktopUpdates,
     reservations,
@@ -607,7 +610,7 @@ export function createMachinesRuntime<Settings>({ dataDir, pendingWorkflowNodes,
   const registerRoutes = (app: Application, express: ExpressFactory, tunnelScope: { classifyRequestScope: (req: Request) => string }, workflow: Pick<NodeWorkflowAgentsOptions, 'sessions' | 'schemaEnabled' | 'holdAnswer' | 'poolMailbox'>) => {
     const agentsOffFor = async (req: Request) => (await clientOf(req))?.client?.agentsOff;
     registerHubAgentGate(app, agentsOffFor, express);
-    workflowAgents = registerNodeWorkflowAgents(app, { ...workflow, dataDir, hubOf: hubCallerOf, agentsOff: agentsOffFor, outbox: () => outbox, reserveSlot });
+    workflowAgents = registerNodeWorkflowAgents(app, { ...workflow, dataDir, hubOf: hubCallerOf, agentsOff: agentsOffFor, outbox: () => outbox, reserveSlot, readSquadControl });
     registerNodeSelfRoutes(app, {
       chatsRoots,
       readStatus: status.read, readProjects: projects, readSidebar: async () => nodeSidebarOf(await readSettings({ surface: process.env.OPENCHAMBER_RUNTIME === 'desktop' ? 'desktop' : 'web' })),

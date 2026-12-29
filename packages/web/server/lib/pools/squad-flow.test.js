@@ -62,14 +62,14 @@ async function runSquad(tasks, scenario, limit = 2) {
   };
   try {
     const { squadId } = await runtime.executeAction('squad.create', { squad: {
-      goal: 'Prepare release', approvedModels: ['fixture/approved'], tasks, limit,
+      goal: 'Prepare release', approvedModels: ['fixture/approved'], tasks, limit, resources: [{ name: 'checkout' }],
     } }, owner);
-    const act = async (action, squad, worker) => {
+    const act = async (action, squad, worker, flat) => {
       const tool = action === 'report.send' ? 'openchamber_report' : 'openchamber';
       if (worker) expect(isActionDenied(worker.session.state.permissions, tool)).toBe(false);
       const result = await tools.execute({
-        tool, sessionID: worker?.id ?? owner, poolFence: worker?.poolFence,
-        input: tool === 'openchamber_report' ? { action, ...squad } : { action, squadId, ...(squad && { squad }) },
+        tool, sessionID: worker?.id ?? owner, poolFence: worker?.poolFence, messageID: 'msg_test', callID: crypto.randomUUID(),
+        input: tool === 'openchamber_report' ? { action, ...squad } : { action, ...(!worker && { squadId }), ...(squad && { squad }), ...flat },
       });
       if (!result.ok) throw new Error(result.error.message);
       return result.data;
@@ -117,6 +117,7 @@ it('lets only the owner assign help and resumes with evidence or a refusal on on
   await expect(act('squad.answer', approve, worker)).rejects.toThrow(/worker/i);
   await expect(act('squad.answer', { key: 'build', answer: 'Yes' })).rejects.toThrow(/attempt/);
   await expect(act('squad.answer', { ...approve, helper: { ...helper, role: 'unknown' } })).rejects.toThrow(/role/);
+  await expect(act('squad.answer', { ...approve, helper: { ...helper, resources: ['checkuot'] } })).rejects.toThrow(/checkuot.*checkout/);
   await expect(act('squad.answer', { ...approve, helper: { ...helper, model: 'other/model' } })).rejects.toThrow();
   await expect(act('squad.answer', { ...approve, decision: 'decline' })).rejects.toThrow();
   await expect(act('squad.answer', { ...approve, reason: ' ' })).rejects.toThrow();
@@ -166,7 +167,8 @@ it('keeps rejected work out of integration until a fresh check and owner accepta
     await idle(author, 142000);
     const check = prompts[1];
     await expect(accept()).rejects.toThrow(/acceptance/i);
-    staged = join(tmpdir(), check.text.match(/oc-squad-[a-f0-9]+-proof\.png/)[0].replace('proof.png', 'install.txt'));
+    expect(check.text).toContain('__OC_SQUAD_ARTIFACT__proof.png');
+    staged = join(tmpdir(), `oc-squad-${crypto.createHash('sha256').update(check.poolFence).digest('hex').slice(0, 32)}-install.txt`);
     writeFileSync(staged, 'Missing entry point');
     await report(check, 'Install failed', {
       outcome: 'fail', findings: [{ id: 'entry', title: 'Broken package', detail: 'Missing entry point' }],
@@ -303,6 +305,23 @@ it('lets synthesis retrieve the original large audit after a retry and keeps can
 }));
 
 const chain = [{ key: 'build', brief: 'Build package' }, { key: 'check', brief: 'Test package', dependsOn: ['build'] }];
+
+it('uses all five managed worker actions without a selector and rejects forged or overlapping fields', () => runSquad(chain,
+  async ({ prompts, act }) => {
+    const [worker] = prompts;
+    const run = (name, fields, nested) => act(`squad.${name}`, nested, worker, fields);
+    expect(await run('status')).toMatchObject({ running: 1, total: 2 });
+    expect(await run('result', { key: 'check' })).toMatchObject({ tasks: [{ key: 'check' }] });
+    expect(await run('knowledge', { knowledge: ['Ready'] })).toMatchObject({ facts: [{ text: 'Ready', source: 'build' }] });
+    const message = { to: { task: 'check' }, text: 'Use the local package' };
+    await expect(run('message', message)).resolves.toMatchObject({ id: 1 });
+    await expect(run('message', message, { text: 'Different' })).rejects.toThrow(/only once/);
+    await expect(run('knowledge', { query: 'Ready' }, { query: 'Different' })).rejects.toThrow(/only once/);
+    for (const fields of [{ squadId: 'squad_other' }, { squadName: 'Release' }, { squadRef: 1 }, { poolFence: worker.poolFence }, { contextSessionId: 'ses_owner' }]) {
+      await expect(run('status', fields)).rejects.toThrow();
+    }
+    expect(await run('messages', { after: 0, limit: 1 })).toMatchObject({ messages: [{ id: 1, text: message.text }] });
+  }));
 const leaveCommand = ({ session }, shell) => Object.assign(session.state, {
   jobs: [session.job()], shells: { job_1: shell }, staleJobs: true,
 });

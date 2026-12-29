@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLeadActions } from './actions.js';
+import { createLeadJournal } from './journal.js';
 import { createLeadBriefEntry } from './brief-entry.js';
 import { createLeadBriefStore } from './brief-store.js';
 import { LEAD_BOT_KEYS, LEAD_COLOR_KEYS, LEAD_HEX_COLOR, LEAD_NO_COLOR, parseDigestInput, readLead } from './metadata.js';
@@ -18,16 +19,16 @@ import { createQuietCompaction } from '../event-stream/quiet-compaction.js';
 const createError = (message, status) => Object.assign(new Error(message), { status });
 const LEAD = { openchamber: { lead: { at: 1 } } };
 
-const temporaryDirectories = [];
+const temporaryDirectories = [], journals = [];
 const dataDir = async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lead-test-'));
   temporaryDirectories.push(directory);
   return directory;
 };
 afterEach(async () => {
+  journals.splice(0).forEach((journal) => journal.close());
   await Promise.all(temporaryDirectories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
 });
-
 const ABOUT = 'The relay that carries chat traffic between the phone and the desktop app; we are replacing its protocol.';
 const question = (id, extra = {}) => ({
   id,
@@ -72,7 +73,7 @@ describe('lead digest input', () => {
     expect(parseDigestInput({ questions: [question('relay'), { id: 'relay', close: true }] }).error).toContain('named twice');
     expect(parseDigestInput({ tracks: [{ id: 'git', title: 'x'.repeat(61), line: 'a' }] }).error).toContain('the limit is 60');
     expect(parseDigestInput({ tracks: [{ id: 'git', title: 'Git panel', line: 'x'.repeat(201) }] }).error).toContain('the limit is 200');
-    expect(parseDigestInput({ tracks: [{ id: 'git', text: 'Git panel: green' }] }).error).toContain('has no title');
+    expect(parseDigestInput({ tracks: [{ id: 'git', line: 'Git panel: green' }] }).error).toContain('has no title');
     expect(parseDigestInput({ news: ['x'.repeat(401)] }).error).toContain('the limit is 400');
     expect(parseDigestInput({ suggestions: ['a', 'b', 'c', 'd'] }).error).toContain('at most 3');
   });
@@ -97,9 +98,12 @@ describe('lead digest input', () => {
 
 describe('lead actions', () => {
   const setup = async (metadata = LEAD, stored = metadata, hasAvailableIcon = async () => false) => {
-    const briefs = createLeadBriefStore({ dataDir: await dataDir() });
-    const writes = [];
+    const directory = await dataDir();
+    const briefs = createLeadBriefStore({ dataDir: directory });
+    const journal = createLeadJournal(directory, createError);
+    journals.push(journal);
     const state = { stored };
+    const writes = [];
     const updateMetadata = vi.fn(async (_id, decide) => {
       const patch = decide(state.stored);
       if (patch) {
@@ -111,12 +115,8 @@ describe('lead actions', () => {
     const handOver = vi.fn(async (sessionId, leadId) => ({ sessionId, leadId }));
     const actions = createLeadActions({
       getSession: async (id) => ({ id, directory: '/repo', metadata: state.stored === stored ? metadata : state.stored }),
-      updateMetadata,
-      hasAvailableIcon,
-      briefs,
-      handOver,
-      createError,
-      now: () => 42,
+      updateMetadata, journal,
+      hasAvailableIcon, briefs, handOver, createError, now: () => 42,
     });
     return { actions, briefs, updateMetadata, handOver, writes, state };
   };
@@ -135,7 +135,7 @@ describe('lead actions', () => {
     const plain = await setup({});
     await expect(plain.actions.execute('lead.readBrief', { sessionId: 'ses_plain' }, null)).rejects.toMatchObject({ status: 409 });
     expect(await read()).toEqual({ sessionId: 'ses_lead', brief: null });
-    await actions.execute('lead.brief', { brief: '# Goal', strands: [{ id: 'review', text: 'Check **mobile**' }] }, 'ses_lead');
+    await actions.execute('lead.brief', { brief: '# Goal', strands: [{ create: true, id: 'review', text: 'Check **mobile**' }] }, 'ses_lead');
     const { brief } = await read();
     expect(brief).toContain('# Goal');
     expect(brief).toContain('### review\n\nCheck **mobile**');
@@ -175,7 +175,7 @@ describe('lead actions', () => {
     const legacy = '# Goal\n\nShip it\n\n## Strands\n\n### old heading\n\n- notes\n';
     await briefs.write('ses_lead', legacy);
     expect(await actions.execute('lead.brief', {}, 'ses_lead')).toMatchObject({ brief: legacy, strands: [] });
-    const added = await actions.execute('lead.brief', { strands: [{ id: 'relay', text: 'Land the relay\n(ses_a)' }, { id: 'ci', text: 'Green main' }] }, 'ses_lead');
+    const added = await actions.execute('lead.brief', { strands: [{ create: true, id: 'relay', text: 'Land the relay\n(ses_a)' }, { create: true, id: 'ci', text: 'Green main' }] }, 'ses_lead');
     expect(added.strands).toEqual({ added: ['relay', 'ci'], replaced: [], closed: [] });
     expect(await fs.readFile(added.file, 'utf8')).toContain('### relay\n\nLand the relay\n(ses_a)');
     const changed = await actions.execute('lead.brief', { edits: [{ find: 'Ship it', replace: 'Ship it whole' }], strands: '[{"id":"ci","text":"Green, waits on the VM"},{"id":"relay","close":true}]' }, 'ses_lead');
@@ -193,11 +193,11 @@ describe('lead actions', () => {
 
   it('refuses a strand that is a history, a heading, unknown or named twice, and saves nothing of the call', async () => {
     const { actions, briefs } = await setup();
-    await actions.execute('lead.brief', { brief: '# Goal', strands: [{ id: 'ci', text: 'Green main' }] }, 'ses_lead');
+    await actions.execute('lead.brief', { brief: '# Goal', strands: [{ create: true, id: 'ci', text: 'Green main' }] }, 'ses_lead');
     const before = await briefs.read('ses_lead');
     for (const strands of [
       [{ id: 'ci', text: 'x'.repeat(601) }], [{ id: 'ci', text: 'a\n### other\nb' }], [{ id: 'CI run', text: 'a' }], [{ id: 'ci', text: ' ' }],
-      [{ id: 'new', text: 'a' }, { id: 'typo', close: true }], [{ id: 'ci', text: 'a' }, { id: 'ci', close: true }],
+      [{ create: true, id: 'new', text: 'a' }, { id: 'typo', close: true }], [{ id: 'ci', text: 'a' }, { id: 'ci', close: true }],
     ]) {
       await expect(actions.execute('lead.brief', { strands }, 'ses_lead')).rejects.toMatchObject({ status: 409 });
     }
@@ -207,10 +207,10 @@ describe('lead actions', () => {
 
   it('keeps what the user wrote by hand into the strands of the file', async () => {
     const { actions, briefs } = await setup();
-    await actions.execute('lead.brief', { brief: '# Goal', strands: [{ id: 'ci', text: 'Green main' }] }, 'ses_lead');
+    await actions.execute('lead.brief', { brief: '# Goal', strands: [{ create: true, id: 'ci', text: 'Green main' }] }, 'ses_lead');
     const stored = await briefs.read('ses_lead');
     await briefs.write('ses_lead', stored.replace('## Strands\n', '## Strands\n\nFirst CI\n') + '\n### My note\nby hand\n');
-    await actions.execute('lead.brief', { strands: [{ id: 'relay', text: 'Land it' }] }, 'ses_lead');
+    await actions.execute('lead.brief', { strands: [{ create: true, id: 'relay', text: 'Land it' }] }, 'ses_lead');
     const read = await actions.execute('lead.brief', {}, 'ses_lead');
     expect(read.strands).toEqual([{ id: 'ci', text: 'Green main' }, { id: 'relay', text: 'Land it' }]);
     expect(read.brief).toMatch(/^# Goal\s+First CI\s+### My note\nby hand\s*$/);
@@ -220,7 +220,7 @@ describe('lead actions', () => {
 
   it('says how full the brief is on every write, and asks to condense well before the limit', async () => {
     const { actions } = await setup();
-    const small = await actions.execute('lead.brief', { brief: '# Goal', strands: [{ id: 'a', text: 'x' }, { id: 'b', text: 'xxx' }] }, 'ses_lead');
+    const small = await actions.execute('lead.brief', { brief: '# Goal', strands: [{ create: true, id: 'a', text: 'x' }, { create: true, id: 'b', text: 'xxx' }] }, 'ses_lead');
     expect(small).toMatchObject({ full: '1%', largestStrands: [{ id: 'b', length: 3 }, { id: 'a', length: 1 }] });
     expect(small).not.toHaveProperty('note');
     expect((await actions.execute('lead.brief', { brief: 'x'.repeat(9_000) }, 'ses_lead')).note).toContain('Condense it now');
@@ -228,7 +228,7 @@ describe('lead actions', () => {
 
   it('refuses a field it does not have, names it, and saves nothing', async () => {
     const { actions, briefs, writes } = await setup();
-    await expect(actions.execute('lead.brief', { text: '# Goal' }, 'ses_lead')).rejects.toThrow('lead.brief has no text; it takes brief, edits, strands.');
+    await expect(actions.execute('lead.brief', { text: '# Goal' }, 'ses_lead')).rejects.toThrow('Use direction with text');
     await expect(actions.execute('lead.brief', { brief: '# Goal', body: 'more' }, 'ses_lead')).rejects.toMatchObject({ status: 400 });
     expect(await briefs.read('ses_lead')).toBeNull();
     await actions.execute('lead.brief', { action: 'lead.brief', brief: '# Goal', sessionId: 'ses_lead', directory: '/repo', title: '', all: false, args: {}, carry: [] }, 'ses_lead');
@@ -265,11 +265,11 @@ describe('lead actions', () => {
     await briefs.write('ses_lead', '# Goal\n');
     expect(await actions.execute('lead.digest', {}, 'ses_lead')).toEqual({ sessionId: 'ses_lead', empty: true, digest: null });
     const first = await actions.execute('lead.digest', {
-      questions: [question('relay'), question('models', { title: 'Which models do the work?' })],
-      tracks: [{ id: 'git', title: 'Git panel', line: '6 of 9 modules moved', sessionId: 'ses_b' }, { id: 'ci', title: 'CI', line: 'Green on main' }],
+      questions: [question('relay', { create: true }), question('models', { create: true, title: 'Which models do the work?' })],
+      tracks: [{ create: true, id: 'git', title: 'Git panel', line: '6 of 9 modules moved', sessionId: 'ses_b' }, { create: true, id: 'ci', title: 'CI', line: 'Green on main' }],
       suggestions: ['Speed up CI'],
     }, 'ses_lead');
-    expect(first).toEqual({ sessionId: 'ses_lead', saved: true, questions: ['relay', 'models'], tracks: ['git', 'ci'], news: 0 });
+    expect(first).toMatchObject({ sessionId: 'ses_lead', saved: true, questions: ['relay', 'models'], tracks: ['git', 'ci'], news: 0 });
     const second = await actions.execute('lead.digest', {
       questions: [{ id: 'models', close: true }, question('relay', { title: 'Keep the old relay protocol for old phones?' })],
       tracks: '[{"id":"ci","close":true},{"id":"git","title":"Git panel","line":"All 9 modules moved"}]',
@@ -277,13 +277,13 @@ describe('lead actions', () => {
     expect(second).toMatchObject({ questions: ['relay'], tracks: ['git'] });
     expect(digestOf(state)).toEqual({
       questions: [{ ...question('relay', { title: 'Keep the old relay protocol for old phones?' }), at: 42 }],
-      tracks: [{ id: 'git', title: 'Git panel', line: 'All 9 modules moved' }],
+      tracks: [{ id: 'git', title: 'Git panel', line: 'All 9 modules moved', sessionId: 'ses_b' }],
       news: [],
       suggestions: ['Speed up CI'],
       updatedAt: 42,
     });
     const writes = updateMetadata.mock.calls.length;
-    expect(await actions.execute('lead.digest', {}, 'ses_lead')).toEqual({ sessionId: 'ses_lead', empty: false, digest: digestOf(state) });
+    expect(await actions.execute('lead.digest', {}, 'ses_lead')).toMatchObject({ sessionId: 'ses_lead', empty: false, digest: digestOf(state) });
     expect(updateMetadata.mock.calls.length).toBe(writes);
   });
 
@@ -291,9 +291,9 @@ describe('lead actions', () => {
     const { actions, briefs, state } = await setup();
     await briefs.write('ses_lead', '# Goal\n');
     const track = { id: 'ship', title: 'Release', line: 'Building' };
-    await actions.execute('lead.digest', { tracks: [{ ...track, squadIds: ['squad_1'] }] }, 'ses_lead');
+    await actions.execute('lead.digest', { tracks: [{ ...track, create: true, squadIds: ['squad_1'] }] }, 'ses_lead');
     expect(digestOf(state).tracks).toEqual([{ ...track, poolIds: ['pool_1'] }]);
-    expect((await actions.execute('lead.digest', {}, 'ses_lead')).digest.tracks).toEqual([{ ...track, squadIds: ['squad_1'] }]);
+    expect((await actions.execute('lead.digest', {}, 'ses_lead')).digest.tracks).toEqual([{ ...track, ref: 1, squadIds: ['squad_1'] }]);
   });
 
   it('keeps the time a question was first asked when it is replaced', async () => {
@@ -312,9 +312,9 @@ describe('lead actions', () => {
       now: () => clock,
     });
     await briefs.write('ses_lead', '# Goal\n');
-    await actions.execute('lead.digest', { questions: [question('relay')], news: ['Relay landed'] }, 'ses_lead');
+    await actions.execute('lead.digest', { questions: [question('relay', { create: true })], news: ['Relay landed'] }, 'ses_lead');
     clock = 20;
-    await actions.execute('lead.digest', { questions: [question('relay'), question('models')], news: ['relay  landed', 'Mobile is green'] }, 'ses_lead');
+    await actions.execute('lead.digest', { questions: [question('relay'), question('models', { create: true })], news: ['relay  landed', 'Mobile is green'] }, 'ses_lead');
     expect(digestOf(state)).toMatchObject({
       questions: [{ id: 'relay', at: 10 }, { id: 'models', at: 20 }],
       news: [{ text: 'Relay landed', at: 10 }, { text: 'Mobile is green', at: 20 }],
@@ -340,20 +340,20 @@ describe('lead actions', () => {
     const { actions, briefs, state, writes } = await setup();
     await briefs.write('ses_lead', '# Goal\n');
     const many = (count, from = 0) => Array.from({ length: count }, (_, index) => `item-${from + index}`);
-    await actions.execute('lead.digest', { questions: many(12).map((id) => question(id)), tracks: many(12).map((id) => ({ id, title: 'Git panel', line: 'Moved' })) }, 'ses_lead');
+    await actions.execute('lead.digest', { questions: many(12).map((id) => question(id, { create: true })), tracks: many(12).map((id) => ({ create: true, id, title: 'Git panel', line: 'Moved' })) }, 'ses_lead');
     const before = digestOf(state);
     for (const [input, message] of [
       [{ news: ['Landed'], questions: [{ id: 'typo', close: true }] }, 'There is no question typo. Open questions: item-0'],
       [{ news: ['Landed'], tracks: [{ id: 'typo', close: true }] }, 'There is no track typo'],
-      [{ news: ['Landed'], questions: [question('one-more')] }, 'at most 12'],
-      [{ news: ['Landed'], tracks: [{ id: 'one-more', title: 'CI', line: 'Green' }] }, 'at most 12'],
+      [{ news: ['Landed'], questions: [question('one-more', { create: true })] }, 'at most 12'],
+      [{ news: ['Landed'], tracks: [{ create: true, id: 'one-more', title: 'CI', line: 'Green' }] }, 'at most 12'],
       [{ news: ['Landed'], questions: [question('item-0', { about: 'short' })] }, 'Nothing was saved'],
     ]) {
       await expect(actions.execute('lead.digest', input, 'ses_lead')).rejects.toThrow(message);
     }
     expect(writes).toHaveLength(1);
     expect(digestOf(state)).toEqual(before);
-    await actions.execute('lead.digest', { questions: [{ id: 'item-0', close: true }, question('one-more')] }, 'ses_lead');
+    await actions.execute('lead.digest', { questions: [{ id: 'item-0', close: true }, question('one-more', { create: true })] }, 'ses_lead');
     expect(digestOf(state).questions).toHaveLength(12);
   });
 
@@ -466,7 +466,7 @@ describe('lead actions', () => {
     const legacy = { openchamber: { lead: { at: 1, digest: { needsYou: ['Keep it? Yes'], now: ['git: green'], news: ['relay landed'], suggestions: [], updatedAt: 7 } } } };
     const { actions, briefs, state } = await setup(legacy);
     await briefs.write('ses_lead', '# Goal\n');
-    const result = await actions.execute('lead.digest', { tracks: [{ id: 's-1', close: true }, { id: 'git', title: 'Git panel', line: 'Green' }] }, 'ses_lead');
+    const result = await actions.execute('lead.digest', { tracks: [{ id: 's-1', close: true }, { create: true, id: 'git', title: 'Git panel', line: 'Green' }] }, 'ses_lead');
     expect(result).toMatchObject({ questions: [expect.stringMatching(/^q-/)], tracks: ['git'], news: 1 });
     expect(state.stored.openchamber.lead.digest).not.toHaveProperty('needsYou');
     expect(state.stored.openchamber.lead.digest).not.toHaveProperty('now');
@@ -979,7 +979,7 @@ describe('sleep compaction', () => {
     const before = await withArchiveService({ ses_lead: null }, { archived: 50_000 }, pushing.promise);
     const run = setup(before.options);
     await run.idle();
-    const archiving = before.archive.archive(['ses_lead'], 95_000);
+    const archiving = before.archive.archive(['ses_lead']);
     const attempt = run.fire();
     await Promise.race([before.queued, attempt]);
     pushing.resolve();
@@ -999,7 +999,7 @@ describe('sleep compaction', () => {
     await guarded.idle();
     const compacting = guarded.fire();
     await trust.reached.promise;
-    const archivingLater = during.archive.archive(['ses_lead'], 95_000);
+    const archivingLater = during.archive.archive(['ses_lead']);
     await Promise.race([during.queued, during.archive.runForSession('ses_lead', async () => {})]);
     expect(await during.store.entry('ses_lead')).toBeNull();
     trust.read.resolve();
@@ -1040,7 +1040,7 @@ describe('sleep compaction', () => {
     await run.idle();
     const attempt = run.fire();
     await trust.reached.promise;
-    const archiving = service.archive.archive(['ses_lead'], 95_000);
+    const archiving = service.archive.archive(['ses_lead']);
     deadlines.at(-1).abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
     await Promise.all([attempt, archiving]);
     trust.read.resolve();
@@ -1070,7 +1070,7 @@ describe('sleep compaction', () => {
       await run.idle();
       const attempt = run.fire();
       await answer.reached.promise;
-      const archiving = service.archive.archive(['ses_lead'], 95_000);
+      const archiving = service.archive.archive(['ses_lead']);
       deadlines.at(-1).abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
       await Promise.all([attempt, archiving]);
       expect(service.order).toEqual(['archive']);
@@ -1150,7 +1150,7 @@ describe('sleep compaction', () => {
     expect(restored.run.requests).toContainEqual({ route: '/api/session/ses_lead/compact', method: 'POST' });
     expect(restored.quietCompaction.admit({ type: 'session.execution.started', data: { sessionID: 'ses_lead' } })).toEqual([]);
 
-    const archived = await quietRun({}, (archive) => archive.archive(['ses_lead'], 95_000));
+    const archived = await quietRun({}, (archive) => archive.archive(['ses_lead']));
     expect(archived.run.requests.some((request) => request.route.endsWith('/compact'))).toBe(false);
     expect(archived.quietCompaction.isQuiet('ses_lead')).toBe(false);
   });

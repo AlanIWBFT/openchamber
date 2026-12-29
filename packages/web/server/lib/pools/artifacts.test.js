@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { openOrchestrator } from '../orchestrator/database.js';
 import { createLeadActions } from '../session-lead/actions.js';
 import { createLeadJournal } from '../session-lead/journal.js';
-import { artifactPrompt, captureArtifacts, discardStagedArtifacts, readArtifact, saveArtifacts } from './artifacts.js';
+import { captureArtifacts, readArtifact, saveArtifacts } from './artifacts.js';
 import { createPoolRuntime } from './runtime.js';
 import { createPoolStore } from './store.js';
 
@@ -19,7 +19,7 @@ let directory, db, fence, path;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'squad-'));
   fence = randomUUID();
-  path = join(tmpdir(), artifactPrompt(fence).match(/oc-squad-[\da-f]+-proof\.png/)[0]);
+  path = join(tmpdir(), `oc-squad-${createHash('sha256').update(fence).digest('hex').slice(0, 32)}-proof.png`);
   db = openOrchestrator(directory);
 });
 afterEach(() => {
@@ -81,7 +81,8 @@ it('rejects a late attachment when the lead was deleted during the worker turn',
 });
 
 it('upgrades a v8 squad and opens its earlier report after the original files and the connection are gone', async () => {
-  expect(db.get('PRAGMA user_version').user_version).toBe(11);
+  expect(db.get('PRAGMA user_version').user_version).toBe(12);
+  db.exec('DROP TABLE board_calls; DROP TABLE local_refs; DROP TABLE control_operations;');
   db.exec('DROP TRIGGER board_group_end; DROP TABLE board_groups; DROP TABLE board_reviewers');
   db.exec(`DROP TRIGGER board_pool_cleanup; DROP TABLE board_children; DROP TABLE board_members; DROP TABLE board_channels;
     DROP TABLE board_pending; DROP TABLE board_subscriptions; DROP TABLE board_topics; DROP TABLE board_posts; DROP TABLE boards;`);
@@ -100,7 +101,7 @@ it('upgrades a v8 squad and opens its earlier report after the original files an
     { ...file, kind: 'file' },
   ];
   writeFileSync(path, Buffer.from(png, 'base64'));
-  const captured = captureArtifacts(fence, inputs);
+  const { captured } = captureArtifacts(fence, inputs);
   rmSync(path);
   const pool = JSON.parse(body);
   const artifacts = db.transaction(() => {
@@ -157,9 +158,12 @@ it('reads only regular files staged for this claim and never resolves a path fro
   }
   writeFileSync(path, Buffer.from(png, 'base64'));
   expect(() => captureArtifacts(randomUUID(), [file])).toThrow(/staged/);
-  discardStagedArtifacts(randomUUID(), [file]);
-  expect(captureArtifacts(fence, [file])).toEqual([png]);
-  discardStagedArtifacts(fence, [file]);
+  const first = captureArtifacts(fence, [file]);
+  expect(first.captured).toEqual([png]);
+  writeFileSync(path, 'replacement');
+  first.discard();
+  expect(readFileSync(path, 'utf8')).toEqual('replacement');
+  captureArtifacts(fence, [file]).discard();
   expect(existsSync(path)).toBe(false);
   for (const bytes of [undefined, [], ['invalid!'], [Buffer.from('<svg/>').toString('base64')]]) {
     expect(() => saveArtifacts(db, poolId, key, [file], bytes)).toThrow();
@@ -177,7 +181,7 @@ it('caps bytes on both machines, rolls back excess and keeps the approved downlo
   writeFileSync(path, Buffer.alloc(4 * MiB + 1));
   expect(() => captureArtifacts(fence, [input])).toThrow(/staged/);
   writeFileSync(path, Buffer.alloc(4 * MiB));
-  const [base64] = captureArtifacts(fence, [input]);
+  const { captured: [base64] } = captureArtifacts(fence, [input]);
   expect(() => captureArtifacts(fence, [input, input])).toThrow(/staged/);
   expect(() => saveArtifacts(db, poolId, key, [input, input], [base64, base64])).toThrow();
   const [meta] = saveArtifacts(db, poolId, key, [input], [base64]);

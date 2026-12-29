@@ -58,7 +58,7 @@ export function poolStatus(pool: Pool, plans: PoolPlan[], usageOf: UsageOf, now:
     return [{ key: item.key, stallAt: attempt.stallAt, resources: resourcesFor(item) }];
   }) : [];
   return {
-    ...summary, now, limit: pool.limit,
+    ...summary, now, limit: pool.limit, resources: pool.resources,
     free: Math.max(0, pool.limit - pool.tasks.filter(task => task.attempt).length),
     queued: queued.length,
     claimable: queued.filter(task => !task.waitingFor?.length).length,

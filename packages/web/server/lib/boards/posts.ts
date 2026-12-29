@@ -2,27 +2,30 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { SqliteConnection } from '../message-search/sqlite.js';
 import type { ControlInput } from '../openchamber-control/contracts.js';
+import { localRefs } from '../openchamber-control/local-refs.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
+import { isSafeInteger, isString } from '../shared/object-guards.js';
 import { denied, invalid, type Member } from './membership.js';
 
 export const text = (limit: number) => z.string().min(1).max(limit).refine(s => s.trim() && !s.includes('\0') && !/[\uD800-\uDFFF]/u.test(s));
 const channel = text(48);
 const id = z.int().positive();
+const reference = z.union([id, z.uuid()]);
 const offset = z.int().nonnegative().default(0);
 const write = z.strictObject({
-  requestId: text(96), body: text(32_768), mentions: z.array(z.uuid()).max(16).default([]),
+  requestId: text(96).optional(), body: text(32_768), mentions: z.array(reference).max(16).default([]),
   quote: id.optional(), corrects: id.optional(),
 });
-const topic = write.extend({ channel, title: text(120) });
+const topic = write.extend({ channel: channel.default('general'), title: text(120) });
 const reply = write.extend({ replyTo: id });
 const scope = z.union([z.strictObject({ channel }), z.strictObject({ threadId: id })]);
 const browse = z.strictObject({
-  channel: channel.optional(), author: z.uuid().optional(), query: text(120).optional(),
+  channel: channel.optional(), author: reference.optional(), query: text(120).optional(),
   before: id.optional(), snapshot: z.int().nonnegative().optional(), limit: z.int().min(1).max(25).default(10),
 });
 const read = z.union([z.strictObject({ postId: id, offset }), z.strictObject({ threadId: id, after: offset, limit: z.int().min(1).max(5).default(3) })]);
 const describe = z.strictObject({ channel, description: text(320) });
-const inbox = z.strictObject({ ack: z.uuid().optional() });
+const inbox = z.strictObject({ ack: reference.optional() });
 const fields = `p.postId,p.threadId,p.channel,p.title,p.author,m.session AS sessionId,m.task,m.attempt,p.createdAt,p.replyTo,p.quote,p.corrects`;
 const posts = 'board_posts p JOIN board_members m ON m.id=p.author';
 const preview = `${fields},substr(p.body,1,160) AS preview`;
@@ -37,10 +40,24 @@ export function parse<T extends z.ZodType>(schema: T, raw: ControlInput['board']
   return result.data;
 }
 
-export function parsePost(action: string, raw: ControlInput['board']) {
+const memberScope = (member: Member) => ({ caller: member.session, kind: 'boardMember', scope: member.id });
+export function memberRef(db: SqliteConnection, member: Member, target: string) {
+  return localRefs(db).issue(memberScope(member), target);
+}
+
+function memberId(db: SqliteConnection, member: Member, ref: number | string) {
+  if (isString(ref)) return ref;
+  const target = localRefs(db).resolve(memberScope(member), ref);
+  if (!target) throw invalid('Unknown member number. Use board.members for this board.');
+  return target;
+}
+
+export function parsePost(db: SqliteConnection, member: Member, action: string, raw: ControlInput['board'], call?: string) {
   const input = action === 'board.post' ? parse(topic, raw) : parse(reply, raw);
-  input.mentions = [...new Set(input.mentions)].sort();
-  return input;
+  if (!input.requestId && !call) throw invalid('Posting requires a managed call or an explicit requestId');
+  const requestId = input.requestId ?? `openchamber:board:managed-operation:${call}`;
+  const mentions = [...new Set(input.mentions.map(ref => memberId(db, member, ref)))].sort();
+  return { ...input, requestId, mentions };
 }
 type Post = ReturnType<typeof parsePost>;
 
@@ -51,7 +68,7 @@ export function replay(db: SqliteConnection, member: Member, post: Post) {
       old.corrects !== (post.corrects ?? null) || ('replyTo' in post ? old.replyTo !== post.replyTo : old.replyTo || old.channel !== post.channel || old.title !== post.title)) {
     throw new OpenChamberControlError('This requestId already identifies another post', 409);
   }
-  return { postId: old.postId, threadId: old.threadId };
+  return { postId: id.parse(old.postId), threadId: id.parse(old.threadId) };
 }
 
 function findPost(db: SqliteConnection, board: string, postId: number) {
@@ -93,6 +110,7 @@ function page(db: SqliteConnection, member: Member, input: z.infer<typeof browse
   const snapshot = Math.min(input.snapshot ?? member.newest, member.newest);
   const before = Math.min(input.before ?? snapshot + 1, snapshot + 1);
   const query = input.query ?? '';
+  const author = input.author === undefined ? null : memberId(db, member, input.author);
   const rows = db.all(`SELECT ${preview},r.author AS starter,r.createdAt AS startedAt,
       (SELECT enabled FROM board_subscriptions WHERE member=? AND target='t:'||p.threadId) AS following
     FROM ${posts} JOIN board_posts r ON r.board=p.board AND r.postId=p.threadId
@@ -101,7 +119,7 @@ function page(db: SqliteConnection, member: Member, input: z.infer<typeof browse
       AND (instr(lower(p.title),lower(?)) OR instr(lower(${topics ? 'r' : 'p'}.body),lower(?)))
       ${topics ? 'AND p.postId=(SELECT max(postId) FROM board_posts WHERE board=p.board AND threadId=p.threadId AND postId<=?)' : ''}
     ORDER BY p.postId DESC LIMIT ?`, [member.id, member.board, before, input.channel ?? null, input.channel ?? null,
-    input.author ?? null, input.author ?? null, query, query, ...(topics ? [snapshot] : []), input.limit + 1]);
+    author, author, query, query, ...(topics ? [snapshot] : []), input.limit + 1]);
   const more = rows.length > input.limit;
   if (more) rows.pop();
   return { posts: rows, snapshot, ...(more && { before: rows.at(-1)?.postId }) };
@@ -122,15 +140,20 @@ function readPage(db: SqliteConnection, board: string, input: z.infer<typeof rea
 }
 
 function notices(db: SqliteConnection, member: Member, { ack }: z.infer<typeof inbox>) {
-  if (ack) db.run('DELETE FROM board_pending WHERE member=? AND batch=?', [member.id, ack]);
+  const scope = { caller: member.session, kind: 'boardBatch', scope: member.id };
+  const refs = localRefs(db);
+  const confirmed = isSafeInteger(ack) ? refs.resolve(scope, ack) : ack;
+  if (ack && !confirmed) throw invalid('Unknown batch. Read board.inbox before confirming.');
+  if (confirmed) db.run('DELETE FROM board_pending WHERE member=? AND batch=?', [member.id, confirmed]);
   let batchId = db.get('SELECT batch FROM board_pending WHERE member=? ORDER BY postId LIMIT 1', [member.id])?.batch;
-  if (batchId === undefined) return { notices: [], batchId: null };
+  if (batchId === undefined) return { notices: [], batch: null, batchId: null };
   if (!batchId) {
     batchId = randomUUID();
     db.run(`UPDATE board_pending SET batch=? WHERE member=? AND postId IN
       (SELECT postId FROM board_pending WHERE member=? ORDER BY postId LIMIT 8)`, [batchId, member.id, member.id]);
   }
-  return { batchId, notices: db.all(`SELECT ${preview},n.mention FROM board_pending n JOIN ${posts}
+  const batch = refs.issue(scope, z.uuid().parse(batchId));
+  return { batchId, batch, notices: db.all(`SELECT ${preview},n.mention FROM board_pending n JOIN ${posts}
     WHERE n.member=? AND n.batch=? AND p.board=? AND p.postId=n.postId ORDER BY p.postId`, [member.id, batchId, member.board]) };
 }
 

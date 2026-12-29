@@ -6,8 +6,9 @@ import type { SqliteConnection } from '../message-search/sqlite.js';
 import { isString } from '../shared/guards.js';
 import { createMessageId, dispatchResultBody, summaryBoundary, type DispatchResultMessage } from '../dispatch-results/message.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
+import { localRefs } from '../openchamber-control/local-refs.js';
 import { batchSchema, DEFAULT_MINUTES, eventSchema, LEAD_WATCH, storedConfigSchema } from './contracts.js';
-import type { Batch, Config, page, WatchEvent } from './contracts.js';
+import type { Batch, Config, page, ReportFilter, WatchEvent } from './contracts.js';
 import { sampleSchema, type Sample } from './quota.js';
 
 const subscriptionSchema = z.object({
@@ -41,8 +42,12 @@ const eventOf = (row: ReturnType<SqliteConnection['all']>[number]) => {
 
 export const openWatchStore = (directory: string, now: () => number) => {
   const db = openOrchestrator(directory);
-  const list = (owner: string) => db.all('SELECT payload FROM watch_subscriptions WHERE owner=? ORDER BY rowid DESC', [owner])
-    .flatMap((row) => readable(subscriptionSchema, row.payload));
+  const refs = localRefs(db);
+  const scope = (owner: string) => ({ caller: owner, kind: 'watch', scope: owner });
+  const identity = (sub: Subscription) => JSON.stringify([sub.watchId, sub.revision]);
+  const reference = (sub: Subscription) => refs.issue(scope(sub.owner), identity(sub));
+  const list = (owner: string) => db.all('SELECT id,payload FROM watch_subscriptions WHERE owner=? ORDER BY rowid DESC', [owner])
+    .flatMap((row) => readable(subscriptionSchema, row.payload).filter((sub) => sub.owner === owner && sub.watchId === row.id));
   const save = (sub: Subscription) => {
     db.run('INSERT INTO watch_subscriptions VALUES(?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET due=excluded.due,payload=excluded.payload', [sub.owner, sub.watchId, sub.due, JSON.stringify(sub)]);
   };
@@ -108,25 +113,35 @@ export const openWatchStore = (directory: string, now: () => number) => {
     db.run('INSERT INTO watch_deliveries VALUES(?,?,?)', [id, owner, JSON.stringify(batch)]);
   };
   const hasPending = ({ owner, watchId }: Subscription) => Boolean(db.get('SELECT 1 FROM watch_events WHERE owner=? AND watch=? AND pending=1', [owner, watchId]));
-  const replace = (owner: string, watchId: string | undefined, config?: Config, sample: Sample | null = null) => db.transaction(() => {
-    const existing = list(owner);
-    const everyChild = config && config.mode !== 'quota' && !config.childIds;
-    if (config && watchId === LEAD_WATCH && !everyChild) throw new OpenChamberControlError(`${LEAD_WATCH} covers every session. Leave watchId out to watch a group or usage.`, 400);
-    const removed = existing.filter((s) => s.watchId === watchId || (!config && !watchId) || (everyChild && s.watchId === LEAD_WATCH));
-    if (config && existing.length - removed.length >= 64) throw new OpenChamberControlError('Stop a watch first. This session has 64 subscriptions.', 409);
+  const remove = (owner: string, removed: Subscription[]) => {
     for (const sub of removed) {
       if (sub.config.mode === 'batch') enqueue(sub, 'batch');
       db.run('DELETE FROM watch_subscriptions WHERE owner=? AND id=?', [owner, sub.watchId]);
     }
-    if (!config) return { stopped: removed.map((s) => s.watchId) };
+  };
+  const stop = (owner: string, target: { all: true } | { watchId: string } | { ref: number }) => db.transaction(() => {
+    const current = list(owner);
+    const key = 'ref' in target ? refs.resolve(scope(owner), target.ref) : null;
+    const removed = current.filter((sub) => 'all' in target ? target.all === true : 'watchId' in target ? sub.watchId === target.watchId : identity(sub) === key);
+    if (!('all' in target) && removed.length !== 1) throw new OpenChamberControlError('No matching active watch. Use watch.list to choose one.', 404);
+    remove(owner, removed);
+    return { stopped: removed.map((s) => s.watchId) };
+  });
+  const replace = (owner: string, watchId: string | undefined, config: Config, sample: Sample | null = null) => db.transaction(() => {
+    const existing = list(owner);
+    const everyChild = config.mode !== 'quota' && !config.childIds;
+    if (watchId === LEAD_WATCH && !everyChild) throw new OpenChamberControlError(`${LEAD_WATCH} covers every session. Leave watchId out to watch a group or usage.`, 400);
+    const removed = existing.filter((s) => s.watchId === watchId || (everyChild && s.watchId === LEAD_WATCH));
+    if (existing.length - removed.length >= 64) throw new OpenChamberControlError('Stop a watch first. This session has 64 subscriptions.', 409);
+    remove(owner, removed);
     const id = watchId ?? `watch_${randomUUID()}`;
     if (config.mode === 'immediate' && config.childIds) for (const sub of existing) {
       if (sub.config.mode !== 'batch' || removed.includes(sub)) continue;
       enqueue(sub, 'batch', { childIds: config.childIds });
       if (!hasPending(sub)) save({ ...sub, due: null });
     }
-    const { due } = create(owner, id, config, config.mode === 'quota' ? now() + config.minutes * 60_000 : null, sample);
-    return { watchId: id, ...config, nextDueAt: due };
+    const sub = create(owner, id, config, config.mode === 'quota' ? now() + config.minutes * 60_000 : null, sample);
+    return { watchId: id, ref: reference(sub), ...config, nextDueAt: sub.due };
   });
   const flush = (owner: string, everyoneStopped: boolean) => db.transaction(() => {
     for (const sub of list(owner)) {
@@ -160,13 +175,21 @@ export const openWatchStore = (directory: string, now: () => number) => {
     const { id, at, watchId, state, text } = json(eventSchema, row.payload);
     return { seq: Number(row.seq), id, at, watchId, state, text };
   });
-  const read = (owner: string, { watchId, batchId, reportId, compact, cursor, limit }: z.infer<typeof page>, descending: boolean) => {
+  const read = (owner: string, { watchId, batchId, reportId, compact, cursor, limit }: z.infer<typeof page>, descending: boolean, agent?: ReportFilter) => {
     const filters = ['owner=?'];
     const values = [owner];
     for (const [column, value] of Object.entries({ watch: watchId, batch: batchId, id: reportId })) {
       if (!value) continue;
       filters.push(`${column}=?`);
       values.push(value);
+    }
+    if (agent?.localChild !== undefined) {
+      filters.push(`child=? AND json_extract(payload,'$.source')='session' AND json_extract(payload,'$.machineId') IS NULL AND json_extract(payload,'$.machine') IS NULL`);
+      values.push(agent.localChild);
+    }
+    if (agent?.reportIds !== undefined) {
+      filters.push("json_extract(payload,'$.source')='session' AND id IN (SELECT value FROM json_each(?))");
+      values.push(JSON.stringify(agent.reportIds));
     }
     const direction = descending ? 'seq < ? ORDER BY seq DESC' : 'seq > ? ORDER BY seq ASC';
     const rows = db.all(`SELECT seq,payload,batch FROM watch_events WHERE ${filters.join(' AND ')} AND ${direction} LIMIT ?`,
@@ -181,9 +204,12 @@ export const openWatchStore = (directory: string, now: () => number) => {
       if (events.length && size > 64_000) break;
       events.push(returned);
     }
-    return { subscriptions: subscriptions(owner), events, cursor: events.length ? String(rows[events.length - 1]?.seq) : null, hasMore: rows.length > events.length };
+    return { subscriptions: subscriptions(owner, agent !== undefined), events, cursor: events.length ? String(rows[events.length - 1]?.seq) : null, hasMore: rows.length > events.length };
   };
-  const subscriptions = (owner: string) => list(owner).map(({ watchId, config, due, unavailable, sample }) => ({ watchId, ...config, nextDueAt: due, unavailable, sample }));
+  const subscriptions = (owner: string, numbered = true) => list(owner).map((sub) => ({
+    watchId: sub.watchId, ...sub.config, nextDueAt: sub.due, unavailable: sub.unavailable, sample: sub.sample,
+    ...(numbered && { ref: reference(sub) }),
+  }));
   const forget = (owner: string) => db.transaction(() => {
     db.run('DELETE FROM watch_subscriptions WHERE owner=?', [owner]);
     db.run('DELETE FROM watch_deliveries WHERE owner=?', [owner]);
@@ -204,7 +230,8 @@ export const openWatchStore = (directory: string, now: () => number) => {
     return next;
   });
   return {
-    subscriptions, read, readQuota, replace, advance, accept, flush, due, forget, archive, rotateDeliveryId,
+    subscriptions, read, readQuota, replace, stop, advance, accept, flush, due, forget, archive, rotateDeliveryId, refs,
+    hasBatch: (owner: string, batchId: string, watchId: string) => Boolean(db.get('SELECT 1 FROM watch_events WHERE owner=? AND batch=? AND watch=?', [owner, batchId, watchId])),
     hasDelivery: (id: string) => Boolean(db.get('SELECT 1 FROM watch_deliveries WHERE id=?', [id])),
     matches: (owner: string, child: string) => Boolean(find(owner, child)),
     pendingChildren: (owner: string) => db.all('SELECT DISTINCT child FROM watch_events WHERE owner=? AND pending=1', [owner]).map((r) => String(r.child)),

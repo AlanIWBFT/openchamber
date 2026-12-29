@@ -109,9 +109,12 @@ export const createSessionArchive = ({ store, openCode, onSessionArchived }: Ses
     }
   };
 
-  const applyBatch = async (ids: string[], archived: boolean) => {
+  const applyBatch = async (ids: string[], archived: boolean, recheck?: () => Promise<void>) => {
     const limit = createLimiter(CONCURRENCY);
-    const result = await Promise.all(Array.from(ids, id => runForSession(id, () => limit(() => apply(id, archived)))));
+    const result = await Promise.all(Array.from(ids, id => runForSession(id, () => limit(async () => {
+      if (recheck) await recheck();
+      return apply(id, archived);
+    }))));
     return { result, failedIds: ids.filter((_, index) => result[index] === undefined) };
   };
 
@@ -161,8 +164,8 @@ export const createSessionArchive = ({ store, openCode, onSessionArchived }: Ses
   };
 
   return {
-    archive: async (ids: string[]) => {
-      const { result, failedIds } = await applyBatch(ids, true);
+    archive: async (ids: string[], options?: { recheck?: (() => Promise<void>) | undefined }) => {
+      const { result, failedIds } = await applyBatch(ids, true, options?.recheck);
       return { archived: ids.flatMap((id, i) => isArchiveTimestamp(result[i]) ? [{ id, archivedAt: result[i] }] : []), failedIds };
     },
     unarchive: async (ids: string[]) => {

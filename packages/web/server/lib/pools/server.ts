@@ -5,6 +5,7 @@ import type { SessionClient } from '../openchamber-sessions/opencode-client-cont
 import type { IndexedSession } from '../session-index/index.js';
 import type { SettingsDocument } from '../settings/settings-helpers.js';
 import { isRecord } from '../shared/object-guards.js';
+import { OpenChamberControlError } from '../openchamber-control/error.js';
 import type { createWorkflowAgentSessions } from '../workflows/agent-session.js';
 import type { createWorkflowServices } from '../workflows/services.js';
 import { createPoolRuntime } from './runtime.js';
@@ -44,8 +45,9 @@ export function createPoolServer(
     async executeAction(...args: Parameters<typeof pools.executeAction>) {
       const [action, input, session] = args;
       if (session && mailbox.active(session) && await enabled()) {
+        if (input.workerOwner) throw new OpenChamberControlError('No current local claim for this squad', 403);
         return mailbox.exchange(session, storedId(z.string().min(1).parse(input.squadId)), z.json().parse(input.squad ?? {}),
-          action, z.string().optional().parse(input.poolFence), z.string().optional().parse(input.poolReportId));
+          action, input.poolFence, input.poolReportId, input.workerHub);
       }
       return pools.executeAction(...args);
     },

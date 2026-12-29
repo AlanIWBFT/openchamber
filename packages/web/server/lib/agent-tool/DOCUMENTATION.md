@@ -4,9 +4,8 @@
 
 `watch.*` controls the current tool session's incoming reports. The owner is
 the actual invoking session, even if the call carries another context session.
-`watch.read` accepts the `batchId` in a Watch message. Use `compact: true` to
-scan routine summaries, then pass a returned event's `id` as `reportId` alone
-to read that report in full.
+`watch.read` follows the current wake or a specific batch, member or direction. Use `compact:true`
+to scan summaries, then pass the event's `id` as `reportId` alone to read the full report.
 
 This module exposes OpenChamber to agents as typed OpenCode custom tools. There
 are two, because controlling sessions and driving a page are separate intents
@@ -26,7 +25,7 @@ the user can want independently:
   another machine is session guidance, given only while one allows agents
   (`../session-knowledge/DOCUMENTATION.md`, *Other machines*).
   `session.create`, `session.send` and `session.fork` share the dispatch
-  allowlist, including `directionId`. A Lead's local collaborators share
+  allowlist, including a `direction` number or `directionId`. A Lead's local collaborators share
   one board across directions. Only `session.create` accepts
   `independentReview:true`. The control service validates the
   calling lead and the open direction before routing the prompt. The nested
@@ -243,8 +242,7 @@ the user can want independently:
   the server (no connection at all) is sent again every half second for up
   to a minute: after a restart OpenCode wakes sessions before the server
   listens, and a lost report left the parent without the child's status.
-  Only this tool repeats, since a report written twice changes nothing and
-  another action that may have run must not run twice. Registered with the control
+  The report wait loop is separate from the single protected write retry below. Registered with the control
   tool, because `ownWork` exists only there, and gated like the workflow
   answer tool: the managed config denies it in every session and only a
   session created with `ownWork` or handed to a lead allows it
@@ -329,9 +327,9 @@ both settings are `false`.
   they are: agents call `tools.openchamber(...)` straight from the session
   guidance, and both a control tool renamed into a shared namespace and one
   with the other tools nested under it made them stop calling it.
-- The plugin accepts the action's inputs either inside `parameters` or beside
-  `action`, because models produce both shapes; an explicit `parameters` object
-  wins on a conflict. It trims `action` once where it builds the arguments, as
+- `tool-entry.ts` generates both managed and dynamic entries. `openchamber` accepts inputs inside `parameters`
+  or beside `action`, rejecting any duplicate. Other tools keep the nested value.
+  It trims `action` once where it builds the arguments, as
   the server and the chat do, so a padded `" secret.run "` meets the same
   permission check and wait rule as `secret.run` instead of skipping them. Rejecting the flattened shape turned a call that plainly
   carried a `url` into "url is required", which reads as a broken tool rather
@@ -342,8 +340,8 @@ both settings are `false`.
   An error names the refused field and the expected keys. The action still
   validates values, requirements, and source-specific objects such as wait
   arguments. Empty fillers (`null`, `""`, `false`, `[]`, `{}`) for unused
-  fields in a tool's shared parameter list remain compatible: some models
-  fill the whole list. A misspelled name still fails, even with an empty
+  fields in a tool's shared parameter list are ignored except for `wait.stop` and `watch.stop`,
+  which reject all extra fields. A misspelled name still fails, even with an empty
   value. `secret.run` checks field names before requesting shell approval too.
   Stale `wait` or `timeout` on session actions still explain how to get a
   result without waiting inside the call.
@@ -442,8 +440,8 @@ default and when to set it. Field names and JSON types carry the rest.
   `oneOf` is valid JSON Schema, but some OpenAI-compatible gateways reject it
   and answer with an empty completion instead of an error. Using `enum` alone
   avoids the gateway collision while preventing OpenAPI 3.0 / Gemini schema
-  normalizers from collapsing `oneOf` to its first element. Action descriptions
-  are folded into the property description.
+  normalizers from collapsing `oneOf` to its first element. The control action description points to
+  `{action:"help",parameters:{topic:"board.post"}}`. `help.ts` returns the action's description, fields and one example.
 - A tool with a single action (render, notify) declares `action` as a plain,
   optional string and always runs its one action. A weaker model put the whole
   render call into `action` as a JSON string, title included, with the html
@@ -469,7 +467,8 @@ default and when to set it. Field names and JSON types carry the rest.
 - Boolean inputs cross two checks. The generated adapter normalizes exactly
   the strings `"true"` and `"false"` for the fields the calling tool's own
   parameter schema declares `type: 'boolean'` (derived from that schema at
-  generation time), because a harness can stringify a boolean on the way and
+  generation time), except `all` on `wait.stop` and `watch.stop`, which requires literal `true`.
+  A harness can stringify a boolean on the way and
   every downstream `=== true` would read it as false. Every other value keeps
   its identity, and the server check still refuses it: the plugin forwards raw
   JSON, so a field declared `type: 'boolean'` in any tool's schema that arrives
@@ -528,9 +527,11 @@ default and when to set it. Field names and JSON types carry the rest.
   The session context names the branch (`../session-knowledge/`), and
   OpenCode tells the agent when it changed between its messages, which the
   agent cannot see for itself.
-- Detailed combination rules are enforced by the shared control service and
-  returned as actionable usage errors only after an invalid call. Per-action
-  examples and a repeated per-action parameter schema are intentionally omitted.
+- `call-context.ts` takes session, message and call identity from the authenticated plugin. Control result metadata carries `callID` for matching a nested Code Mode call.
+  A managed service with recovery can retry a lost connection once for `board.post`, `board.reply`, `session.create`, `session.send` and `session.fork`.
+  Reuse the serialized body, including the worker fence, and reread the connection. Missing identity, cancellation and HTTP refusals preclude retry.
+  The dynamic bridge keeps the same metadata and leaves recovery to [operation history](../openchamber-control/operation-recovery.md).
+  Both entry points use `pool-call-names.ts` to expand reserved artifact names before shell permission checks for verified Squad workers.
 
 ### Why the plugin removes some of OpenCode's own tools
 
@@ -649,7 +650,7 @@ a card's progress to its row (`packages/web/opencode-server/DOCUMENTATION.md`).
   cannot supply the snapshot. An older loaded plugin leaves the window unknown
   until OpenCode loads the regenerated plugin.
 
-- `session.interrupt` takes only `sessionId`. The local control service
+- `session.interrupt` takes `sessionId` or a local `to` number. The local control service
   checks the direct owner against the calling session from OpenCode.
   Squad workers cannot invoke the action.
 

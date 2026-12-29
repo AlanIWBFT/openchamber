@@ -11,6 +11,9 @@ const limit = z.number().int().min(1).max(8);
 const title = z.string().trim().min(1).max(160).optional();
 const worker = key.optional();
 const resources = z.array(key).max(32).default([]);
+const declarations = z.array(z.strictObject({ name: key }))
+  .refine(items => new Set(items.map(item => item.name)).size === items.length, 'Declare each resource once');
+const additions = declarations.max(200);
 const target = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local') }), z.object({ kind: z.literal('auto') }),
   z.object({ kind: z.literal('node'), node: text }),
@@ -35,14 +38,14 @@ const config = z.strictObject({
   approvedModels: z.array(model).min(1).max(32), roles, limit, title,
 });
 export const createInput = config.extend({
-  board: z.literal(true).optional(),
+  board: z.literal(true).optional(), resources: additions.default([]),
   goal: text, roles: roles.default([]), limit: limit.default(2), tasks: tasks.default([]),
 });
 export const changes = config.partial().extend({
-  board: z.literal(true).optional(),
+  board: z.literal(true).optional(), resources: additions.optional(),
   expectedRevision: z.number().int().optional(), tasks: tasks.optional(), removeRoles: z.array(key).optional(),
 });
-export const enqueueInput = z.strictObject({ tasks: tasks.min(1) });
+export const enqueueInput = z.strictObject({ tasks: tasks.min(1), resources: additions.optional() });
 export const knowledgeInput = z.strictObject({
   knowledge: facts.default([]), query: z.string().trim().max(512).default(''),
   after: z.number().int().nonnegative().default(0), limit: z.number().int().min(1).max(50).default(20),
@@ -153,6 +156,7 @@ export const messageInput = z.strictObject({
   text: z.string().trim().min(1).max(4000),
 });
 export const poolMessage = messageInput.extend({
+  callId: z.string().min(1).max(512).optional(),
   id: z.number().int().positive(), at: z.number(), from: key, recipients: z.array(key),
   senderTask: key.optional(), senderAttempt: z.number().optional(), pending: z.array(key),
   addressed: z.array(z.object({ key, attempt: z.number().int().nonnegative() })).optional(),
@@ -160,6 +164,7 @@ export const poolMessage = messageInput.extend({
 });
 export const poolMessages = z.array(poolMessage).default([]);
 export const poolSchema = config.extend({
+  resources: declarations.optional(),
   boardId: key.optional(),
   version: z.literal(1), poolId: key, owner: z.string().min(1), directory: z.string().min(1), pid: z.number().int().optional(),
   goal: text, state: poolState,
@@ -170,6 +175,11 @@ export const poolSchema = config.extend({
   knowledgeNewest: z.number().int().nonnegative().optional(),
   messages: poolMessages,
   outbox: z.array(z.object({ id: z.string(), kind: z.enum(['question', 'result', 'stall']), key: key.optional(), text: z.string() })),
+}).transform(pool => {
+  if (pool.resources) return { ...pool, resources: pool.resources };
+  const legacy = pool.tasks.flatMap(task => [task, ...(task.attempt?.report?.tasks ?? [])]);
+  const names = new Set(legacy.flatMap(task => [...task.resources, ...(task.phases?.flatMap(phase => phase.resources) ?? [])]));
+  return { ...pool, resources: [...names].map(name => ({ name })) };
 });
 export type Pool = z.infer<typeof poolSchema>;
 export type Item = Pool['tasks'][number];

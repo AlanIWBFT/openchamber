@@ -45,7 +45,7 @@ source:
 | `openchamber.pinned` | pinned notes and plan bodies |
 | `openchamber.memory` | memory titles and the omission count |
 | `openchamber.memory-rules` | when to read and save memory |
-| `openchamber.guidance` | control actions: linking, waiting, dispatch and wake replies |
+| `openchamber.guidance` | control actions: help by action name, linking, receipt recovery, waiting, dispatch and wake replies |
 | `openchamber.delegation` | ordinary sessions choose how to work; leads delegate substantive work and check the evidence |
 | `openchamber.naming` | naming in a worktree or space |
 | `openchamber.machines` | available remote dispatch options |
@@ -272,7 +272,10 @@ agent has OpenChamber's tools) is also told when to link an issue or change to
 it with `session.link` (`SESSION_LINK_GUIDANCE`), and only here: the tool's
 description does not repeat it. Stated only in the action's description it went unread: an
 agent handed an issue to investigate saw no reason to open a session-control
-tool, so it never linked anything. It goes into `openchamber.guidance`.
+  tool, so it never linked anything. It goes into `openchamber.guidance`.
+  Callers can recover lost post and dispatch receipts with `operation.list` and `operation.read`.
+  Local collaborators may address a peer by session number or post author when collaboration is authorized.
+  Independent reviewers still work alone. Squad workers receive their restricted tool guidance separately.
 
 Ordinary primary sessions learn how to hand work to another session
 (`DISPATCH_GUIDANCE`). The shared control rule names `tools.openchamber` inside `execute`, and the direct

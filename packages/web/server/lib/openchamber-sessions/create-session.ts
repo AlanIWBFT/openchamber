@@ -4,6 +4,7 @@ import type { RemoteOwner } from '../session-lineage.js';
 import { asNonEmptyString } from '../shared/guards.js';
 import { hasMessage } from './contracts.js';
 import type { OpenCodeClient, SessionCreateInput } from '@opencode/client';
+import type { ControlOptions } from '../openchamber-control/contracts.js';
 
 export const OPERATOR_CHILD_NOTE_SOURCE = 'openchamber-operator-child';
 
@@ -70,6 +71,7 @@ export interface DispatchGrant {
 }
 
 export interface BoardDispatch {
+  recheckSessionTarget?: ControlOptions['recheckSessionTarget'];
   grantBoard?: ((sessionId: string) => Promise<void | DispatchGrant>) | undefined;
   selectForSend?: (agent: string | undefined, apply: () => Promise<void>) => Promise<void>;
 }

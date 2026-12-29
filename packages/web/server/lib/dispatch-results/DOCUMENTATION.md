@@ -106,7 +106,7 @@ its optional runtime behavior; passing `undefined` preserves the existing timeou
 
 ## Entry and persistence
 
-`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, requestId?, verifyDelivery?, inheritedThrough?, messageId?, reportId?, requiresOwner?, follow?, followFrom?, awaitingTurn?, targetIdleId?, held?, watching?, outgoing?, reportAt?, silent?, waiting?, episode?, interim?, promptedAt?, checkIn?, reminded?, unreported?, statusNote? }` in
+`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, requestId?, verifyDelivery?, inheritedThrough?, messageId?, reportId?, requiresOwner?, follow?, followFrom?, awaitingTurn?, targetIdleId?, held?, watching?, outgoing?, deferred?, deliveryOnly?, reportAt?, silent?, waiting?, episode?, interim?, promptedAt?, checkIn?, reminded?, unreported?, statusNote? }` in
 `<data-dir>/dispatch-results.json`, written atomically through a serialized
 write chain, owner-readable only. A file lock serializes writers across server
 processes. Each write updates only the entries changed by that operation and
@@ -344,14 +344,14 @@ when known, while `afterIdleId` advances. Fold an unsent receipt into
 the follower only when its turn falls within that supervision period,
 including when registration arrives after the answer was sent.
 
-One follower per parent and session carries the cursor (`afterIdleId`); other supervised entries of the pair fold into it.
-Each delivery combines the turns it covers, keeping each body and setting `error` if any failed (*Delivery by status*).
-Before posting, the follower persists the minted `messageId` with the
-idle record it covers (`targetIdleId`); a retry after a crash resends exactly
-those turns under that id, so OpenCode's idempotent 200 acknowledges them, and newer
+One follower per pair carries `afterIdleId`. Combine bodies and propagate errors within a delivery.
+Split before a measured single parent prompt with a receipt or sender and a separate idle boundary.
+The older side can start with a background wake, a quiet answer in `passed` or an older `held` body. An idle ID in `quiet` alone owes no text.
+If the old prompt is outside the page, send the earlier text without an assignment. A first prompt in a complete history can interrupt the same wait without a new report.
+Restart can then retry the same report without re-reading the records. OpenCode acknowledges the same id, and newer
 turns follow under a new id in the same tick. An idle record whose records since the previous idle record hold a `compaction` and no `assistant`, `user` or `synthetic` record, whatever its outcome, is OpenCode compacting the idle session, not a turn of the child: it is not delivered, gets no status check-in and is no turn after the cursor. A compaction that also started a reply or took in input is a turn as any other, so a failed or stopped turn that took in input is still reported. An idle record with no older idle record in view is never treated as compaction-only. With a known dispatch boundary the reader follows as many cursors as needed to cover it, including earlier turns beyond a full page of assistant steps. A failed page read retries the tick. Without a boundary, `withOlderRecords` adds one older page if the oldest visible idle lacks enough context. Workflows and auto-review also use this helper. A compaction-only idle record stands for the newest idle record before it that is a turn (`realIdleId` in `turns.ts`): a report's `afterIdleId`, the newest idle record and a saved cursor are resolved that way where they are compared (the raw cursor still bounds history and retries), since the report tool records the compaction's id when a compaction came just before its turn. `readDispatchOutcome` looks past such records too, down to the caller's baseline, so a compaction neither uses up a one-answer entry nor ends a workflow or auto-review step, and an answer it followed is still found. When the link goes (the user
-took the session over), the follower is dropped without sending what came
-after. An idle session sends no further status event, so its `session.archived`
+took the session over), tracking stops. The old parent receives only what was already owed.
+An idle session sends no further status event, so its `session.archived`
 event ticks it at once. An archived session can still run again: after OpenCode
 alone restarts, OpenChamber posts its continuation into an interrupted session
 although it is archived. A turn that still runs, or ended and was not sent, reaches
@@ -364,10 +364,10 @@ open wait, ends with `ARCHIVED_NOTICE`. A last turn with no idle record is waite
 for five minutes, since OpenChamber resumes an interrupted turn a minute after it
 restarts OpenCode; then it is reported as stopped (`cancelled`, with its last
 reply). That is what was observed, not proof that it cannot come back. An earlier
-unsent turn that failed keeps the message at `error`. `lastMessage` drops the
-entry, which would otherwise wait and send it again; a prompt sent before then
-gets its own entry. With nothing left to send the entry
-leaves the file. A one-answer entry is not made a follower there: its turn may
+unsent turn that failed keeps the message at `error`. `lastMessage` ends tracking after delivery; a prompt sent before then gets its own entry.
+On archive completion, takeover or deletion, `deliveryOnly` retains the original recipient and queued messages until acknowledged.
+Retries neither read the child nor accept new prompts. The last acknowledgment removes the entry.
+A one-answer entry is not made a follower there: its turn may
 not have started. A parent that answers 404 drops it too; a deleted session
 still reports that it stopped. A session record that does
 not parse is a failed read and retries, never a lost link. A hand-over
@@ -431,7 +431,7 @@ A report speaks only for its own turn. The session keeps one report, so a
 child that ends two turns before a tick has replaced the first turn's report
 with the second. Turns the report does not belong to, and turns kept for a
 reminder, go out as turns without a status: full answers, waking the parent.
-Normally they share the report's message, except before a silent `waiting` note.
+They can share the report's message within one dispatch. A split saves its earlier body under a separate ID, with a measurement only when verified.
 When `afterIdleId` locates a successful `waiting` or `needs-decision` turn, any earlier failure or stop goes out with the preceding turns first.
 Acknowledgment advances the cursor only through those earlier turns. After a restart the follower can still deliver the report unless the child replaced it.
 A later failure or stop ends a wait. Keep that batch together so a silent note cannot delay the failure while the parent is busy.
@@ -459,7 +459,7 @@ The follower then delivers by `state`:
   Keep the wait and label the later reply separately. Only the answer wakes the parent. Intervening quiet replies stay in `passed`.
   A newer report or a failed or stopped turn between the two precludes combining them.
   `unsent` marks a local silent note until the follower saves the exact delivery before offering it to Watch or OpenCode.
-  Without that marker, including on older snapshots, an acknowledgment may be missing. Retry the saved message unchanged before later replies.
+  Without that marker an acknowledgment may be missing. Retry the saved wait unchanged before later replies. A saved archive split can move to `deferred` when its target precedes a verified dispatch and is outside the waiting note's `quiet` IDs.
   Watch still records ordinary waits silently. When something the child runs needs an answer or approval, the note says so and wakes the parent.
 - No report in the turns: the turns are kept (`held`, as below), the child gets
   one reminder to call the tool, and `reminded` is set. When its next turn
@@ -470,9 +470,9 @@ The follower then delivers by `state`:
   for still runs (an item of `on` that is live, or for a wait without `on`
   anything the child runs): the turn passes in silence. The cursor moves past
   it, the child gets no reminder and the parent hears nothing. Its answer is
-  kept (`passed`, the last three) and goes out with the child's next report
-  that is not `waiting`, so a child that finished in such a turn and forgot
-  its status loses nothing; a `waiting` report in between keeps it.
+  kept (`passed`, the last three) until a final report or the next independent
+  dispatch. Save a quiet continuation in `deferred` with its cursor advance. A busy local parent gets the new answer, archive report or cancellation immediately and the earlier text silently when idle.
+  Retries use each saved ID and body independently. A deleted parent or a 404 on delivery clears the outstanding messages for that entry.
 
 While a child is `waiting` (`waiting` on the entry: when the wait began, the
 last report or check-in, the estimate, what it waits for, the summary, how many
@@ -545,8 +545,8 @@ writes again.
   reminded turn ends (`held.asked`), not after the work the child still runs.
 
 The wait episode keeps its clock, first estimate, count and overdue handling.
-Quiet turns that ended before the answering one stay in `passed`, so each text
-reaches the parent once.
+The follower advances through a separated answer when it is acknowledged or durably queued for silent delivery.
+Retrying a saved message preserves even an absent measurement.
 
 The entry keeps the messages as `asked`. `session.send` hands over the id
 OpenCode gave the prompt, through `register` with `returnResult` and through
@@ -799,7 +799,7 @@ When the turns after the cursor all completed and the session still has work of
 its own that will wake it (`own-work.ts`: OpenCode's running background jobs of
 the session and its subagents, a wait, a running workflow run, its own running,
 held or waiting `ownWork` children, sessions whose answer to it is still owed), the follower sends nothing yet. The decision reads
-state only, never the answer's text. The held turns go out, all of them, with
+state only. A new independent dispatch releases the old answers first. Otherwise they go out with
 the next turn that ends with nothing running, or earlier:
 
 - a failed or stopped turn goes at once, with what was held before it;

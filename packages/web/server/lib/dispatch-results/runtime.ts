@@ -8,20 +8,20 @@ import { createHubSubscription } from '../event-stream/hub-subscription.js';
 import { createSessionActivityProbe } from '../opencode/session-activity.js';
 import { createDispatchResultStore } from './store.js';
 import { createTeamStanding, type LeadReportSources } from './team-standing.js';
-import { combinedOutcome, NOTHING_LEFT_NOTICE, NEXT_TURN_NOTICE, outcomeBody, stillRunningNotice, WAIT_LIMIT_MS } from './result-text.js';
+import { combinedOutcome, NOTHING_LEFT_NOTICE, NEXT_TURN_NOTICE, stillRunningNotice, WAIT_LIMIT_MS } from './result-text.js';
 import { createOwnWork, type OwnWorkSources } from './own-work.js';
 import { createBoundWaitReads } from './bound-wait-reads.js';
 import { archivedEventSchema, deletedEventSchema, dispatchEventSchema, statusEventSchema } from './events.js';
 import { sessionReportMetadataSchema, type SessionReport } from './report.js';
-import { idleRecordSchema, measureAssignment } from './assignment.js';
+import { assignmentReader, holdAnswers, idleRecordSchema, measureAssignment } from './assignment.js';
 import { mergeAsked, owesAnswerNow, type SentPrompt } from './asked.js';
 import { requestedTurn, latestIdleId, realIdleId, turnsAfter, withOlderRecords, type FollowedTurn } from './turns.js';
 import { followerOrder, messagePageSchema, prepareResults, readDispatchRecords, recordIdSchema, requestMessage, type ReadyResult } from './requests.js';
 import { createTickTimers } from './tick-timers.js';
-import { afterIdleSchema, restoreEntries, sessionIdSchema, storedFileSchema, timeSchema, type DispatchEntry } from './entries.js';
-import { admittedResultSchema, createParentDelivery } from './parent-delivery.js';
+import { advanceFollower, afterIdleSchema, createDispatchEntries, deferContinuation, restoreEntries, sessionIdSchema, storedFileSchema, timeSchema, type DispatchEntry } from './entries.js';
+import { admittedResultSchema, annotateFollower, createParentDelivery, includeContext } from './parent-delivery.js';
 import { createStatusDelivery, openTurnDeadline } from './status-delivery.js';
-import { buildDispatchResultMessage, createMessageId, type DispatchResultMessage } from './message.js';
+import { buildDispatchResultMessage, createMessageId } from './message.js';
 import { createTakeoverReporter, ownerKeyOf, ownerKeyOfSession, remoteEntryOwnerSchema, takeoverMessage, type DispatchOutbox, type RemoteEntryOwner } from './remote-owner.js';
 
 export { buildDispatchResultMessage, createMessageId, escapeAttribute, type DispatchOutcome, type DispatchResultMessage } from './message.js';
@@ -38,11 +38,6 @@ const RETRY_MAX_DELAY_MS = 60_000;
 const FETCH_TIMEOUT_MS = 15_000;
 const MESSAGE_PAGE_LIMIT = 50;
 const MAX_FOLLOWED_DELIVERIES = 5;
-
-function includeContext(message: DispatchResultMessage, context: string) {
-  if (message.metadata.summaryChars) message.metadata.summaryChars += context.length + 1;
-  message.text = message.text.replace(/^(<openchamber-session [^\n]*>\n(?:Status: [^\n]+\n)?)/u, `$1${context}\n`);
-}
 
 const inboxIdsSchema = z.array(recordIdSchema);
 const sessionRecordSchema = z.object({
@@ -98,7 +93,8 @@ export interface DispatchResultsOptions extends LeadReportSources {
 export type WatchedSession =
   | { kind: 'running'; title: string; ownerId: string | null; archived: boolean; active: ReadonlySet<string>; report: SessionReport | null }
   | { kind: 'deleted' }
-  | { kind: 'ended'; title: string; records: unknown[]; ownerId: string | null; archived: boolean; active: ReadonlySet<string>; report: SessionReport | null; newestIdleId: string | null; context: (idleId: string) => Promise<string | undefined>; outOfInbox: Set<string> };
+  | { kind: 'ended'; title: string; records: unknown[]; ownerId: string | null; archived: boolean; active: ReadonlySet<string>; report: SessionReport | null; newestIdleId: string | null;
+    assignments: ReturnType<typeof assignmentReader>; context: (idleId: string) => Promise<string | undefined>; outOfInbox: Set<string> };
 
 interface DispatchEventSource {
   translated?: () => unknown[];
@@ -140,13 +136,12 @@ export function createDispatchResultsRuntime({
 }: DispatchResultsOptions) {
   const filePath = path.join(dataDir, FILE_NAME);
 
-  const entries = new Map<string, DispatchEntry>();
+  const { entries, allFor, pendingFor, retire } = createDispatchEntries();
   let stopped = false;
   const hub = createHubSubscription();
   const isOpenCodeConnected = () => globalEventHub.isConnected?.() ?? true;
 
-  const pendingFor = (sessionId: string) => Array.from(entries.values()).filter((entry) => entry.sessionId === sessionId);
-  const timers = createTickTimers({ quietMs, canRun: (sessionId) => !stopped && pendingFor(sessionId).length > 0 && isOpenCodeConnected(), run: (sessionId) => tick(sessionId) });
+  const timers = createTickTimers({ quietMs, canRun: (sessionId) => !stopped && allFor(sessionId).length > 0 && isOpenCodeConnected(), run: (sessionId) => tick(sessionId) });
   const { arm } = timers;
   const failures = new Map<string, number>();
   const settleChecks = new Map<string, number>();
@@ -258,7 +253,8 @@ export function createDispatchResultsRuntime({
         readings.set(idleId, reading);
         return reading;
       };
-      return { kind: 'ended', title: session.title?.trim() ?? '', records, ownerId, archived: Boolean(session.time?.archived), active, report, newestIdleId, context, outOfInbox };
+      const assignments = assignmentReader(records, !page.cursor?.next || page.data.length < MESSAGE_PAGE_LIMIT);
+      return { kind: 'ended', title: session.title?.trim() ?? '', records, ownerId, archived: Boolean(session.time?.archived), active, report, newestIdleId, context, outOfInbox, assignments };
     } catch (error) {
       if (hasStatus(error) && error.status === 404) return { kind: 'deleted' };
       return null;
@@ -266,8 +262,8 @@ export function createDispatchResultsRuntime({
   };
 
   const isCurrent = (entry: DispatchEntry) => !stopped && entries.get(entry.id) === entry;
-  const { deliver, isRefused, hasRefused, forgetRefused } = createParentDelivery({
-    watchReports, outbox, now, isSessionArchived, isCurrent, persist,
+  const { deliver, sendDeferred, isRefused, hasRefused, forgetRefused } = createParentDelivery({
+    watchReports, outbox, now, isSessionArchived, isCurrent, retire, persist,
     postToParent: (sessionId, body) => openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, admittedResultSchema, { method: 'POST', body }),
   });
   const sendable = (sessionId: string) => pendingFor(sessionId).filter((entry) => !isRefused(entry));
@@ -277,7 +273,7 @@ export function createDispatchResultsRuntime({
     jobs: activityProbe,
     sources: ownWorkSources,
     dispatched: (sessionId, active) => [...new Set(Array.from(entries.values())
-      .filter((entry) => !entry.remoteOwner && entry.parentSessionId === sessionId && (!entry.follow || active.has(entry.sessionId) || entry.held || entry.watching || entry.waiting))
+      .filter((entry) => !entry.deliveryOnly && !entry.remoteOwner && entry.parentSessionId === sessionId && (!entry.follow || active.has(entry.sessionId) || entry.held || entry.watching || entry.waiting))
       .map((entry) => entry.sessionId).concat(watchReports?.pendingChildren(sessionId) ?? []))],
     readShell: (shellId, directory) => readShell(shellId, directory),
   });
@@ -309,16 +305,6 @@ export function createDispatchResultsRuntime({
     return { notice: stillRunningNotice(work.running), watch: true };
   };
 
-  const holdTurns = async (entry: DispatchEntry, turns: FollowedTurn[], cursor: string) => {
-    entry.held = {
-      since: entry.held?.since ?? now(),
-      bodies: [...(entry.held?.bodies ?? []), ...turns.map((turn) => outcomeBody(turn.outcome, entry.sessionId))],
-    };
-    entry.afterIdleId = cursor;
-    delete entry.watching;
-    await persist([entry.id]);
-  };
-
   const mint = (entry: DispatchEntry, title: string, turns: FollowedTurn[], { notice, watch, blocked }: { notice: string; watch?: true; blocked?: boolean }) => {
     const target = turns.at(-1)?.idleId ?? entry.afterIdleId;
     entry.messageId = createMessageId(now());
@@ -326,13 +312,15 @@ export function createDispatchResultsRuntime({
     delete entry.watching;
     if (watch) entry.watching = true;
     entry.outgoing = buildDispatchResultMessage({ sessionId: entry.sessionId, title, ...combinedOutcome(turns, entry, notice), wakesLead: notice || blocked || owesAnswerNow(entry, turns) ? true : undefined });
+    if (!turns.length && entry.held?.assignment) entry.outgoing.metadata.assignment = entry.held.assignment;
   };
 
   const readInbox = (sessionId: string) => openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/inbox`, z.array(z.unknown())).catch(() => null);
 
+  const recordsQuietly = (entry: DispatchEntry) => Boolean(entry.remoteOwner || watchReports?.matches(entry.parentSessionId, entry.sessionId));
   const statusDelivery = createStatusDelivery({
     now, waitCheckMs, waitGraceMs, settleRecheckMs, nothingRunsSince, persist, createMessageId, readShell, readInbox,
-    isCurrent,
+    isCurrent, recordsQuietly,
     readOwnWork: (sessionId, active) => ownWork.read(sessionId, active),
     buildMessage: buildDispatchResultMessage,
     postToChild: async (sessionId, body) => { await openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, z.unknown(), { method: 'POST', body }); },
@@ -383,7 +371,7 @@ export function createDispatchResultsRuntime({
       const owned = watched.ownerId === ownerKeyOf(entry);
       if (!owned) {
         if (isRefused(entry) || (!entry.follow && !entry.requiresOwner && !entry.inheritedThrough)) continue;
-        entries.delete(entry.id);
+        retire(entry);
         changed.add(entry.id);
         console.log(`[dispatch-results] ${sessionId} no longer reports to ${entry.parentSessionId}`);
         continue;
@@ -392,7 +380,7 @@ export function createDispatchResultsRuntime({
       if (follower) {
         if (entry.asked) changed.add(follower.id);
         mergeAsked(follower, entry.asked);
-        entries.delete(entry.id);
+        retire(entry);
         changed.add(entry.id);
         continue;
       }
@@ -423,15 +411,18 @@ export function createDispatchResultsRuntime({
     return [...changed];
   };
 
-  const parentIsBusy = createBusyParentGate(activityProbe);
+  const holdQuiet = createBusyParentGate(activityProbe, recordsQuietly);
+  const flushDeferred = async (entry: DispatchEntry) => {
+    if (!await holdQuiet(entry)) await sendDeferred(entry);
+    if (isCurrent(entry) && entry.deferred?.length && !timers.hasEvent(entry.sessionId)) arm(entry.sessionId, Math.min(waitCheckMs, BUSY_PARENT_RECHECK_MS));
+  };
   const sendFollowed = async (entry: DispatchEntry, title: string, records: unknown[], report: SessionReport | null = null): Promise<'sent' | 'aborted' | { hold: number; newTurn: false }> => {
-    if (entry.silent && !entry.remoteOwner && !watchReports?.matches(entry.parentSessionId, entry.sessionId) && await parentIsBusy(entry)) {
+    if (entry.silent && await holdQuiet(entry)) {
       if (!await statusDelivery.joinWaitingAnswer(entry, title, records, report)) return { hold: Math.min(waitCheckMs, BUSY_PARENT_RECHECK_MS), newTurn: false };
     }
     const message = entry.outgoing
       ?? buildDispatchResultMessage({ sessionId: entry.sessionId, title, ...combinedOutcome(turnsAfter(records, entry, entry.targetIdleId), entry, '') });
-    const assignment = message.metadata.assignment ?? (entry.targetIdleId && measureAssignment(records, entry.targetIdleId));
-    if (assignment) message.metadata.assignment = assignment;
+    if (!entry.outgoing && entry.targetIdleId) message.metadata.assignment = measureAssignment(records, entry.targetIdleId);
     if (entry.closing || entry.unsent) {
       delete entry.unsent;
       await persist([entry.id]);
@@ -450,16 +441,10 @@ export function createDispatchResultsRuntime({
     }
     const cursor = entry.targetIdleId ?? turnsAfter(records, entry).at(-1)?.idleId;
     if (entry.closing || entry.lastMessage || result === 'parent-gone' || !cursor) {
-      entries.delete(entry.id);
+      retire(entry, result === 'parent-gone');
     } else {
-      entry.afterIdleId = cursor;
+      advanceFollower(entry, cursor);
       delete entry.awaitingTurn;
-      delete entry.messageId;
-      delete entry.reportId;
-      delete entry.targetIdleId;
-      delete entry.held;
-      delete entry.outgoing;
-      delete entry.silent;
     }
     await persist([entry.id]);
     console.log(`[dispatch-results] delivered the ${message.metadata.state} result of ${entry.sessionId} to ${entry.parentSessionId}`);
@@ -467,33 +452,45 @@ export function createDispatchResultsRuntime({
   };
 
   const deliverFollowedTurns = async (entry: DispatchEntry, watched: Extract<WatchedSession, { kind: 'ended' }>): Promise<'sent' | 'nothing' | 'aborted' | { hold: number; newTurn: boolean }> => {
-    if (!entry.messageId) {
+    const saved = Boolean(entry.messageId);
+    let separated = false;
+    if (!saved) {
       const turns = turnsAfter(watched.records, entry);
       const target = turns.at(-1);
       const byStatus = watched.archived ? await statusDelivery.mintArchived(entry, watched, turns) : await statusDelivery.decide(entry, watched, turns);
       if (byStatus === 'nothing-owed') {
-        for (const map of [entries, nothingRunsSince]) map.delete(entry.id);
+        retire(entry);
+        nothingRunsSince.delete(entry.id);
         await persist([entry.id]);
         return 'nothing';
       }
-      if (byStatus !== 'legacy' && byStatus !== 'minted') return byStatus;
+      if (byStatus !== 'legacy' && byStatus !== 'minted' && byStatus !== 'separated') return byStatus;
       if (byStatus === 'legacy') {
         if (!target && !entry.held && !entry.watching) return 'nothing';
         const verdict = !(target && owesAnswerNow(entry, turns)) && turns.every(({ outcome }) => outcome.state === 'completed')
           ? await holdOrNotice(entry, target !== undefined, watched.active)
           : { notice: '' };
         if ('hold' in verdict) {
-          if (target) await holdTurns(entry, turns, target.idleId);
+          if (target) {
+            holdAnswers(entry, turns, watched.assignments, target.idleId, now());
+            await persist([entry.id]);
+          }
           return { ...verdict, newTurn: target !== undefined };
         }
         mint(entry, watched.title, turns, verdict);
       }
-      if (entry.outgoing && entry.targetIdleId) {
-        const context = await watched.context(entry.targetIdleId).catch(() => undefined);
-        if (context) includeContext(entry.outgoing, context);
-      }
-      await persist([entry.id]);
+      separated = byStatus === 'separated';
+      await annotateFollower(entry, watched, separated);
+    } else if (watched.archived && entry.silent && entry.outgoing && entry.targetIdleId && !entry.unsent && !entry.quiet?.includes(entry.targetIdleId)) {
+      separated = watched.assignments.nextDispatch(entry, turnsAfter(watched.records, entry))?.previous === entry.targetIdleId;
     }
+    if (separated && entry.silent && !recordsQuietly(entry)) {
+      deferContinuation(entry);
+      await persist([entry.id]);
+      await flushDeferred(entry);
+      return 'sent';
+    }
+    if (!saved) await persist([entry.id]);
     return sendFollowed(entry, watched.title, watched.records, watched.report);
   };
 
@@ -537,17 +534,19 @@ export function createDispatchResultsRuntime({
   });
 
   async function tick(sessionId: string): Promise<void> {
-    if (stopped || !isOpenCodeConnected() || pendingFor(sessionId).length === 0) return;
+    if (stopped || !isOpenCodeConnected() || allFor(sessionId).length === 0) return;
     if (ticking.has(sessionId)) return arm(sessionId);
     ticking.add(sessionId);
-    const parents = new Set(pendingFor(sessionId).filter((entry) => !entry.remoteOwner).map((entry) => entry.parentSessionId));
+    const parents = new Set(allFor(sessionId).filter((entry) => !entry.remoteOwner).map((entry) => entry.parentSessionId));
     try {
-      for (const entry of pendingFor(sessionId)) {
-        if (!entry.outgoing) continue;
+      for (const entry of allFor(sessionId)) {
+        if (entry.deferred?.length) await flushDeferred(entry);
+        if (!isCurrent(entry) || !entry.outgoing) continue;
         const outcome = await sendFollowed(entry, '', []);
         if (outcome === 'aborted' && stopped) return;
         if (outcome !== 'sent' && outcome !== 'aborted') arm(sessionId, Math.min(waitCheckMs, BUSY_PARENT_RECHECK_MS));
       }
+      if (!pendingFor(sessionId).length) return;
       const watched = await readWatchedSession(sessionId);
       if (watched === null) return retryLater(sessionId);
       if (watched.kind !== 'deleted') await releaseBeforeDropping(sessionId, watched);
@@ -562,7 +561,7 @@ export function createDispatchResultsRuntime({
         if (watched.archived) for (const entry of pendingFor(sessionId)) nothingRunsSince.delete(entry.id);
         for (const entry of watched.archived ? [] : sendable(sessionId)) {
           const held = await releaseWhileRunning(entry, watched);
-          const wait = entry.follow && entries.has(entry.id) ? await statusDelivery.watchOpenTurn(entry, watched, () => sendFollowed(entry, watched.title, [])) : undefined;
+          const wait = entry.follow && isCurrent(entry) ? await statusDelivery.watchOpenTurn(entry, watched, () => sendFollowed(entry, watched.title, [])) : undefined;
           for (const left of [held, wait]) if (left !== undefined) holdMs = Math.min(holdMs ?? left, left);
         }
         scheduleNext(sessionId, holdMs);
@@ -574,7 +573,7 @@ export function createDispatchResultsRuntime({
       if (watched.kind === 'ended') {
         for (const entry of sendable(sessionId).filter((candidate) => candidate.follow)) {
           let deliveries = 0;
-          while (deliveries < MAX_FOLLOWED_DELIVERIES && entries.has(entry.id)) {
+          while (deliveries < MAX_FOLLOWED_DELIVERIES && isCurrent(entry)) {
             const result = await deliverFollowedTurns(entry, watched);
             if (result === 'sent') {
               deliveries += 1;
@@ -591,7 +590,7 @@ export function createDispatchResultsRuntime({
             }
             break;
           }
-          if (deliveries === MAX_FOLLOWED_DELIVERIES && entries.has(entry.id) && (entry.waiting || entry.afterIdleId !== watched.newestIdleId)) resume = true;
+          if (deliveries === MAX_FOLLOWED_DELIVERIES && isCurrent(entry) && (entry.waiting || entry.afterIdleId !== watched.newestIdleId)) resume = true;
         }
       }
 
@@ -623,7 +622,7 @@ export function createDispatchResultsRuntime({
           if (stopped) return;
           continue;
         }
-        for (const item of group) entries.delete(item.entry.id);
+        for (const item of group) retire(item.entry, result === 'parent-gone');
         await persist(group.map(({ entry }) => entry.id));
         console.log(`[dispatch-results] delivered the ${outcome.state} result of ${sessionId} to ${entry.parentSessionId}`);
       }
@@ -733,9 +732,9 @@ export function createDispatchResultsRuntime({
       settleChecks.delete(sessionId);
       arm(sessionId);
     } else {
-      const pending = pendingFor(sessionId);
+      const pending = allFor(sessionId);
       for (const entry of pending) nothingRunsSince.delete(entry.id);
-      if (pending.some((entry) => entry.follow) && timers.hasEvent(sessionId)) return;
+      if (pending.some((entry) => entry.follow || entry.deliveryOnly) && timers.hasEvent(sessionId)) return;
       timers.clear(sessionId);
       const deadlines = pending.flatMap((entry) => [...(entry.held ? [entry.held.since + WAIT_LIMIT_MS] : []), ...openTurnDeadline(entry)]);
       if (deadlines.length > 0) timers.poll(sessionId, Math.min(waitCheckMs, ...deadlines.map((at) => at - now())));
@@ -763,7 +762,7 @@ export function createDispatchResultsRuntime({
     if (!entry) return;
     entries.delete(id);
     await persist([id]);
-    if (pendingFor(entry.sessionId).length === 0) timers.clear(entry.sessionId);
+    if (allFor(entry.sessionId).length === 0) timers.clear(entry.sessionId);
     if (!entry.remoteOwner) void flushWhenNobodyWorks(entry.parentSessionId);
   };
 

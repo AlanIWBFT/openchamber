@@ -1034,10 +1034,10 @@ describe('OpenChamber control service', () => {
     expect(moveToWorktree).toHaveBeenCalledTimes(1);
   });
 
-  it('finds the target session directory on a later session.list page', async () => {
+  it('ignores a different session by ID and finds the target on a later session.list page', async () => {
     const { service, client } = createService();
-    client.session.list
-      .mockResolvedValueOnce({ data: [{ id: 'ses_early', location: { directory: '/repo' } }], cursor: { next: 'page-2' } })
+    client.session.get.mockResolvedValue({ id: 'ses_early', location: { directory: '/wrong' } });
+    client.session.list.mockResolvedValueOnce({ data: [{ id: 'ses_early', location: { directory: '/repo' } }], cursor: { next: 'page-2' } })
       .mockResolvedValueOnce({ data: [{ id: 'ses_target', location: { directory: '/repo/worktrees/target' } }], cursor: { next: null } });
 
     await expect(service.resolveSessionDirectory('ses_target')).resolves.toBe('/repo/worktrees/target');
@@ -3214,10 +3214,10 @@ describe('pr.unwatch', () => {
       }
     });
 
-    it('stops every wait of the session, pull requests included, without a waitId', async () => {
+    it('stops every wait of the session, pull requests included, with all:true', async () => {
       const { run, watched, cleanup } = await createWatching({ extensionWaits: fakeExtensionWaits() });
       try {
-        await expect(run('wait.stop', {})).resolves.toEqual({ waiting: [], stopped: 3 });
+        await expect(run('wait.stop', { all: true })).resolves.toEqual({ waiting: [], stopped: 3 });
         expect(watched()).toEqual([]);
       } finally {
         await cleanup();

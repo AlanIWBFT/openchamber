@@ -5,10 +5,20 @@ completion. The hub checks the machine and active claim before serving
 them. `workflow-agent.pool-reply` and `workflow-agent.pool-notice` require
 agent access like a new prompt.
 
-Squad selection reads the current status before assigning work. A machine
-without `node.squad.v1` cannot count as a busy candidate: waiting for a
-slot there would never help. Saved placements and repeat prompts can
-outlive a version change, so admission checks the capability again.
+Squad selection reads the current status before assigning work. Auto skips
+machines without `node.squad.v2` even when all slots are busy. A named
+machine needs the same capability. `node.squad.control-off` and
+`node.squad.control-unknown` distinguish a disabled control tool and an
+unreadable setting from an old version.
+
+The hub checks again on every start and follow-up, including retries and
+saved placements. A machine downgraded after the check rejects the v2
+envelope. Never retry with v1 or a plain workflow request. Once placed,
+the same request may already be running despite a lost response. If the
+control tool is off or its status cannot be verified, send only a v2
+`receiptOnly` lookup to that machine. A transport failure leaves the
+admission uncertain. A refusal after placement must stop Auto from
+starting another worker. Attach and outbox delivery keep their own routes.
 
 ## Ownership
 

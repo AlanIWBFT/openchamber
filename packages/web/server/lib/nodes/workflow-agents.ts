@@ -1,12 +1,12 @@
 import { z } from 'zod';
 
 import type { OutboxEntry } from '../node-self/outbox.js';
-import { NODE_SQUAD_CAPABILITY } from '../node-self/status.js';
+import { NODE_SQUAD_CAPABILITY, squadControlIssue } from '../node-self/status.js';
 import { failureCode } from './errors.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import type { AgentPlacement, DeliveredTurn } from '../workflows/contracts.js';
 import { MACHINE_AGENT_PATH, turnFieldsSchema } from '../workflows/machine-agents.js';
-import type { MachineAgentPort } from '../workflows/machine-agents.js';
+import type { MachineAgentPort, MachineAgentRequest } from '../workflows/machine-agents.js';
 import { autoCandidates, passedOverText } from './auto.js';
 import type { AutoSources } from './auto.js';
 import type { Delegation } from './delegation.js';
@@ -83,13 +83,25 @@ export function createMachineAgentPort({ host, delegation, autoSources, localNam
     throw new OpenChamberControlError(`${node.name} does not have this project`, 400);
   };
 
-  const updateRequired = (node: NodeRecord) => new OpenChamberControlError(
-    `Update OpenChamber on ${node.name} before retrying this Squad task. This machine needs support for worker reports and permissions.`,
-    409, { code: 'squad_update_required' });
+  const updateRequired = (node: NodeRecord, placed = false) => new OpenChamberControlError(
+    `Update OpenChamber on ${node.name} before retrying this Squad task. The worker needs the current Squad tools and attachment handling.`,
+    409, { code: placed ? 'refused_by_policy' : 'squad_update_required' });
+  const squadStatus = (node: NodeRecord) => autoSources.askStatus(node.id, 5000).catch(() => null);
   const requireSquad = async (node: NodeRecord) => {
-    const status = await autoSources.askStatus(node.id, 5000).catch(() => null);
+    const status = await squadStatus(node);
     if (!status) throw new OpenChamberControlError(`Could not check Squad support on ${node.name}. Reconnect the machine and retry.`, 503, { code: 'squad_status_unavailable' });
+    const issue = squadControlIssue(status.capabilities);
+    if (issue) throw new OpenChamberControlError(`${node.name}: ${issue}`, 409, { code: 'refused_by_policy' });
     if (!status.capabilities.includes(NODE_SQUAD_CAPABILITY)) throw updateRequired(node);
+  };
+  const squadAdmission = async (node: NodeRecord, request: Extract<MachineAgentRequest, { action: 'workflow-agent.start' | 'workflow-agent.follow-up' }>) => {
+    const status = await squadStatus(node);
+    if (!status || squadControlIssue(status.capabilities)) {
+      const { requestId, runId, agentKey, directory } = request.input;
+      return { action: NODE_SQUAD_CAPABILITY, receiptOnly: true, input: { requestId, runId, agentKey, directory } };
+    }
+    if (!status.capabilities.includes(NODE_SQUAD_CAPABILITY)) throw updateRequired(node, true);
+    return { action: NODE_SQUAD_CAPABILITY, input: request };
   };
 
   return {
@@ -113,12 +125,11 @@ export function createMachineAgentPort({ host, delegation, autoSources, localNam
       const node = NEW_WORK_ACTIONS.has(request.action) ? await delegation.resolveNodeForAgents(nodeId) : null;
       const squad = node && (request.action === 'workflow-agent.start' || request.action === 'workflow-agent.follow-up')
         && request.input.runId.startsWith('pool_');
-      if (squad) await requireSquad(node);
-      const body = squad ? { action: NODE_SQUAD_CAPABILITY, input: request } : request;
+      const body = squad ? await squadAdmission(node, request) : request;
       try {
         return z.json().parse(await delegation.callJson(nodeId, { method: 'POST', path: MACHINE_AGENT_PATH, body, timeoutMs: CALL_TIMEOUT_MS }));
       } catch (error) {
-        if (squad && failureCode(error) === 'invalid_request') throw updateRequired(node);
+        if (squad && failureCode(error) === 'invalid_request') throw updateRequired(node, true);
         throw error;
       }
     },

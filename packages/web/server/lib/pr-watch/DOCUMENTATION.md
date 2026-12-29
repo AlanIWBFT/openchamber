@@ -42,7 +42,15 @@ stopped by `server-frame/shutdown-runtime.js`.
 
 ## Watch
 
-`{ sessionID, directory, url, item, startedAt, last, queueRemoval?, wake }`, one per session
+`wait.start` and `wait.list` can return a session-local `ref`. Each new start
+saves a fresh internal `generation` UUID, even on the same URL in the same
+millisecond. The number binds the tracked item key, start time and generation.
+Older files use a null generation. `stopGeneration` checks the current record,
+rejects duplicate generations in that session and removes the match before yielding. A stale or ambiguous
+number never falls back to the URL. Explicit PR `url` and URL `waitId` still
+select the current wait for that pull request.
+
+`{ sessionID, directory, url, item, generation?, startedAt, last, queueRemoval?, wake }`, one per session
 and pull request: a session waits on as many as it watches, and `pr.watch` on
 one it already waits on starts that watch over. `pr.unwatch` with `url` stops
 that one, without it every one of the session; a supplied `url` that names no

@@ -31,6 +31,7 @@ export const interruptChild = async (input: ControlInput, options: ControlOption
     const active = (await activeSessions(client, signal))[sessionId];
     if (active === undefined) return { sessionId, interrupted: false };
     if (active?.type !== 'running') throw new OpenChamberControlError('Invalid session status response', 502);
+    await options.recheckSessionTarget?.();
     signal.throwIfAborted();
     const result = await client.session.interrupt({ sessionID: sessionId }, { signal });
     if (!isBoolean(result?.interrupted)) throw new OpenChamberControlError('Invalid interrupt response', 502);

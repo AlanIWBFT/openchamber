@@ -93,7 +93,7 @@ it('persists idempotency and exact batches across two writers, an unobserved res
   await run('two', 'subscribe', { channel: 'general' });
   const post = topic('same', { mentions: [memberId, memberId] });
   const copies = await Promise.all([run('one', 'post', post), other.call('one', 'post', post)]);
-  expect(copies).toEqual([{ postId: 1, threadId: 1 }, { postId: 1, threadId: 1 }]);
+  expect(copies).toEqual([{ boardId, postId: 1, threadId: 1 }, { boardId, postId: 1, threadId: 1 }]);
   await expect(run('one', 'post', { ...post, body: 'different' })).rejects.toMatchObject({ statusCode: 409 });
   await run('one', 'reply', reply(1, 'no-channel'));
   const batch = await run('two', 'inbox');
@@ -193,8 +193,12 @@ it('shares one empty board across concurrent writers, retries and restart, isola
   markLead(lead, 2);
   await expect(early.grantBoard('e')).rejects.toMatchObject({ statusCode: 403 });
   await expect(assign(next.runtime, 'd')).rejects.toThrow(/retired/);
+  await expect(next.call('d', 'topics', {}, reopened.boardId)).rejects.toMatchObject({ statusCode: 403 });
+  expect(await next.runtime.context('d', 'build')).toBeUndefined();
+  expect(next.runtime.sessionBinding('d')).toMatchObject({ boardId: reopened.boardId, mark: 1 });
   await assign(next.runtime, 'fresh');
   expect((await onlyBoard(next.call, 'fresh')).boardId).not.toBe(reopened.boardId);
+  expect((await onlyBoard(next.call, lead)).boardId).toBe((await onlyBoard(next.call, 'fresh')).boardId);
   await expect(next.call('fresh', 'members', {}, reopened.boardId)).rejects.toMatchObject({ statusCode: 403 });
 });
 
@@ -237,7 +241,9 @@ it('rolls back the default board and owner rows on failed enrollment and preserv
   const inbox = await run('one', 'inbox');
   boards.close();
   const old = openOrchestrator(dir);
-  old.exec('DROP TRIGGER board_group_end; DROP TABLE board_groups; DROP TABLE board_reviewers; PRAGMA user_version=10');
+  old.exec(`DROP TABLE local_refs; DROP TABLE board_calls; DROP TABLE control_operations;
+    DROP TRIGGER board_range_grant; DROP TRIGGER board_range_post; DROP TABLE board_post_ranges;
+    DROP TRIGGER board_group_end; DROP TABLE board_groups; DROP TABLE board_reviewers; PRAGMA user_version=10`);
   old.close();
   const next = connect();
   markLead(owner);
@@ -247,7 +253,7 @@ it('rolls back the default board and owner rows on failed enrollment and preserv
   await expect(next.call(owner, 'grant', { sessionId: 'two' })).rejects.toMatchObject({ statusCode: 403 });
   const db = openOrchestrator(dir);
   close.push(() => db.close());
-  expect(db.get('PRAGMA user_version').user_version).toBe(11);
+  expect(db.get('PRAGMA user_version').user_version).toBe(12);
   db.exec("CREATE TRIGGER refuse BEFORE INSERT ON board_children BEGIN SELECT RAISE(ABORT,'no space'); END");
   await expect(assign(next.runtime, 'two', owner)).rejects.toThrow(/no space/);
   expect(db.all('SELECT * FROM board_groups')).toEqual([]);
@@ -272,6 +278,7 @@ it('requires a live Lead throughout admission and blocks manual grants even afte
   const start = await runtime.dispatch('session.create', request, options);
   const review = await runtime.dispatch('session.create', { ownWork: true, independentReview: true, prompt: 'Audit' }, options);
   await review.beforePrompt('two');
+  expect(runtime.sessionBinding('two')).toBe('retired');
   const { check } = await start.grantBoard('one');
   check();
   const shared = (await onlyBoard(run, 'one')).boardId;
@@ -358,6 +365,8 @@ it('pages only boards of the active identity across Lead handover, takeover and 
   const { memberId, boardId: shared } = await onlyBoard(run, owner);
   await run(owner, 'subscribe', { channel: 'general' }, shared);
   await run(lead, 'post', topic('shared'), shared);
+  await expect(boards.prepare('board.read', { postId: 1 }, { contextSessionId: owner, boardToolAuthorized: true })).rejects.toMatchObject({ code: 'ambiguous_target' });
+  expect((await run(owner, 'read', { postId: 1 }, shared)).posts[0].sessionId).toBe(lead);
   expect(await run(owner, 'list')).toEqual({ boards: [{ boardId: shared, memberId, title: 'Lead collaborators', newest: 1, owner: false }] });
   expect(await run(owner, 'list', { after: shared })).toEqual({ boards: [] });
   expect(await boards.context(owner, 'build')).toMatchObject({ more: false, boards: [{ boardId: shared, pending: [{ postId: 1 }] }] });
@@ -458,7 +467,7 @@ it('rejects in-flight reads and writes after grant replacement and rolls back fa
   await expect(run(owner, 'post', topic('retry'))).rejects.toThrow(/no space/);
   db.exec('DROP TRIGGER refuse');
   expect((await run(owner, 'topics')).posts).toEqual([]);
-  expect(await run(owner, 'post', topic('retry'))).toEqual({ postId: 1, threadId: 1 });
+  expect(await run(owner, 'post', topic('retry'))).toEqual({ boardId, postId: 1, threadId: 1 });
   expect((await run('one', 'inbox')).notices).toHaveLength(1);
 });
 
@@ -478,6 +487,13 @@ it('enables a board on existing claims before admission and excludes checks, sta
   expect(task.attempt.admitted).toBe(false);
   expect((await boards.context('worker', 'build')).boards[0].boardId).toBe(pool.boardId);
   const call = (action, board) => run('worker', action, board, pool.boardId, { contextPoolFence: link.poolFence });
+  const worker = { contextSessionId: 'worker', controlToolAuthorized: true, boardToolAuthorized: true, contextPoolFence: link.poolFence,
+    contextMessageId: 'msg_worker', contextCallId: 'call_worker' };
+  const write = { title: 'Initial attempt', body: 'Evidence' };
+  await expect(boards.prepare('board.post', write, { ...worker, contextPoolFence: undefined })).rejects.toMatchObject({ statusCode: 403 });
+  expect(await boards.prepare('board.post', write, worker)).toMatchObject({ result: { boardId: pool.boardId, postId: 1 } });
+  const contact = await boards.resolvePostAuthor({ ...worker, contextSessionId: owner, contextPoolFence: undefined }, 1, pool.boardId);
+  expect(contact.sessionId).toBe('worker');
   expect((await call('list')).boards.map(board => board.boardId)).toEqual([pool.boardId]);
   expect(await call('list', { after: pool.boardId })).toEqual({ boards: [] });
   await call('subscribe', { channel: 'general' });
@@ -496,7 +512,13 @@ it('enables a board on existing claims before admission and excludes checks, sta
     if (!Object.keys(extra).length) await expect(call('inbox')).rejects.toMatchObject({ statusCode: 403 });
     link.poolFence = fence;
     if (Object.keys(extra).length) expect(await boards.context('worker', 'build')).toBeUndefined();
-    else expect((await call('inbox', { ack: batch.batchId })).notices).toEqual([]);
+    else {
+      expect((await call('inbox', { ack: batch.batchId })).notices).toEqual([]);
+      await expect(contact.recheck()).rejects.toMatchObject({ statusCode: 403 });
+      await expect(boards.prepare('board.post', write, worker)).rejects.toMatchObject({ statusCode: 403 });
+      await expect(boards.prepare('board.post', write, { ...worker, contextPoolFence: fence })).rejects.toMatchObject({ statusCode: 403 });
+      await expect(boards.lookupPostReceipt({ ...worker, contextPoolFence: fence })).rejects.toMatchObject({ statusCode: 403 });
+    }
   }
   const profile = task.attempt.profile;
   pool.bindings = [{ name: '@left', model: profile.model, target: profile.target, sessionId: 'worker', idleId: 'idle' }];
@@ -510,4 +532,8 @@ it('enables a board on existing claims before admission and excludes checks, sta
   close.push(() => db.close());
   db.run('DELETE FROM pools WHERE id=?', [pool.poolId]);
   expect(db.all('SELECT * FROM board_posts WHERE board=?', [pool.boardId])).toEqual([]);
+  await run(owner, 'post', topic('replacement'));
+  const read = postId => boards.prepare('board.read', { postId }, { contextSessionId: owner, boardToolAuthorized: true });
+  await expect(read(1)).rejects.toMatchObject({ code: 'ambiguous_target' });
+  expect((await run(owner, 'read', { postId: 1 })).posts).toHaveLength(1);
 });

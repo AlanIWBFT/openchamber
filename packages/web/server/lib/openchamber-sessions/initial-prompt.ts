@@ -52,19 +52,33 @@ export const promptReceipt = ({ assignmentId, promptDispatched, dispatchedAsComm
   return receipt;
 };
 
+interface InitialPromptContext {
+  sessionID: string;
+  directory: string;
+  beforePrompt: CreateOptions['beforePrompt'];
+  grantBoard: CreateOptions['grantBoard'];
+  bindLocalSlot: CreateOptions['bindLocalSlot'];
+}
+
 export const dispatchInitialPrompt = async <Selection>(
   selection: Selection,
-  { sessionID, beforePrompt, grantBoard }: { sessionID: string; beforePrompt: CreateOptions['beforePrompt']; grantBoard: CreateOptions['grantBoard'] },
+  { sessionID, directory, beforePrompt, grantBoard, bindLocalSlot }: InitialPromptContext,
   send: (() => Promise<Selection & InitialPromptResult>) | undefined,
 ): Promise<Selection & InitialPromptResult> => {
   const empty = { ...selection, promptDispatched: false, dispatchedAsCommand: false };
+  let bound = false;
   try {
+    bindLocalSlot?.(sessionID);
+    bound = true;
     await beforePrompt?.(sessionID);
     if (send) return await send();
     await grantBoard?.(sessionID);
     return empty;
   } catch (error) {
-    if (!beforePrompt && !grantBoard) throw error;
-    return { ...empty, promptError: asControlError(error, 'Could not start the prompt').message };
+    const failure = asControlError(error, 'Could not start the prompt');
+    if (bound && (beforePrompt || grantBoard)) return { ...empty, promptError: failure.message };
+    throw new OpenChamberControlError(failure.message, failure.statusCode, {
+      partial: true, partialAction: 'session-created', sessionId: sessionID, directory,
+    });
   }
 };

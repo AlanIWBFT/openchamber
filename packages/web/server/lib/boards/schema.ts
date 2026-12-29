@@ -1,3 +1,25 @@
+export const boardCallSchema = `
+CREATE TABLE board_calls(
+  session TEXT NOT NULL, call TEXT NOT NULL, action TEXT NOT NULL, member TEXT NOT NULL,
+  postId INTEGER, PRIMARY KEY(session,call));
+CREATE TABLE IF NOT EXISTS board_post_ranges(
+  session TEXT NOT NULL, board TEXT NOT NULL, newest INTEGER,
+  PRIMARY KEY(session,board)) WITHOUT ROWID;
+INSERT OR IGNORE INTO board_post_ranges(session,board,newest)
+  SELECT m.session,m.board,CASE WHEN max(m.active)=1 OR (m.session=b.owner AND b.closed=1) THEN b.newest END
+  FROM board_members m LEFT JOIN boards b ON b.id=m.board GROUP BY m.session,m.board;
+INSERT OR IGNORE INTO board_post_ranges(session,board)
+  SELECT session,board FROM board_children;
+CREATE TRIGGER IF NOT EXISTS board_range_grant AFTER INSERT ON board_members WHEN NEW.active=1 BEGIN
+  INSERT INTO board_post_ranges(session,board,newest)
+    SELECT NEW.session,id,newest FROM boards WHERE id=NEW.board
+    ON CONFLICT(session,board) DO UPDATE SET newest=excluded.newest;
+END;
+CREATE TRIGGER IF NOT EXISTS board_range_post AFTER UPDATE OF newest ON boards WHEN NEW.newest>OLD.newest BEGIN
+  UPDATE board_post_ranges SET newest=NEW.newest WHERE board=NEW.id AND session IN
+    (SELECT session FROM board_members WHERE board=NEW.id AND active=1);
+END;`;
+
 export const boardSchema = `
 CREATE TABLE boards(
   id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, pool TEXT UNIQUE,

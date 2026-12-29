@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { shownId, storedId } from '../pools/names.js';
 import type { SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
@@ -195,24 +196,29 @@ const readLines = (value: SectionInput, name: 'news' | 'suggestions', limit: num
 };
 
 const optionalText = z.string().nullish();
-const closeInputSchema = z.object({ id: z.string(), close: z.literal(true) });
+const closeInputSchema = z.strictObject({ id: z.string(), close: z.literal(true) });
 const optionInputSchema = z.union([
-  z.string().transform((label) => ({ label, effect: undefined })),
-  z.object({ label: z.string(), effect: optionalText }),
+  z.string().transform((label) => ({ label, effect: undefined, recommended: undefined })),
+  z.strictObject({ label: z.string(), effect: optionalText, recommended: z.boolean().optional() }),
 ]);
-const questionInputSchema = z.union([closeInputSchema, z.object({
+const selector = { id: z.string().optional(), create: z.boolean().optional(), close: z.boolean().optional() };
+const reference = z.number().int().positive().optional();
+const questionInputSchema = z.strictObject({
+  ...selector,
+  direction: reference,
   directionId: z.string().regex(DIGEST_ID).optional(),
-  id: z.string(),
   title: optionalText,
   about: optionalText,
   question: optionalText,
   options: z.array(optionInputSchema).nullish(),
   recommended: optionalText,
   sessionId: optionalText,
-})]);
+});
 const withStoredLinks = <Track extends { squadIds?: string[] | undefined }>({ squadIds, ...track }: Track) => ({ ...track, poolIds: squadIds?.map(storedId) });
 const finish = closeInputSchema.extend({ ...givenLinks, line: z.string().trim().min(1).max(200).optional() }).transform(withStoredLinks);
-const trackInputSchema = z.union([finish, z.object({ id: z.string(), title: optionalText, line: optionalText, sessionId: optionalText, ...givenLinks }).transform(withStoredLinks)]);
+const trackInputSchema = z.strictObject({
+  ...selector, ref: reference, reopen: z.boolean().optional(), title: optionalText, line: optionalText, sessionId: optionalText, ...givenLinks,
+});
 
 type Close = z.infer<typeof closeInputSchema>;
 export type QuestionChange = Close | Omit<LeadQuestion, 'at' | 'messageId' | 'messageIndex'>;
@@ -220,8 +226,25 @@ export type TrackChange = z.infer<typeof finish> | LeadTrack;
 
 const invalidId = (id: string) => (DIGEST_ID.test(id) ? null : `"${id.slice(0, 60)}" is not an id: use lowercase letters, digits and hyphens, at most 40`);
 
-const readQuestion = (input: z.infer<typeof questionInputSchema>): Parsed<QuestionChange> => {
-  if ('close' in input) return { value: input };
+type DigestContext = {
+  digest: LeadDigest | undefined;
+  records: ReadonlyMap<string, LeadTrack>;
+  resolve: (ref: number) => string;
+};
+
+const readQuestion = (patch: z.infer<typeof questionInputSchema>, context?: DigestContext): Parsed<QuestionChange> => {
+  const { create, close, direction, id = create ? randomUUID() : '', ...fields } = patch;
+  const previous = context?.digest?.questions.find((q) => q.id === id);
+  if (create && (close || previous)) return { error: `Question ${id} already exists or has conflicting actions` };
+  if (close) {
+    if (direction !== undefined || Object.keys(fields).length) return { error: `Close question ${id} without other changes` };
+    return { value: { id, close } };
+  }
+  if (context && !previous && !create) return { error: `There is no question ${id}. To add one, use create:true` };
+  if (!create && direction === undefined && !Object.keys(fields).length) return { error: `Question ${id} has no changes` };
+  if (direction !== undefined && fields.directionId !== undefined) return { error: 'Give either direction or directionId' };
+  if (direction !== undefined) fields.directionId = context?.resolve(direction);
+  const input = { ...previous, ...fields, id };
   const name = `Question ${input.id}`;
   const title = cleanLine(input.title);
   const about = cleanLine(input.about);
@@ -232,6 +255,15 @@ const readQuestion = (input: z.infer<typeof questionInputSchema>): Parsed<Questi
   if (about.length < DIGEST_LIMITS.aboutMin) return { error: `${name}: its about is ${about.length} characters, and it takes at least ${DIGEST_LIMITS.aboutMin}: ${aboutRule}` };
   if (!question) return { error: `${name} has no question: the one sentence the user answers` };
   const options = new Map<string, { label: string; effect?: string }>();
+  const marked = fields.options?.filter((option) => option.recommended === true) ?? [];
+  if (marked.length > 1) return { error: `${name}: mark only one recommended option` };
+  const selected = cleanLine(marked[0]?.label);
+  if (marked.length && (!selected || (fields.recommended !== undefined && selected !== cleanLine(fields.recommended)))) {
+    return { error: `${name}: recommended must match the marked option` };
+  }
+  if (selected && fields.options?.filter((option) => cleanLine(option.label) === selected).length !== 1) {
+    return { error: `${name}: the marked option needs a unique label` };
+  }
   for (const option of input.options ?? []) {
     const label = cleanLine(option.label);
     const effect = cleanLine(option.effect);
@@ -249,7 +281,10 @@ const readQuestion = (input: z.infer<typeof questionInputSchema>): Parsed<Questi
     ]),
   ].find(Boolean);
   if (long) return { error: long };
-  const recommended = cleanLine(input.recommended);
+  const recommended = selected || cleanLine(input.recommended);
+  if (recommended && fields.options?.some((option) => option.recommended === false && cleanLine(option.label) === recommended)) {
+    return { error: `${name}: conflicting recommended option` };
+  }
   if (recommended && !options.has(recommended)) return { error: `${name}: recommended must be one of its option labels, word for word: "${recommended.slice(0, 40)}"` };
   const sessionId = cleanLine(input.sessionId);
   const value: Omit<LeadQuestion, 'at'> = { id: input.id, title, about, question, options: [...options.values()] };
@@ -259,16 +294,33 @@ const readQuestion = (input: z.infer<typeof questionInputSchema>): Parsed<Questi
   return { value };
 };
 
-const readTrack = (input: z.infer<typeof trackInputSchema>): Parsed<TrackChange> => {
-  if ('close' in input) return { value: input };
-  const title = cleanLine(input.title);
-  const line = cleanLine(input.line);
-  if (!title) return { error: `Track ${input.id} has no title: name the work in plain words` };
+const readTrack = (patch: z.infer<typeof trackInputSchema>, context?: DigestContext): Parsed<TrackChange> => {
+  const { create, close, reopen, ref, id: key, ...fields } = patch;
+  if ((ref !== undefined && (key !== undefined || create)) || Number(!!close) + Number(!!create) + Number(!!reopen) > 1) {
+    return { error: 'Choose one track and one action: create, update, close or reopen' };
+  }
+  const id = ref !== undefined ? context?.resolve(ref) : key ?? (create ? randomUUID() : undefined);
+  if (!id) return { error: 'Use ref or id to update a track, or create:true to add one' };
+  const open = context?.digest?.tracks.find((track) => track.id === id);
+  const existing = open ?? context?.records.get(id);
+  if (create && existing) return { error: `Track ${id} already exists. Use ref or id to update it` };
+  if (reopen && (!existing || open)) return { error: `Track ${id} is not closed` };
+  if (close) {
+    const closed = finish.safeParse({ id, close, ...fields });
+    return closed.success ? { value: closed.data } : { error: `Invalid changes when closing track ${id}` };
+  }
+  if (context && !create && !existing) return { error: `There is no track ${id}. To add one, use create:true` };
+  if (existing && !open && !reopen) return { error: `Track ${id} is closed. Use reopen:true to resume it` };
+  if (!create && !reopen && !Object.keys(fields).length) return { error: `Track ${id} has no changes` };
+  const input = withStoredLinks({ id, ...fields });
+  const title = input.title === undefined ? existing?.title : cleanLine(input.title);
+  const line = input.line === undefined ? existing?.line : cleanLine(input.line);
+  if (title === undefined || (!title && (input.title !== undefined || !existing))) return { error: `Track ${input.id} has no title: name the work in plain words` };
   if (!line) return { error: `Track ${input.id} has no line: one plain line saying where it stands` };
   const long = overLimit(`The title of track ${input.id}`, title, DIGEST_LIMITS.trackTitle) ?? overLimit(`The line of track ${input.id}`, line, DIGEST_LIMITS.trackLine);
   if (long) return { error: long };
   const sessionId = cleanLine(input.sessionId);
-  const value: LeadTrack = { id: input.id, title, line };
+  const value: LeadTrack = { id, title, line };
   if (input.goal) value.goal = input.goal;
   if (input.assignmentIds) value.assignmentIds = input.assignmentIds;
   if (input.reportIds) value.reportIds = input.reportIds;
@@ -276,10 +328,11 @@ const readTrack = (input: z.infer<typeof trackInputSchema>): Parsed<TrackChange>
   if (input.poolIds) value.poolIds = input.poolIds;
   if (input.results) value.results = input.results;
   if (sessionId) value.sessionId = sessionId;
+  if (input.sessionId !== undefined && !sessionId) return { error: `Track ${id} needs a session id` };
   return { value };
 };
 
-const readChanges = <Input extends { id: string }, Change extends { id: string }>(
+const readChanges = <Input, Change extends { id: string }>(
   value: SectionInput,
   schema: z.ZodType<Input>,
   read: (input: Input) => Parsed<Change>,
@@ -289,11 +342,11 @@ const readChanges = <Input extends { id: string }, Change extends { id: string }
   if (!list.success) return { error: invalidListMessage };
   const changes: Change[] = [];
   for (const input of list.data) {
-    const id = invalidId(input.id);
-    if (id) return { error: id };
-    if (changes.some((change) => change.id === input.id)) return { error: `The id ${input.id} is named twice in one call` };
     const change = read(input);
     if ('error' in change) return change;
+    const id = invalidId(change.value.id);
+    if (id) return { error: id };
+    if (changes.some((other) => other.id === change.value.id)) return { error: `The id ${change.value.id} is named twice in one call` };
     changes.push(change.value);
   }
   return { value: changes };
@@ -306,10 +359,10 @@ export interface DigestChanges {
   suggestions: string[] | null;
 }
 
-export const parseDigestInput = (input: DigestInput): { changes: DigestChanges } | { error: string } => {
-  const questions = readChanges(input.questions, questionInputSchema, readQuestion, 'questions is a list of { id, title, about, question, options: [{ label, effect }], recommended, sessionId } or { id, close: true }');
+export const parseDigestInput = (input: DigestInput, context?: DigestContext): { changes: DigestChanges } | { error: string } => {
+  const questions = readChanges(input.questions, questionInputSchema, (patch) => readQuestion(patch, context), 'Use create:true to add a question or id to edit or close one');
   if ('error' in questions) return questions;
-  const tracks = readChanges(input.tracks, trackInputSchema, readTrack, 'tracks is a list of { id, title, line, sessionId } or { id, close: true }');
+  const tracks = readChanges(input.tracks, trackInputSchema, (patch) => readTrack(patch, context), 'Use create:true, title and line to add a track or ref or id to edit one');
   if ('error' in tracks) return tracks;
   const news = readLines(input.news, 'news', DIGEST_LIMITS.newsLine);
   if ('error' in news) return news;
@@ -341,8 +394,13 @@ const sameCard = (left: Omit<LeadQuestion, 'at'>, right: Omit<LeadQuestion, 'at'
   && left.options.every((option, index) => option.label === right.options[index]?.label && option.effect === right.options[index]?.effect)
 );
 
+const restoredTrack = (prior?: LeadTrack) => prior && trackSchema.parse({
+  ...prior, assignmentIds: prior.assignmentIds?.slice(-200), reportIds: prior.reportIds?.slice(-200),
+  sessionIds: prior.sessionIds?.slice(-200), poolIds: prior.poolIds?.slice(-64), results: prior.results?.slice(-20),
+});
+
 export const applyDigestChanges = (lead: Pick<Lead, 'digest' | 'answered' | 'dismissed'>, changes: DigestChanges, at: number,
-  messageId?: string, pending?: ReadonlySet<string>): AppliedDigest | { error: string } => {
+  messageId?: string, pending?: ReadonlySet<string>, records?: ReadonlyMap<string, LeadTrack>): AppliedDigest | { error: string } => {
   const stored = lead.digest;
   const isAnswered = answeredTest(lead);
   let questions = stored?.questions ?? [];
@@ -375,7 +433,8 @@ export const applyDigestChanges = (lead: Pick<Lead, 'digest' | 'answered' | 'dis
   let tracks = stored?.tracks ?? [];
   for (const change of changes.tracks) {
     if (!('close' in change)) {
-      tracks = withChange(tracks, change);
+      const previous = tracks.find(({ id }) => id === change.id) ?? restoredTrack(records?.get(change.id));
+      tracks = withChange(tracks, { ...previous, ...change });
       continue;
     }
     if (!tracks.some(({ id }) => id === change.id)) return { error: `There is no track ${change.id}. Tracks in the digest: ${openIds(tracks)}` };

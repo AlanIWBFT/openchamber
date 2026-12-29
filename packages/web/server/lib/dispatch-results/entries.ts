@@ -11,6 +11,15 @@ export const timeSchema = z.number().finite().nonnegative();
 
 export const afterIdleSchema = z.string().min(1).nullable();
 
+const outgoing = z.object({
+  text: z.string(),
+  description: z.string(),
+  metadata: z.object({
+    source: z.literal(DISPATCH_RESULT_SOURCE), sessionID: z.string(), assignment: assignmentSchema.optional(), state: z.enum(['completed', 'error', 'cancelled']),
+    status: z.enum(REPORT_STATES).optional(), title: z.string().optional(), wakesLead: z.literal(true).optional(), wait: waitNoteSchema.optional(), summaryChars: z.number().int().positive().optional(),
+  }),
+});
+
 const entrySchema = z.object({
   id: z.string().min(1),
   parentSessionId: sessionIdSchema,
@@ -27,26 +36,51 @@ const entrySchema = z.object({
   followFrom: afterIdleSchema.optional(),
   awaitingTurn: z.literal(true).optional(),
   targetIdleId: z.string().min(1).optional(),
-  held: z.object({ since: timeSchema, bodies: z.array(z.string()).min(1), asked: z.literal(true).optional() }).optional(),
+  held: z.object({ since: timeSchema, bodies: z.array(z.string()).min(1), asked: z.literal(true).optional(), assignment: assignmentSchema.optional() }).optional(),
   watching: z.literal(true).optional(),
   remoteOwner: remoteEntryOwnerSchema.optional(),
   closing: z.literal(true).optional(),
   lastMessage: z.literal(true).optional(),
   chosenByAuto: z.literal(true).optional(),
-  outgoing: z.object({
-    text: z.string(),
-    description: z.string(),
-    metadata: z.object({
-      source: z.literal(DISPATCH_RESULT_SOURCE), sessionID: z.string(), assignment: assignmentSchema.optional(), state: z.enum(['completed', 'error', 'cancelled']),
-      status: z.enum(REPORT_STATES).optional(), title: z.string().optional(), wakesLead: z.literal(true).optional(), wait: waitNoteSchema.optional(), summaryChars: z.number().int().positive().optional(),
-    }),
-  }).optional(),
+  outgoing: outgoing.optional(),
+  deliveryOnly: z.literal(true).optional(),
+  deferred: z.array(z.object({ messageId: messageIdSchema, reportId: messageIdSchema.optional(), outgoing })).optional(),
   ...statusEntryFields,
 });
 
 export const storedFileSchema = z.object({ entries: z.array(z.unknown()) });
 
 export type DispatchEntry = z.infer<typeof entrySchema>;
+
+export function createDispatchEntries() {
+  const entries = new Map<string, DispatchEntry>();
+  const allFor = (sessionId: string) => Array.from(entries.values()).filter(entry => entry.sessionId === sessionId);
+  const pendingFor = (sessionId: string) => allFor(sessionId).filter(entry => !entry.deliveryOnly);
+  const retire = (entry: DispatchEntry, parentGone = false) => {
+    const { id, sessionId, parentSessionId, dispatchedAt, chosenByAuto, deferred } = entry;
+    if (entries.get(id) !== entry) return;
+    if (parentGone || !deferred?.length) entries.delete(id);
+    else entries.set(id, { id, sessionId, parentSessionId, dispatchedAt, ...(chosenByAuto && { chosenByAuto }), deliveryOnly: true, deferred });
+  };
+  return { entries, allFor, pendingFor, retire };
+}
+
+export function advanceFollower(entry: DispatchEntry, cursor: string) {
+  entry.afterIdleId = cursor;
+  delete entry.messageId;
+  delete entry.reportId;
+  delete entry.targetIdleId;
+  delete entry.held;
+  delete entry.outgoing;
+  delete entry.silent;
+}
+
+export function deferContinuation(entry: DispatchEntry) {
+  const { messageId, reportId, outgoing, targetIdleId } = entry;
+  if (!messageId || !outgoing || !targetIdleId || !entry.silent) throw new Error('Missing quiet continuation');
+  (entry.deferred ??= []).push({ messageId, ...(reportId && { reportId }), outgoing });
+  advanceFollower(entry, targetIdleId);
+}
 
 export function restoreEntries(stored: z.infer<typeof storedFileSchema>) {
   const saved = stored.entries.map((entry) => entrySchema.safeParse(entry).data).filter((entry) => entry !== undefined);

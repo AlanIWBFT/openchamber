@@ -5,14 +5,16 @@ export interface ActionDefinition {
   description: string;
 }
 
-export const multiActionSchema = (definitions: readonly ActionDefinition[]) => {
+export const multiActionSchema = (definitions: readonly ActionDefinition[], control = false) => {
   const actions = definitions.map((entry) => entry.action);
   const aliases = bareActionAliases(actions);
   return {
     property: {
       type: 'string',
       enum: [...actions, ...Object.keys(aliases)],
-      description: `OpenChamber action to perform (${definitions.map((entry) => `${entry.action}: ${entry.description}`).join('; ')})`,
+      description: control
+        ? 'For fields and an example call {action:"help",parameters:{topic:"session.send"}} with any full action name. Use session.markDone only on the user’s word. Only all:true stops all waits or watches.'
+        : `OpenChamber action to perform (${definitions.map((entry) => `${entry.action}: ${entry.description}`).join('; ')})`,
     },
     required: ['action'],
     normalize: String.raw`        const actionAliases = ${JSON.stringify(aliases)}

@@ -18,6 +18,13 @@ export interface ControlOptions {
   startedByExtension?: string;
   secretRunAuthorized?: boolean;
   boardToolAuthorized?: boolean;
+  controlToolAuthorized?: boolean;
+  recheckSessionTarget?: (((agent?: string | null) => Promise<void>) & {
+    membership?: { owner: string; check: () => void };
+    startSelection?: () => void;
+  }) | undefined;
+  onDispatchReceipt?: (<T>(result: T, stage?: 'index-failed') => void) | undefined;
+  onDispatchMember?: ((sessionId: string) => void) | undefined;
   onAccepted?: () => void;
   hubCaller?: HubCaller;
   hubStanding?: () => Promise<HubStanding>;
@@ -44,6 +51,7 @@ export type WaitingRequest =
 export type PublicSessionStatus = { type: 'idle' | 'busy' } | { type: 'waiting'; waitingOn: WaitingRequest[] };
 
 export interface SessionActionResult {
+  ref?: number;
   sessionId: string;
   directory: string;
   projectId?: string;
@@ -103,6 +111,28 @@ export interface SessionPayload {
 }
 
 export interface ControlInput {
+  operation?: unknown;
+  filterAction?: unknown;
+  raw?: unknown;
+  member?: unknown;
+  replyTo?: unknown;
+  channel?: unknown;
+  description?: unknown;
+  author?: unknown;
+  after?: unknown;
+  snapshot?: unknown;
+  threadId?: unknown;
+  postId?: unknown;
+  requestId?: unknown;
+  mentions?: unknown;
+  quote?: unknown;
+  corrects?: unknown;
+  ack?: unknown;
+  close?: unknown;
+  squadRef?: unknown;
+  squadName?: unknown;
+  knowledge?: unknown;
+  attempt?: unknown;
   independentReview?: unknown;
   boardId?: unknown;
   board?: unknown;

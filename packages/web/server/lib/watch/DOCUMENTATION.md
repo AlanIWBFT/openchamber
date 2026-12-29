@@ -9,6 +9,29 @@ newest first; no client reads it today. The agent reads oldest first. A cursor
 continues in that direction, exclusive of the last returned sequence. `hasMore` covers both
 the record limit and the page text budget. A single large report remains whole.
 
+`watch.start` and `watch.list` return a session-local `ref` for each subscription.
+`watch.stop` takes exactly one of `watchId`, a positive integer `ref`, or `all: true`.
+With no target it returns the caller's choices in `error.candidates`. Blank and
+conflicting selectors fail. A number identifies one revision. Replacing a watch
+keeps its ID and retires its number. Resolution and removal share a transaction.
+
+With no parameters, a managed `watch.read` checks the calling assistant message
+against the owner's descending OpenCode transcript. The current turn must have
+one input: a Watch synthetic message whose ID, metadata and stored batch agree.
+The scan stops at the previous idle boundary or the start of history and can
+cross a compaction. OpenCode returns a cursor on every nonempty page, so only
+an empty page confirms the start of history. The scan covers up to eight
+32-message pages in five seconds. Multiple inputs, a stale assistant, missing context or an
+incomplete scan leave the ordinary chronological read intact. There is no
+selection by recency. A bound page returns `batchId`; pass it with `cursor`
+to continue. Use `cursor: "0"` for explicit history.
+
+The agent can add `direction` (a Lead track number, including closed tracks)
+or `member` (a direct local child's session number). Direction matches the
+report IDs attributed by Lead, including historical assignments. Member reads
+exclude remote reports even when session IDs coincide. The filters intersect
+before pagination. An empty match stays empty; unknown numbers fail.
+
 `watch.read` and the HTTP route combine optional `watchId`, `batchId` and
 `reportId` filters within the owner before pagination. Keep the same filters
 when continuing. Reports are full by default. With `compact: true`, a routine
@@ -33,7 +56,7 @@ workflow triggers or squad notifications.
 - A lead check that cannot answer fails the admission, which the sender retries.
   It waits for the session index, then reads the session's own metadata if the
   index failed, so a report right after a restart is not taken for one of an
-  ordinary session.
+  ordinary session. Watch passes that same result to Lead when recording the report.
 - A child-specific group wins over a catch-all. The newest matching
   registration wins within each scope. Quota watches are independent.
 - Failures, cancellations, decisions and `wakesLead` go through the original

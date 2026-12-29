@@ -54,6 +54,7 @@ async function exercise(check) {
     const create = async tasks => {
       const result = await runtime.executeAction('squad.create', { squad: {
         approvedModels: ['fixture/model'], goal: 'Audit', limit: 4,
+        resources: ['checkout', 'tree', 'compiler', 'device'].map(name => ({ name })),
         roles: [{ name: 'remote', model: 'fixture/model', target: { kind: 'node', node: nodeId } }],
         tasks: tasks.map(task => ({ brief: 'Check', ...task })),
       } }, 'owner');

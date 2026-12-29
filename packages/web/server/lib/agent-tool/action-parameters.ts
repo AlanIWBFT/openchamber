@@ -1,6 +1,7 @@
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import { squadActions } from '../pools/actions.js';
-import { boardActions, obsoleteGroupError } from '../boards/actions.js';
+import { boardActionFields, obsoleteGroupError } from '../boards/actions.js';
+import { squadFields } from '../openchamber-control/squad-input.js';
 import { SCHEDULE_PARAMETER_NAMES } from './schedule-parameters.js';
 
 export const LINK_PARAMETER = {
@@ -17,7 +18,7 @@ export const LINK_PARAMETER = {
 
 const project = ['projectId', 'directory'];
 const session = [...project, 'sessionId'];
-const dispatch = ['prompt', 'model', 'agent', 'variant', 'goal', 'goalTokenBudget', 'returnResult', 'directionId'];
+const dispatch = ['prompt', 'model', 'agent', 'variant', 'goal', 'goalTokenBudget', 'returnResult', 'directionId', 'direction'];
 const checkout = ['worktree', 'branch', 'startRef', 'existingBranch', 'folder'];
 const task = [...project, 'taskId', 'target'];
 const target = ['ref', 'selector'];
@@ -26,37 +27,40 @@ const browser = ['tabId', 'dialog'];
 export const SECRET_RUN_FIELDS = ['program', 'args', 'reason', 'inputs', 'timeoutMs'];
 
 export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
-  ...Object.fromEntries(boardActions.map(({ action }) => [action, ['board.list', 'board.create'].includes(action) ? ['board'] : ['boardId', 'board']])),
-  ...Object.fromEntries(squadActions.map(({ action }) => [action, action === 'squad.list' ? [] : action === 'squad.create' ? ['squad'] : ['squadId', 'squad']])),
+  ...boardActionFields,
+  ...Object.fromEntries(squadActions.map(({ action }) => [action, squadFields(action)])),
+  help: ['topic'],
+  'operation.list': ['filterAction', 'state', 'limit', 'before'],
+  'operation.read': ['operation', 'raw'],
   'projects.list': ['target'],
   'models.list': ['target'],
   'models.search': ['directory', 'query', 'provider', 'all', 'limit', 'offset', 'target'],
   'machines.list': [],
   'session.list': [...project, 'limit', 'all', 'query', 'inWork', 'busy', 'mine', 'peers', 'leads', 'children', 'withStatus', 'target'],
-  'session.archive': ['sessionId'],
-  'session.interrupt': ['sessionId'],
+  'session.archive': ['sessionId', 'to'],
+  'session.interrupt': ['sessionId', 'to'],
   'session.markDone': ['sessionId'],
   'session.track': ['sessionId'],
   'session.create': [...project, ...dispatch, ...checkout, 'title', 'setUpstream', 'pullRequest', 'ownWork', 'lead', 'target', 'boardId', 'independentReview'],
-  'session.send': [...session, ...dispatch],
+  'session.send': [...session, ...dispatch, 'to', 'boardId'],
   'session.fork': [...session, ...dispatch, 'messageId', 'ownWork', 'boardId'],
-  'session.status': session,
-  'session.messages': [...session, 'lastAssistant', 'all', 'last', 'limit', 'role'],
+  'session.status': [...session, 'to'],
+  'session.messages': [...session, 'to', 'lastAssistant', 'all', 'last', 'limit', 'role'],
   'session.moveToWorktree': [...session, ...checkout, 'carry'],
   'session.link': [...session, 'link', 'url', 'title', 'kind', 'identifier'],
   'session.unlink': [...session, 'link', 'url', 'title', 'kind', 'identifier'],
   'wait.list': [],
   'watch.start': ['watchId', 'mode', 'childIds', 'minutes', 'providerId', 'window', 'remainingPercent', 'reset'],
   'watch.list': [],
-  'watch.read': ['watchId', 'batchId', 'reportId', 'compact', 'cursor', 'limit'],
-  'watch.stop': ['watchId'],
+  'watch.read': ['watchId', 'batchId', 'reportId', 'compact', 'cursor', 'limit', 'member', 'direction'],
+  'watch.stop': ['watchId', 'ref', 'all'],
   'wait.start': ['source', 'args'],
-  'wait.stop': ['waitId', 'url'],
+  'wait.stop': ['waitId', 'url', 'ref', 'all'],
   'work.name': ['sessionId', 'title', 'branch'],
-  'lead.brief': [...session, 'brief', 'edits', 'strands'],
+  'lead.brief': [...session, 'brief', 'edits', 'strands', 'direction', 'text', 'close'],
   'lead.publish': [],
   'lead.team': ['compact'],
-  'lead.decisions': [...session, 'topic', 'decision', 'reason', 'supersedes', 'directionId', 'before'],
+  'lead.decisions': [...session, 'topic', 'decision', 'reason', 'supersedes', 'directionId', 'direction', 'before'],
   'lead.digest': [...session, 'questions', 'tracks', 'news', 'suggestions'],
   'file.open': ['path', 'directory'],
   'folder.list': project,

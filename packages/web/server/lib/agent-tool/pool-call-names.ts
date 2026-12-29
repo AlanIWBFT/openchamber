@@ -1,4 +1,5 @@
 import type { ControlInput } from '../openchamber-control/contracts.js';
+import { SQUAD_ARTIFACT_HOOK } from '../pools/artifacts.js';
 import { asNonEmptyString, isRecord, isString } from '../shared/guards.js';
 
 interface AgentCall extends ControlInput {
@@ -10,15 +11,30 @@ type Guards = Pick<typeof import('../shared/guards.js'), 'isRecord' | 'isString'
 
 export function withSquadNames(call: AgentCall, guards: Guards): AgentCall {
   const action = guards.isString(call.action) ? call.action.trim() : '';
-  const renameLinks = (json: string) => json.replace(/"poolIds"(?=\s*:)/g, '"squadIds"');
   const squadFields = ({ pool, poolId, ...rest }: AgentCall): AgentCall => {
-    if (pool !== undefined) rest.squad = pool;
-    if (poolId !== undefined) rest.squadId = poolId;
+    if (pool !== undefined) {
+      if (rest.squad !== undefined) return { ...rest, pool, poolId };
+      rest.squad = pool;
+    }
+    if (poolId !== undefined) {
+      if (rest.squadId !== undefined) return { ...rest, poolId };
+      rest.squadId = poolId;
+    }
     return rest;
   };
   const digestFields = (fields: AgentCall): AgentCall => {
     if (!fields.tracks) return fields;
-    return { ...fields, tracks: guards.isString(fields.tracks) ? renameLinks(fields.tracks) : JSON.parse(renameLinks(JSON.stringify(fields.tracks))) };
+    let rows = fields.tracks;
+    if (guards.isString(rows)) {
+      try { rows = JSON.parse(rows); } catch { return fields; }
+    }
+    if (!Array.isArray(rows)) return fields;
+    const tracks = rows.map(row => {
+      if (!guards.isRecord(row) || !Object.hasOwn(row, 'poolIds') || Object.hasOwn(row, 'squadIds')) return row;
+      const { poolIds, ...track } = row;
+      return { ...track, squadIds: poolIds };
+    });
+    return { ...fields, tracks: guards.isString(fields.tracks) ? JSON.stringify(tracks) : tracks };
   };
   const rename = /^(?:pool|squad)\./.test(action) ? squadFields : action === 'lead.digest' ? digestFields : null;
   if (!rename) return call;
@@ -39,6 +55,7 @@ const renamePoolCall = (event) => {
 `;
 export const POOL_CALL_NAMES_HOOK = `
     if (ctx.tool.hook) await ctx.tool.hook("execute.before", async (event) => {
+      ${SQUAD_ARTIFACT_HOOK}
       if (event.tool !== "opencode_worktree_remove") return renamePoolCall(event)
       const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => null)
       const link = (session?.data ?? session)?.metadata?.openchamber

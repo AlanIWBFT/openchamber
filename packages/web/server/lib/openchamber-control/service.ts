@@ -4,7 +4,10 @@ import nodeFsPromises from 'node:fs/promises';
 import { OpenCode } from '@opencode/client';
 import { OpenChamberControlError, asControlError, controlErrorFields } from './error.js';
 import { assertSessionActionExistingBranch } from './existing-branch.js';
-import { checkDispatchFlags, dispatchPayload, dispatchSessions, resolveOwnFork } from './dispatch-flags.js';
+import { checkDispatchFlags, dispatchPayload, dispatchSessions } from './dispatch-flags.js';
+import { assertSingleScope, createControlEntry, prepareSend } from './control-entry.js';
+import { openLocalRefs } from './local-refs.js';
+import { squadInput } from './squad-input.js';
 import { OPENCHAMBER_ALL_ACTIONS, OPENCHAMBER_KNOWLEDGE_ACTIONS } from './actions.js';
 import { writeScreenshot } from './screenshots.js';
 import { createProjectKnowledgeActions } from './project-knowledge.js';
@@ -19,8 +22,7 @@ import { createModelSearch, modelPreferences } from './model-search.js';
 import { createRemoteChildren, NOT_REMOTE, type MachineWork } from './remote-children.js';
 import { HOLDER_AGENT_ACTIONS, TARGETED_AGENT_ACTIONS } from '../nodes/agent-actions.js';
 import { createAgentToolGate } from './agent-tool-gate.js';
-import { usesBoard, type Boards } from '../boards/runtime.js';
-import { obsoleteGroupError } from '../boards/actions.js';
+import type { Boards } from '../boards/runtime.js';
 import { createWaitingOn } from './waiting-on.js';
 import { createWorkNamer } from '../openchamber-sessions/work-naming.js';
 import { CHATS_SCOPE_PUBLIC_ID } from '../scheduled-tasks/chats-scope.js';
@@ -31,7 +33,7 @@ import { interruptChild } from './interrupt-child.js';
 import { listedSession } from './listed-session.js';
 import { isPinnedMetadata, userStatePatch } from '../session-work/state.js';
 import { z } from 'zod';
-import { withAssignment, type AssignmentActions } from './assignment.js';
+import type { AssignmentActions } from './assignment.js';
 import { resolveUploadFiles, UploadRefusedError } from '../browser-control/uploads.js';
 import type { SessionInfo, PermissionReplyInput, SessionFormCancelInput, FormInfo } from '@opencode/client';
 import { sessionMessages } from './session-message-projection.js';
@@ -60,7 +62,7 @@ import type { ListedSessionRecord } from './listed-session.js';
 import type { BrowserControlParameters } from '../browser-control/broker.js';
 import type { createAgentMemoryActions } from '../agent-memory/actions.js';
 import type { createWorkflowRuntime } from '../workflows/runtime.js';
-import { createWorkerGate, type SquadControl } from './squad-worker.js';
+import type { SquadControl } from './squad-worker.js';
 import type { SessionFoldersStore } from '../session-folders/store.js';
 import { createSessionFolderActions, type SessionFolderActionsDependencies } from './session-folders.js';
 import { buildScheduledTask, patchScheduledTask, type ControlTask } from './schedule-input.js';
@@ -84,6 +86,7 @@ interface ControlSettings {
 }
 
 export interface ControlDependencies {
+  dataDir?: string;
   readSettingsFromDiskMigrated: () => Promise<ControlSettings | null>;
   sanitizeProjects: (projects: ControlSettings['projects']) => { id: string; path: string; label?: string }[];
   buildOpenCodeUrl: (route: string, query: string) => string | URL;
@@ -279,12 +282,6 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       : configured;
   };
 
-  const assertSingleScope = (input: ControlInput) => {
-    if (asNonEmptyString(input.projectId) && asNonEmptyString(input.directory)) {
-      throw new OpenChamberControlError('Provide only one of projectId or directory', 400);
-    }
-  };
-
   const resolveReadDirectory = async (input: ControlInput, contextDirectory: ControlInput['directory']) => {
     assertSingleScope(input);
     const projectID = asNonEmptyString(input.projectId);
@@ -362,7 +359,9 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const workMembership = createWorkMembership({ chatRoots });
   const readSessionWorkSettings = async () => readWorkSettings(await readSettingsFromDiskMigrated().catch(() => null));
 
+  const localRefs = dependencies.dataDir ? openLocalRefs(dependencies.dataDir) : undefined;
   const ownSessions = createSessionListing({
+    ...(localRefs && { localRefs }), ...(dependencies.boards && { boards: dependencies.boards }),
     assertSingleScope,
     resolveReadDirectory,
     readSessionWorkSettings,
@@ -432,7 +431,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         detail = null;
       }
       const direct = asNonEmptyString(detail?.location?.directory) || asNonEmptyString(detail?.directory);
-      if (direct) return direct;
+      if (detail?.id === sessionID && direct) return direct;
 
       const seenCursors = new Set();
       let cursor;
@@ -586,7 +585,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (!sessionID) throw new OpenChamberControlError('sessionId is required', 400);
       if (action === 'session.send') {
         const runningBefore = await waits.runningBeforePrompt(sessionID);
-        const prepare = boards && parentSessionID ? (owned: boolean) => boards.dispatch(action, input, options, owned) : undefined;
+        const prepare = parentSessionID && prepareSend(boards, input, options);
         const { resumedOwnWork, ...sent } = parentSessionID
           ? await sessionService.send(sessionID, payload, parentSessionID, ...(prepare ? [prepare] : []))
           : await sessionService.send(sessionID, payload);
@@ -598,7 +597,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         result = ownWork ? await sessionService.forkOwnWork(sessionID, payload, ...(placement?.grantBoard ? [placement.grantBoard] : [])) : await sessionService.fork(sessionID, payload);
       }
     }
-    const publicResult = publicSessionResult(result, input, Boolean(delivery));
+    const publicResult = await ownSessions.withRef(action, input, options, publicSessionResult(result, input, Boolean(delivery)));
     if (delivery) return { ...publicResult, resultDelivery: await scheduleResultDelivery(result, delivery, startedAt, placement?.chosenByAuto) };
     if (action === 'session.send' && parentSessionID) await resultReturns.noteParentMessage(result, parentSessionID, startedAt);
     if (input.wait !== true) return publicResult;
@@ -823,26 +822,8 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     now,
   });
 
-  const worker = createWorkerGate(poolRuntime);
-  const execute = async (action: string, input: ControlInput = {}, contextDirectory?: ControlInput['directory'], options: ControlOptions = {}) => {
-    await worker.assertAllowed(action, options);
-    if ('workGroup' in input) throw new OpenChamberControlError(obsoleteGroupError, 400);
-    let placement: SessionCreateOptions | undefined;
-    if (usesBoard(action, input)) {
-      if (!dependencies.boards) throw new OpenChamberControlError('Local boards are unavailable', 403);
-      const prepared = await dependencies.boards.prepare(action, input, options);
-      if ('result' in prepared) return prepared.result;
-      if (prepared.grantBoard) placement = { grantBoard: prepared.grantBoard };
-    }
-    if (action === 'session.fork' && input.ownWork === true) {
-      const local = await resolveOwnFork(input, options.hubCaller ? undefined : options.contextSessionId, readSession);
-      return withAssignment(action, local, options, leadActions, now, () => executeHere(action, local, local.directory, options, placement));
-    }
-    return withAssignment(action, input, options, leadActions, now, async () => machineWork && !options.hubCaller
-      ? machineWork.route(action, input, contextDirectory, options, (next = input, chosenByAuto, bindLocalSlot) =>
-        executeHere(action, next, contextDirectory, options, chosenByAuto ? { chosenByAuto, bindLocalSlot } : placement))
-      : executeHere(action, input, contextDirectory, options, placement));
-  };
+  const entry = createControlEntry({ ...dependencies, sessions: ownSessions, getClient, isHiddenSession, now });
+  const { worker } = entry;
 
   const agentTools = createAgentToolGate(dependencies);
   const executeHere = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, placement?: SessionCreateOptions) => {
@@ -887,7 +868,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (action === 'report.send' && options.contextPoolFence) return await worker.report(input, options);
       if (action.startsWith('squad.')) {
         if (!poolRuntime) throw new OpenChamberControlError('Squads are unavailable on this server', 503);
-        return poolRuntime.executeAction(action, { ...input, poolFence: options.contextPoolFence }, asNonEmptyString(options.contextSessionId));
+        return await worker.squad(action, squadInput(action, input), options);
       }
       if (action.startsWith('workflow.')) {
         if (!workflowRuntime) throw new OpenChamberControlError('Workflows are not available on this server', 503);
@@ -1001,12 +982,12 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         if (!watchRuntime) throw new OpenChamberControlError('Watch is unavailable on this server', 503);
         const owner = asNonEmptyString(options.contextSessionId);
         if (!owner || options.hubCaller) throw new OpenChamberControlError('Use Watch from the session receiving the reports', 400);
-        return await watchRuntime.execute(owner, action, { ...input });
+        return await watchRuntime.execute(owner, action, { ...input }, options);
       }
       if (action === 'pr.watch' || action === 'pr.unwatch' || action === 'wait.list' || action === 'wait.start' || action === 'wait.stop') {
         const sessionID = asNonEmptyString(options.contextSessionId) || '';
         const resolveDirectory = async () => (await resolveSessionDirectory(sessionID)) || asNonEmptyString(contextDirectory);
-        return dispatchWait({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory });
+        return dispatchWait({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory, ...(localRefs && { localRefs }) });
       }
       if (action === 'work.name') {
         if (!workNamer) throw new OpenChamberControlError('Naming tasks is not available on this server', 503);
@@ -1059,7 +1040,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         return setWorkState(input, options.contextSessionId, action === 'session.track' ? 'open' : 'done');
       }
       if (action === 'session.interrupt') return await interruptChild(input, options, { sessionClient, sessionService, isHiddenSession, assertSessionExists, activeSessions });
-      if (action === 'session.list' || action === 'session.archive' || action === 'report.send') return ownSessions.execute(action, input, contextDirectory, options.contextSessionId);
+      if (action === 'session.list' || action === 'session.archive' || action === 'report.send') return ownSessions.execute(action, input, contextDirectory, options);
       if (action.startsWith('lead.')) {
         if (!leadActions) throw new OpenChamberControlError('Leads are not available on this server', 503);
         return leadActions.execute(action, input, asNonEmptyString(options.contextSessionId), options.contextMessageId, options.contextWindow);
@@ -1084,7 +1065,9 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
               session: listedSession(record, work.enabled ? { membership: workMembership, pinnedInWork: work.pinnedInWork, doneHint: work.doneHint } : null),
             };
           }
-          return { sessionId: sessionID, directory: sessionDirectory, sessionStatus: await sessionStatus(client, sessionID) } satisfies SessionStatusResult;
+          const status = await sessionStatus(client, sessionID);
+          await options.recheckSessionTarget?.();
+          return { sessionId: sessionID, directory: sessionDirectory, sessionStatus: status } satisfies SessionStatusResult;
         }
         if (!directory) throw new OpenChamberControlError('directory is required', 400);
         if (action === 'session.messages') {
@@ -1099,7 +1082,9 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
             ? await waitForIdle({ client, sessionID, directory, timeoutMs: normalizeWaitTimeoutMs(input.timeout), requireActivity: false, startedAt: now(), signal: options.signal })
             : await sessionStatus(client, sessionID);
           const limit = input.all === true ? undefined : (last ? 1 : positiveInteger(input.limit, 10, 'limit'));
-          return { sessionId: sessionID, directory, role, sessionStatus: currentStatus, messages: await sessionMessages(client, sessionID, role, limit, options.signal) } satisfies SessionMessagesResult;
+          const messages = await sessionMessages(client, sessionID, role, limit, options.signal);
+          await options.recheckSessionTarget?.();
+          return { sessionId: sessionID, directory, role, sessionStatus: currentStatus, messages } satisfies SessionMessagesResult;
         }
       }
       throw new OpenChamberControlError(`Unsupported OpenChamber action: ${action || 'missing'}`, 400);
@@ -1121,7 +1106,9 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     }
   };
   return {
-    execute,
+    execute: (action: string, input: ControlInput = {}, directory?: ControlInput['directory'], options: ControlOptions = {}) => entry.execute(action, input, directory, options, executeHere),
+    close() { entry.close(); localRefs?.close(); },
+    operationRecovery: entry.operationRecovery,
     assertWorkerAction: worker.assertAllowed,
     resolveSessionDirectory,
     answerPage,

@@ -8,9 +8,16 @@ the `openchamber` tool's `wait.start` with a source (`<extension id>/<wait id>`)
 and arguments, then ends its turn: the call only subscribes. This module keeps
 the wait, asks the service at `/waits/check` on the type's interval whether it
 fired, and wakes the session with one synthetic message when it did. A
-`complete` answer removes the wait without a message. `wait.stop` ends one or
-every wait of the calling session, and
-`wait.list` names the session's waits and every source it may start one on.
+`complete` answer removes the wait without a message. `wait.list` names the
+session's waits and every source it may start one on. `wait.start` and
+`wait.list` add a local `ref` to each wait. If the number store is unavailable,
+the agent still receives its saved wait ID or PR URL. Timer, script and extension numbers
+identify a saved wait ID. A PR number identifies one start of that wait.
+`wait.stop` takes exactly one `waitId`, PR `url`, positive integer `ref` or
+`all: true`. Only the last ends every wait of the calling session. Missing
+targets return `error.candidates` without arguments or script bodies. Blank,
+conflicting and stale targets fail. Internal cleanup and the user's HTTP stop
+keep their own selection rules.
 A stopped wait whose type asked to hear about stops tells its service once,
 after the removal is saved (`/waits/stop`).
 
@@ -383,6 +390,5 @@ fired-wake footer say to start another wait only for something still pending
 that will not wake the session itself, and the shared session guidance names
 background subagents and `ownWork` sessions at the wait instruction itself. The
 timer reply arrives when the timer already runs, so it names the new wait's
-`waitId` for `wait.stop` in case the timer only watches such a child; without
-the id the agent would stop every wait of the session. A child report leaves
+`waitId` for `wait.stop` in case the timer only watches such a child. A child report leaves
 running timers in place; they may be waiting on an independent event.

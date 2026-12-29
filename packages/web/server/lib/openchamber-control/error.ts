@@ -11,6 +11,8 @@ export interface ControlErrorDetails {
   directory?: unknown;
   goalConfigured?: unknown;
   code?: unknown;
+  candidates?: unknown;
+  available?: unknown;
   task?: unknown;
   busy?: 'queued' | 'running';
   stash?: ControlErrorStash;
@@ -33,6 +35,8 @@ export class OpenChamberControlError extends Error {
   declare directory?: unknown;
   declare goalConfigured?: unknown;
   declare code?: unknown;
+  declare candidates?: unknown;
+  declare available?: unknown;
   declare task?: unknown;
   declare busy?: 'queued' | 'running';
   declare stash?: ControlErrorStash;
@@ -44,6 +48,8 @@ export class OpenChamberControlError extends Error {
     Object.assign(this, details);
   }
 }
+
+export const unverifiedSession = () => new OpenChamberControlError('Could not verify the local session. Try again when OpenCode is available.', 503);
 
 export const asControlError = (cause: unknown, fallbackMessage: string, fallbackStatus = 500) => {
   if (cause instanceof OpenChamberControlError) return cause;

@@ -389,8 +389,8 @@ export const createSessionLeadServer = ({
       const lead = team.poolChanged(owner, pool);
       if (lead) overviewChanged(lead);
     }),
-    recordReport: (owner: string, id: string, message: DispatchResultMessage) => safely(() => {
-      if (!eligible(owner) || !overview.recordReport(owner, id, message)) return;
+    recordReport: (owner: string, id: string, message: DispatchResultMessage, confirmedLead = eligible(owner)) => {
+      if (!confirmedLead || !overview.recordReport(owner, id, message)) return;
       if (message.metadata.assignment) directions.reported(owner, id);
       const { origin, sessionID, title, status } = message.metadata;
       if (origin) {
@@ -399,7 +399,7 @@ export const createSessionLeadServer = ({
         roster.record(owner, { nodeId: origin.id, sessionId: sessionID, parentSessionId: owner, title, name: origin.name, settled: status !== 'waiting' });
       }
       overviewChanged(owner);
-    }),
+    },
     onInbox: (value: Parameters<typeof team.onInbox>[0], node?: string) => safely(() => team.onInbox(value, node)),
     indexChanged: (id?: string, previousParent?: string | null) => safely(() => {
       if (complete() && !hasLeads()) {

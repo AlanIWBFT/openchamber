@@ -6,7 +6,7 @@ import { createPoolRuntime } from './runtime.js';
 import { createPoolStore } from './store.js';
 import { storedId } from './names.js';
 
-const goal = { goal: 'Review Pages', title: 'Pages', approvedModels: ['provider/model'], limit: 4 };
+const goal = { goal: 'Review Pages', title: 'Pages', approvedModels: ['provider/model'], limit: 4, resources: [{ name: 'bench' }] };
 const findings = ['Links', 'Headings', 'Contrast'].map(title => ({ id: title, title, detail: `Incorrect ${title}` }));
 const pass = { state: 'done', outcome: 'pass', summary: 'Passed', evidence: ['Test log'] };
 const fail = { state: 'done', outcome: 'fail', summary: '3 problems', findings };
@@ -67,6 +67,23 @@ async function exercise(test) {
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+it('keeps the discovery claim open after an undeclared phase and preserves declarations when reopened', () => exercise(async ({ start, next, report, done, act, restart }) => {
+  const id = await start([]);
+  const discovery = await next('discovery');
+  const task = name => ({ key: 'test', brief: 'Run tests', phases: [{ name: 'run', brief: 'Test', resources: [name] }] });
+  await expect(report(discovery, { ...pass, tasks: [task('benhc')] })).rejects.toMatchObject({ code: 'unknown_resource', available: ['bench'] });
+  expect((await act('status', id)).total).toBe(1);
+  await done(discovery, { ...pass, tasks: [task('bench')] });
+  await done(await next('test'));
+  restart();
+  expect(await act('status', id)).toMatchObject({ state: 'done', resources: [{ name: 'bench' }] });
+  const added = { key: 'serve', brief: 'Serve', resources: ['web-server'] };
+  await expect(act('enqueue', id, { tasks: [added] })).rejects.toThrow(/web-server.*bench/);
+  await act('enqueue', id, { resources: [{ name: 'web-server' }], tasks: [added] });
+  await done(await next('serve'));
+  expect(await act('result', id)).toMatchObject({ state: 'done', resources: [{ name: 'bench' }, { name: 'web-server' }] });
+}));
 
 it('delivers a negative audit and neutral findings to synthesis while a technical failure has no verdict', () => exercise(async ({ start, next, done, act, turns }) => {
   const id = await start([

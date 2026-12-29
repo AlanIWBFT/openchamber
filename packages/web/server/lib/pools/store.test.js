@@ -127,7 +127,7 @@ it('keeps reports private to task details and waits for a passing verifier', () 
 });
 
 it('plans phase reservations and delivers messages and new facts', () => {
-  const pool = create('owner', dir, { ...goal, tasks: [
+  const pool = create('owner', dir, { ...goal, resources: [{ name: 'cpu' }], tasks: [
     { key: 'build', brief: 'Build', phases: [{ name: 'compile', brief: 'Compile', resources: ['cpu'] }] },
     { key: 'plain', brief: 'Read' },
   ] });
@@ -156,7 +156,7 @@ it('commits artifact bytes with the report and scopes reads to its owner and tas
   const pool = create('owner', dir, goal);
   const task = pool.tasks[0];
   const inputs = [{ kind: 'test', label: 'Output', text: 'passed' }];
-  const captured = captureArtifacts('claim', inputs);
+  const { captured } = captureArtifacts('claim', inputs);
   const write = save => {
     task.artifacts = store.saveArtifacts(pool.poolId, task.key, inputs, captured);
     save(pool);

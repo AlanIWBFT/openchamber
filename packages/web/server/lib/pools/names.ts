@@ -7,4 +7,4 @@ export const shown = <Summary extends { poolId: string }>({ poolId, ...rest }: S
 export const shownNote = (text: string) => text
   .replace(/^Pool pool_/, 'Squad squad_')
   .replace(/^(Squad squad_\S+ \w+\. Read )pool\.result/, '$1squad.result')
-  .replace(/\nUse pool\.answer with poolId and pool:\{key,answer\}\.$/, '\nUse squad.answer with squadId and squad:{key,answer}.');
+  .replace(/\nUse (?:pool\.answer with poolId and pool|squad\.answer with squadId and squad):\{key,answer\}\.$/, '\nUse squad.answer with squad:{key,answer}.');

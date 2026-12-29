@@ -18,7 +18,7 @@ interface StoreOptions {
 type CanYield = (entry: DispatchEntry) => boolean;
 
 const owesNothing = (entry: DispatchEntry) => Boolean(entry.follow)
-  && !entry.awaitingTurn && !entry.messageId && !entry.targetIdleId && !entry.held && !entry.outgoing
+  && !entry.awaitingTurn && !entry.messageId && !entry.targetIdleId && !entry.held && !entry.outgoing && !entry.deferred?.length
   && !entry.watching && !entry.waiting && !entry.checkIn;
 
 export const hasSettled = (entry: DispatchEntry) => owesNothing({ ...entry, waiting: undefined });
@@ -39,7 +39,7 @@ interface Change {
 type SentMessage = Pick<DispatchEntry, 'sessionId' | 'parentSessionId' | 'remoteOwner' | 'dispatchedAt' | 'asked'>;
 
 const samePair = (left: DispatchEntry, right: SentMessage) =>
-  !left.lastMessage && left.sessionId === right.sessionId && left.parentSessionId === right.parentSessionId && left.remoteOwner?.hub === right.remoteOwner?.hub;
+  !left.deliveryOnly && !left.lastMessage && left.sessionId === right.sessionId && left.parentSessionId === right.parentSessionId && left.remoteOwner?.hub === right.remoteOwner?.hub;
 
 export function createDispatchResultStore({ filePath, entries, readFile, version, maxEntries, readRunning, busyHere }: StoreOptions) {
   const saved = new Map<string, DispatchEntry>();

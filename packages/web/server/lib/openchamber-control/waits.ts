@@ -2,7 +2,10 @@ import { z } from 'zod';
 
 import { OpenChamberControlError, controlErrorFields } from './error.js';
 import type { ControlInput } from './contracts.js';
+import type { LocalRefs } from './local-refs.js';
 import type { createExtensionWaitsRuntime } from '../extension-waits/runtime.js';
+import type { PublicWait } from '../extension-waits/public-wait.js';
+import { sessionIdSchema } from '../extension-waits/wait-file.js';
 import type { createPrWatchRuntime } from '../pr-watch/runtime.js';
 
 export interface WaitActionRequest {
@@ -11,13 +14,14 @@ export interface WaitActionRequest {
   sessionID: string;
   extensionWaits: ReturnType<typeof createExtensionWaitsRuntime>;
   prWatch: ReturnType<typeof createPrWatchRuntime> | null;
+  localRefs?: LocalRefs;
   resolveDirectory: () => Promise<string | null>;
 }
 
-export const dispatchWait = async ({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory }: Omit<WaitActionRequest, 'extensionWaits'> & {
+export const dispatchWait = async ({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory, localRefs }: Omit<WaitActionRequest, 'extensionWaits'> & {
   extensionWaits: WaitActionRequest['extensionWaits'] | null;
 }) => {
-  if (!sessionID) throw new OpenChamberControlError(`${action} must be called from a session`, 400);
+  if (!sessionIdSchema.safeParse(sessionID).success) throw new OpenChamberControlError(`${action} must be called from a session`, 400);
   try {
     if (action === 'pr.watch' || action === 'pr.unwatch') {
       if (!prWatch) throw new OpenChamberControlError('Waiting on a pull request is not available on this server', 503);
@@ -25,7 +29,7 @@ export const dispatchWait = async ({ action, input, sessionID, extensionWaits, p
       return await prWatch.watch({ sessionID, directory: await resolveDirectory(), url: input.url });
     }
     if (!extensionWaits) throw new OpenChamberControlError('Waits are not available on this server', 503);
-    return await runWaitAction({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory });
+    return await runWaitAction({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory, ...(localRefs && { localRefs }) });
   } catch (error) {
     if (error instanceof OpenChamberControlError) throw error;
     const fields = controlErrorFields(error);
@@ -38,6 +42,10 @@ const EXTENSION_WAIT_ID_PREFIX = 'wait_';
 
 const sourceSchema = z.string().trim();
 const waitIdSchema = z.string().trim().min(1);
+const stopSelector = z.strictObject({
+  action: z.literal('wait.stop').optional(), waitId: waitIdSchema.optional(), url: waitIdSchema.optional(),
+  ref: z.number().int().positive().safe().optional(), all: z.literal(true).optional(),
+});
 const jsonTextSchema = z.string().transform((text, context) => {
   try {
     return JSON.parse(text);
@@ -58,51 +66,73 @@ const readPrWaitUrl = (input: ControlInput) => {
   return (args.success ? args.data.url : undefined) ?? input.url;
 };
 
-const readWaitId = (input: ControlInput) => {
-  const waitId = waitIdSchema.safeParse(input.waitId);
-  if (waitId.success) return waitId.data;
-  const url = waitIdSchema.safeParse(input.url);
-  return url.success ? url.data : undefined;
-};
+const stopUsage = 'Use one waitId, PR url or ref from wait.list, or all:true to stop every wait.';
+const missing = () => new OpenChamberControlError('No matching active wait. Use wait.list to choose one.', 404);
 
-export const runWaitAction = async ({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory }: WaitActionRequest) => {
+export const runWaitAction = async ({ action, input, sessionID, extensionWaits, prWatch, resolveDirectory, localRefs }: WaitActionRequest) => {
   const prSource = prWatch?.waitSource() ?? null;
+  const pulls = prSource ? prWatch : null;
+  const scope = { caller: sessionID, kind: 'wait', scope: sessionID };
+  const issue = (id: string) => {
+    try {
+      return localRefs?.issue(scope, id);
+    } catch {
+      return undefined;
+    }
+  };
+  const numbered = (wait: PublicWait): PublicWait & { ref?: number } => {
+    const ref = issue(wait.waitId);
+    return ref ? { ...wait, ref } : wait;
+  };
+  const pullWaits = () => pulls?.listWaits(sessionID, issue) ?? [];
+  const others = async () => {
+    await extensionWaits.load();
+    return extensionWaits.snapshot().waits.filter((wait) => wait.sessionID === sessionID).map(numbered);
+  };
 
   if (action === 'wait.list') {
     const listed = await extensionWaits.listWaits(sessionID);
-    if (!prSource || !prWatch) return listed;
     const [timer, ...extensions] = listed.sources;
     return {
-      waiting: [...await prWatch.listWaits(sessionID), ...listed.waiting],
-      sources: [timer, prSource, ...extensions].filter(Boolean),
+      waiting: [...await pullWaits(), ...listed.waiting.map(numbered)],
+      sources: prSource ? [timer, prSource, ...extensions].filter(Boolean) : listed.sources,
     };
   }
 
   if (action === 'wait.stop') {
-    const waitId = readWaitId(input);
-    if (!prSource || !prWatch) return extensionWaits.stopWaits(sessionID, waitId);
-    if (waitId && !waitId.startsWith(EXTENSION_WAIT_ID_PREFIX)) {
-      await extensionWaits.load();
-      const others = extensionWaits.snapshot().waits.filter((wait) => wait.sessionID === sessionID);
-      const { stopped } = await prWatch.unwatch(sessionID, waitId);
-      if (!stopped) throw new OpenChamberControlError(`This session has no wait ${waitId}; wait.list names its waits`, 404);
-      return { waiting: [...await prWatch.listWaits(sessionID), ...others], stopped: 1 };
+    const parsed = stopSelector.safeParse(input);
+    if (!parsed.success) throw new OpenChamberControlError(stopUsage, 400);
+    const { waitId, url, ref, all } = parsed.data;
+    if ([waitId, url, ref, all].filter((value) => value !== undefined).length !== 1) {
+      const candidates = [...await pullWaits(), ...await others()].map(({ waitId, source, ref }) => ({ waitId, source, ref }));
+      throw new OpenChamberControlError(stopUsage, 400, { candidates });
     }
-    const pulls = await prWatch.listWaits(sessionID);
-    const result = await extensionWaits.stopWaits(sessionID, waitId);
-    if (waitId) return { waiting: [...pulls, ...result.waiting], stopped: result.stopped };
+    const id = ref ? localRefs?.resolve(scope, ref) : waitId ?? url;
+    if (!all && !id) throw missing();
+    if (id && (url || !id.startsWith(EXTENSION_WAIT_ID_PREFIX))) {
+      if (!pulls) throw missing();
+      const waiting = await others();
+      const stopped = ref ? await pulls.stopGeneration(sessionID, id) : (await pulls.unwatch(sessionID, id)).stopped;
+      if (!stopped) throw missing();
+      return { waiting: [...await pullWaits(), ...waiting], stopped: 1 };
+    }
+    const previous = await pullWaits();
+    const result = await extensionWaits.stopWaits(sessionID, all ? undefined : id);
+    const waiting = result.waiting.map(numbered);
+    if (!all || !pulls) return { waiting: [...previous, ...waiting], stopped: result.stopped };
     try {
-      await prWatch.unwatch(sessionID);
+      await pulls.unwatch(sessionID);
     } catch (error) {
       throw new OpenChamberControlError(`Stopped ${result.stopped} timer and extension waits, but the pull request waits go on: ${controlErrorFields(error)?.message ?? error}`, 500);
     }
-    return { waiting: result.waiting, stopped: pulls.length + result.stopped };
+    return { waiting, stopped: previous.length + result.stopped };
   }
 
   const directory = await resolveDirectory();
   const source = sourceSchema.safeParse(input.source);
   if (prSource && prWatch && source.success && source.data === prSource.source) {
-    return prWatch.watch({ sessionID, directory, url: readPrWaitUrl(input) });
+    return prWatch.watch({ sessionID, directory, url: readPrWaitUrl(input) }, issue);
   }
-  return extensionWaits.startWait({ sessionID, directory, source: input.source, args: input.args });
+  const result = await extensionWaits.startWait({ sessionID, directory, source: input.source, args: input.args });
+  return { ...result, waiting: numbered(result.waiting) };
 };

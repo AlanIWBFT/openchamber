@@ -1071,8 +1071,8 @@ describe('lead', () => {
     expect(lead).toContain('Before dispatch, check relevant memory and permissions, obtain any required model approval');
     expect(lead).not.toContain('Continue solo work');
     expect(lead).toMatch(/cited evidence.*gaps.*accepting/);
-    expect(lead).toContain('before dispatching related work');
-    expect(lead).toContain('open track id as directionId');
+    expect(lead).toContain('tracks:[{create:true,title,line}]');
+    expect(lead).toContain('open track number as direction');
     expect(lead).toContain('this replaces the generic question tool guidance');
     expect(lead).not.toMatch(/at least one agent|before you read through|read the full reports|Investigate, implement and verify directly/);
     await metadata.persistSessionMetadata('ses_a', DIRECTORY, { openchamber: { lead: null } });

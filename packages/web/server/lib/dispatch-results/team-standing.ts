@@ -51,7 +51,7 @@ export const createTeamStanding = ({ watchReports, readRemoteTeam, entries, load
     const [statuses, remote] = await Promise.all([readRunning(), readRemoteTeam(parentSessionId)]);
     if (!statuses || !remote) return null;
     const local = Array.from(entries.values())
-      .filter((entry) => !entry.remoteOwner && entry.parentSessionId === parentSessionId)
+      .filter((entry) => !entry.deliveryOnly && !entry.remoteOwner && entry.parentSessionId === parentSessionId)
       .map((entry) => standingOf(entry, Boolean(statuses[entry.sessionId]), isUnsettled(entry.sessionId)));
     return { local, remote };
   };

@@ -1,10 +1,11 @@
 import { hasOrchestrator } from '../orchestrator/database.js';
 import type { Application } from '../shared/http-contracts.js';
-import type { ControlInput } from '../openchamber-control/contracts.js';
+import type { ControlInput, ControlOptions } from '../openchamber-control/contracts.js';
+import { ownedSessionId } from '../openchamber-control/session-refs.js';
 import { createMessageId, type DispatchResultMessage } from '../dispatch-results/message.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import { controlErrorFields, OpenChamberControlError } from '../openchamber-control/error.js';
-import { configSchema, page, parseInput, selector, type Batch, type QuotaConfig, type WatchQuery, type WatchReports } from './contracts.js';
+import { agentPage, configSchema, page, parseInput, selector, stopSelector, type Batch, type QuotaConfig, type ReportFilter, type WatchQuery, type WatchReports } from './contracts.js';
 import { openWatchStore, OPENING_LIMIT, type Subscription } from './store.js';
 import { describeTeam, type ReadTeam } from '../dispatch-results/team-standing.js';
 import { quotaNews, readSample, type ProviderReading } from './quota.js';
@@ -18,13 +19,15 @@ interface Options {
   send: (batch: Batch) => Promise<void>;
   readUsage: (providerId: string) => Promise<ProviderReading>;
   lead: { known: (owner: string) => boolean; check: (owner: string) => Promise<boolean> };
-  recordReport: (owner: string, id: string, message: DispatchResultMessage) => void | Promise<void>;
+  recordReport: (owner: string, id: string, message: DispatchResultMessage, confirmedLead?: boolean) => void | Promise<void>;
+  directionReports?: (owner: string, ref: number) => Promise<string[]>;
+  currentNotice?: (owner: string, messageId: string, signal?: AbortSignal) => Promise<Batch['metadata'] | undefined>;
 }
 
 const RETRY = 30_000;
 const failure = (fields: ReturnType<typeof controlErrorFields>) => fields?._tag ?? fields?.status ?? fields?.statusCode;
 
-export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send, readUsage, recordReport, onDeferred, lead, readTeam = async () => null }: Options) => {
+export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send, readUsage, recordReport, onDeferred, lead, readTeam = async () => null, directionReports, currentNotice }: Options) => {
   let store: ReturnType<typeof openWatchStore> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -40,7 +43,7 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
     previous: (owner, reportId) => read(owner, { reportId, limit: 1 }).events[0],
     accept: async (owner, id, message, wake) => {
       const isLead = await lead.check(owner);
-      await recordReport(owner, id, message);
+      await recordReport(owner, id, message, isLead);
       const admission = (isLead ? open() : existing())?.accept(owner, id, message, wake, isLead);
       if (admission === 'deferred') {
         onDeferred?.(owner);
@@ -164,14 +167,52 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
     const query = parseInput(page.safeParse(input));
     return existing()?.read(owner, query, descending) ?? { subscriptions: [], events: [], cursor: null, hasMore: false };
   };
-  const execute = async (owner: string, action: string, input: ControlInput & { action?: string }) => {
-    if (action === 'watch.read') return read(owner, input);
+  const readReports = async (owner: string, input: ControlInput, options: ControlOptions) => {
+    const query = parseInput(agentPage.safeParse(input));
+    const filter: ReportFilter = {};
+    if (query.member !== undefined) {
+      const child = ownedSessionId(open().refs, owner, query.member);
+      if (!child) throw new OpenChamberControlError('Unknown local member. Use session.list with mine:true.', 404);
+      filter.localChild = child;
+    }
+    if (query.direction !== undefined) {
+      if (!directionReports) throw new OpenChamberControlError('Lead directions are unavailable', 503);
+      filter.reportIds = await directionReports(owner, query.direction);
+    }
+    let batchId: string | undefined;
+    if (currentNotice && Object.keys(input).every((name) => name === 'action') && options.controlToolAuthorized === true && options.contextSessionId === owner
+      && options.contextMessageId && options.contextCallId && !options.hubCaller && options.startedByExtension === undefined && options.contextPoolFence === undefined && existing()) {
+      const notice = await currentNotice(owner, options.contextMessageId, options.signal);
+      if (notice && existing()?.hasBatch(owner, notice.batchId, notice.watchId)) {
+        batchId = notice.batchId;
+        query.batchId = batchId;
+      }
+    }
+    const result = existing()?.read(owner, query, false, filter) ?? { subscriptions: [], events: [], cursor: null, hasMore: false };
+    return batchId ? { ...result, batchId } : result;
+  };
+  const stopWatches = (owner: string, input: ControlInput) => {
+    const { watchId, ref, all } = parseInput(stopSelector.safeParse(input));
+    if (all && !watchId && !ref) return open().stop(owner, { all });
+    if (ref && !watchId && !all) return open().stop(owner, { ref });
+    if (watchId && !ref && !all) return open().stop(owner, { watchId });
+    const candidates = subscriptions(owner).map(({ watchId, ref, mode }) => ({ watchId, ref, mode }));
+    throw new OpenChamberControlError('Use one watchId or ref from watch.list, or all:true to stop every watch.', 400, { candidates });
+  };
+  const execute = async (owner: string, action: string, input: ControlInput & { action?: string }, options: ControlOptions = {}) => {
+    if (action === 'watch.read') return readReports(owner, input, options);
     if (action === 'watch.list') return { subscriptions: subscriptions(owner) };
+    if (action === 'watch.stop') {
+      const result = stopWatches(owner, input);
+      void reconcile();
+      return result;
+    }
+    if (action !== 'watch.start') throw new OpenChamberControlError('Unknown Watch action', 400);
     const { watchId } = parseInput(selector.safeParse(input));
     const { action: _action, watchId: _id, ...parameters } = input;
-    const config = action === 'watch.start' ? parseInput(configSchema.safeParse(parameters)) : undefined;
-    const initial = config?.mode === 'quota' ? await sample(config) : null;
-    if (config && await archiveState(owner) !== 'active') throw new OpenChamberControlError('Watch needs an active session', 409);
+    const config = parseInput(configSchema.safeParse(parameters));
+    const initial = config.mode === 'quota' ? await sample(config) : null;
+    if (await archiveState(owner) !== 'active') throw new OpenChamberControlError('Watch needs an active session', 409);
     const result = open().replace(owner, watchId, config, initial);
     void reconcile();
     return result;

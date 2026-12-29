@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { claim, create, eligibleTasks, heldResources, mutate, projection, settle } from './queue.js';
 import { poolStatus } from './status.js';
 
-const goal = { goal: 'Inspect the release', approvedModels: ['provider/approved'] };
+const goal = { goal: 'Inspect the release', approvedModels: ['provider/approved'], resources: [{ name: 'db' }] };
 const none = () => null;
 const waits = (status) => Object.fromEntries(status.tasks.map(task => [task.key, task.waitingFor]));
 

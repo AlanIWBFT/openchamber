@@ -9,7 +9,7 @@ import { areRemoteMachineFilesBlocked } from '../enterprise-mode.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import { knowledgeInput, workerReport } from './contracts.js';
-import { captureArtifacts, capturedArtifacts, discardStagedArtifacts } from './artifacts.js';
+import { captureArtifacts, capturedArtifacts } from './artifacts.js';
 import type { createPoolRuntime } from './runtime.js';
 
 const actionName = z.enum(['squad.knowledge', 'squad.message', 'squad.messages', 'squad.status', 'squad.result', 'report.send']);
@@ -39,7 +39,7 @@ export interface Route {
 }
 
 export function createPoolMailbox(post: (session: string, message: SyntheticMessage) => Promise<void>, enabled: () => Promise<boolean>) {
-  const claims = new Map<string, { route: Route; outbox: () => DispatchOutboxStore | null }>();
+  const claims = new Map<string, { route: Route; outbox: () => DispatchOutboxStore | null; accepted?: string }>();
   type Reply = z.infer<typeof reply>;
   const pending = new Map<string, { hub: string; session: string; chunks: string[]; resolve: (page: Reply | null) => void }>();
 
@@ -64,16 +64,24 @@ export function createPoolMailbox(post: (session: string, message: SyntheticMess
     });
     if (outcome === 'aborted') throw new OpenChamberControlError('No current claim for this squad', 403);
   }
-  async function exchange(session: string, poolId: string, input: JsonValue, action: string, poolFence?: string, reportId?: string) {
+  async function exchange(session: string, poolId: string, input: JsonValue, action: string, poolFence?: string, reportId?: string, workerHub?: string) {
     const claim = claims.get(session);
-    if (!claim || claim.route.runId !== poolId) throw new Error('No current claim for this squad');
+    if (!claim || claim.route.runId !== poolId || (workerHub && workerHub !== claim.route.hub)) throw new Error('No current claim for this squad');
     const { hub, runId, agentKey, requestId, directory } = claim.route;
     const store = claim.outbox();
     if (!store) throw new Error('The machine outbox is unavailable');
     if (!requestId || poolFence !== requestId) throw new Error('No current claim for this squad');
     const report = action === 'report.send' ? workerReport.parse(input) : undefined;
     if (report?.artifacts?.length && areRemoteMachineFilesBlocked()) throw new Error('The administrator turned off sending files between machines');
-    const captured = report?.artifacts?.length ? captureArtifacts(requestId, report.artifacts) : undefined;
+    let staged: ReturnType<typeof captureArtifacts> | undefined;
+    if (report?.artifacts?.length && (!reportId || claim.accepted !== reportId)) {
+      try {
+        staged = captureArtifacts(requestId, report.artifacts);
+      } catch (cause) {
+        if (!reportId || !(cause instanceof OpenChamberControlError) || cause.code !== 'missing_staged_file') throw cause;
+      }
+    }
+    const captured = report?.artifacts?.length ? staged?.captured ?? [] : undefined;
     const outcome = request.parse(action === 'squad.knowledge'
       ? { kind: 'pool-knowledge', fence: requestId, directory, input }
       : { kind: 'pool-request', fence: requestId, directory, action, input, captured, reportId });
@@ -89,8 +97,11 @@ export function createPoolMailbox(post: (session: string, message: SyntheticMess
       const result = await response;
       if (result?.error) throw new Error(result.error);
       if (!result?.page || claims.get(session) !== claim) throw new Error('No current squad answer from the hub. Check the claim and connection.');
-      if (report?.artifacts?.length && z.object({ accepted: z.literal(true) }).safeParse(result.page).success) {
-        discardStagedArtifacts(requestId, report.artifacts);
+      if (report?.artifacts?.length) {
+        const receipt = z.object({ accepted: z.literal(true), duplicate: z.boolean().optional() }).parse(result.page);
+        if (reportId) claim.accepted = reportId;
+        if (!receipt.duplicate) staged?.discard();
+        return { accepted: true };
       }
       return result.page;
     } finally {

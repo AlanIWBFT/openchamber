@@ -13,7 +13,7 @@ import { machineAgentRequestSchema } from '../workflows/machine-agents.js';
 let dir, store, access, pool, api, ui, notices, machines;
 const read = () => store.get(pool.poolId);
 const save = state => store.transaction(commit => commit(state));
-const call = (task, action, input = {}) => access.workerAction(task.attempt.sessionId, pool.poolId, action, input, undefined, task.attempt.fence);
+const call = (task, action, input = {}) => access.workerAction(task.attempt.sessionId, () => pool.poolId, action, input, undefined, task.attempt.fence);
 const start = state => {
   const item = claim(state, new Map());
   item.attempt.sessionId ??= `ses_${item.key}`;
@@ -62,8 +62,8 @@ it('delivers the PIN to pill agreement once and lets the auditor inspect every r
   expect(call(ui, 'squad.knowledge').facts).toEqual([]);
   expect(() => call(ui, 'squad.message', { ...message, to: { task: 'ui' } })).toThrow(/No other/);
   expect(() => call(ui, 'squad.configure', { limit: 8 })).toThrow(/owner/);
-  expect(() => access.workerAction('ses_ui', pool.poolId, 'squad.result', {}, undefined, 'expired')).toThrow(/current claim/);
-  expect(() => access.workerAction('ses_ui', 'pool_other', 'squad.status', {})).toThrow(/current claim/);
+  expect(() => access.workerAction('ses_ui', () => pool.poolId, 'squad.result', {}, undefined, 'expired')).toThrow(/current claim/);
+  expect(() => access.workerAction('ses_ui', () => 'pool_other', 'squad.status', {})).toThrow(/current claim/);
   const state = read();
   finish(state, state.tasks[0]);
   finish(state, state.tasks[1]);
@@ -123,7 +123,7 @@ it('checks the destination machine, session, hub and attempt on a live steer', a
   try {
     expect(() => call(ui, 'squad.result')).toThrow(/current claim/);
     for (const wrong of [{ nodeId: 'other' }, { key: 'api' }, { fence: 'old' }]) {
-      expect(() => access.workerAction(attempt.sessionId, pool.poolId, 'squad.status', {}, { ...remote, ...wrong })).toThrow(/current claim/);
+      expect(() => access.workerAction(attempt.sessionId, () => pool.poolId, 'squad.status', {}, { ...remote, ...wrong })).toThrow(/current claim/);
     }
     const requests = [];
     machines = { call: async (node, request) => {

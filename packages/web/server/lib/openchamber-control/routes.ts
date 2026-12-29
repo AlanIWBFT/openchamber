@@ -38,6 +38,9 @@ const AGENT_TOOL_ONLY_ACTIONS = new Map<string, string>([
   ...OPENCHAMBER_TERMINAL_ACTIONS.map((action): [string, string] => [action, 'openchamber_terminal']),
   ...OPENCHAMBER_PROJECT_ACTIONS_ACTIONS.map((action): [string, string] => [action, 'openchamber_actions']),
   ['secret.list', 'openchamber_secret'],
+  ['operation.list', 'openchamber'],
+  ['operation.read', 'openchamber'],
+  ['help', 'openchamber'],
 ]);
 
 export const registerOpenChamberControlRoutes = (app: Application, { controlService, laterPages = null, hubCallerOf = async () => null, hubStandingOf = async () => 'revoked' }: ControlRoutesOptions) => {
@@ -84,6 +87,8 @@ export const registerOpenChamberControlRoutes = (app: Application, { controlServ
       const controlError = asControlError(error, 'OpenChamber control action failed');
       const failure: ControlErrorDetails & { error: string } = { error: controlError.message };
       if (controlError.code !== undefined) failure.code = controlError.code;
+      if (controlError.candidates !== undefined) failure.candidates = controlError.candidates;
+      if (controlError.available !== undefined) failure.available = controlError.available;
       if (controlError.partial === true) {
         failure.partial = true;
         failure.partialAction = controlError.partialAction;

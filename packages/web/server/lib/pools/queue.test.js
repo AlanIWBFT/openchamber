@@ -11,7 +11,30 @@ import { openOrchestrator } from '../orchestrator/database.js';
 import { createWorkflowAgentSessions } from '../workflows/agent-session.js';
 import { POOL_REPORT, createFakeOpenCode } from '../workflows/agent-session.test-support.js';
 
-const goal = { goal: 'Inspect the release', approvedModels: ['provider/approved'] };
+const goal = { goal: 'Inspect the release', approvedModels: ['provider/approved'], resources: [{ name: 'checkout' }, { name: 'db' }] };
+
+it('separates declarations from task, phase, replacement and derived resource references', () => {
+  const task = { key: 'build', brief: 'Build', resources: ['checkout'] };
+  const typo = { ...task, resources: ['chekout'] };
+  const phases = [{ name: 'first', brief: 'Compile' }, { name: 'later', brief: 'Test', resources: ['web-server'] }];
+  const start = input => create('owner', '/repo', { ...goal, tasks: [task], ...input });
+  expect(() => start({ resources: undefined })).toThrow(/checkout.*none/);
+  expect(() => start({ resources: ['checkout'] })).toThrow();
+  expect(() => start({ resources: [{ name: 'checkout' }, { name: 'checkout' }] })).toThrow();
+  expect(() => start({ tasks: [typo] })).toThrow(/chekout.*checkout, db/);
+  expect(() => start({ tasks: [{ ...task, phases }] })).toThrow(/web-server.*phase later.*checkout, db/);
+  const pool = start({});
+  expect(() => mutate(pool, 'squad.configure', { tasks: [typo] })).toThrow(/chekout.*checkout/);
+  expect(() => mutate(pool, 'squad.enqueue', { tasks: [{ ...typo, key: 'test' }] })).toThrow(/chekout.*checkout/);
+  mutate(pool, 'squad.configure', { resources: [{ name: 'web-server' }], tasks: [{ ...task, phases }] });
+  expect(pool.resources).toEqual([...goal.resources, { name: 'web-server' }]);
+  const running = claim(pool, new Map());
+  expect(running.attempt.prompt).toContain('checkout, db, web-server');
+  const report = JSON.stringify({ summary: 'Prepared', outcome: 'ready', tasks: [{ ...typo, key: 'test' }] });
+  expect(() => settle(pool, running, report)).toThrow(/chekout.*checkout/);
+  expect(running.attempt).toBeDefined();
+  expect(pool.tasks).toHaveLength(1);
+});
 
 it('scopes the queue and evidence to one owner and retains machine routing after settlement', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pool-'));
@@ -250,9 +273,19 @@ it('frees a resource held in another pool and loads a pool saved before times an
     expect(claim(store.get(waiter.poolId), held()).key).toBe('seed');
 
     const old = JSON.parse(JSON.stringify(waiter));
+    delete old.resources;
+    old.tasks[0].phases = [{ name: 'migrate', brief: 'Migrate', resources: ['legacy'] }];
     for (const task of old.tasks) delete task.queuedAt;
     db.run('UPDATE pools SET body=? WHERE id=?', [JSON.stringify(old), waiter.poolId]);
     expect(store.get(waiter.poolId).tasks[0]).toMatchObject({ key: 'seed', state: 'queued' });
+    const loaded = store.get(waiter.poolId);
+    expect(loaded.resources).toEqual([{ name: 'db' }, { name: 'legacy' }]);
+    mutate(loaded, 'squad.enqueue', { tasks: [{ key: 'new', brief: 'Check', resources: ['legacy'] }] });
+    store.transaction(save => save(loaded));
+    store.close();
+    const recovered = store.get(waiter.poolId);
+    expect(recovered.resources).toEqual(loaded.resources);
+    expect(() => mutate(recovered, 'squad.enqueue', { tasks: [{ key: 'other', brief: 'Inspect', resources: ['new'] }] })).toThrow(/new.*db, legacy/);
   } finally {
     runtime.shutdown();
     db.close();

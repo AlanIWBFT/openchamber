@@ -281,8 +281,8 @@ describe('lead history', () => {
     const change = (track) => server.actions.execute('lead.digest', { tracks: [track] }, owner);
     try {
       await server.actions.execute('lead.brief', { brief: 'Goal' }, owner);
-      await expect(change({ id: 'bad', title: 'Wrong', line: 'No', sessionId: 'foreign' })).rejects.toMatchObject({ status: 409 });
-      await change({ id: 'api', title: 'API', line: 'Testing', sessionIds: ['child', 'nested'], goal: 'Ship' });
+      await expect(change({ create: true, id: 'bad', title: 'Wrong', line: 'No', sessionId: 'foreign' })).rejects.toMatchObject({ status: 409 });
+      await change({ create: true, id: 'api', title: 'API', line: 'Testing', sessionIds: ['child', 'nested'], goal: 'Ship' });
       server.processPayload(status('child', 'busy'), dataDir);
       await vi.advanceTimersByTimeAsync(1000);
       server.processPayload(status('nested', 'busy'), dataDir);
@@ -315,7 +315,7 @@ describe('lead history', () => {
       server.recordReport(owner, 'remote-result', { text: 'Done', metadata: {
         sessionID: 'remote', state: 'completed', origin: { id: 'node', name: 'Preview machine' },
       } });
-      await change({ id: 'remote', title: 'Remote', line: 'Done', sessionId: 'remote' });
+      await change({ create: true, id: 'remote', title: 'Remote', line: 'Done', sessionId: 'remote' });
       expect((await read()).directions.find((item) => item.id === 'remote').sessions).toContainEqual(
         expect.objectContaining({ sessionId: 'remote', machine: 'Preview machine', machineId: 'node' }),
       );
@@ -537,7 +537,7 @@ describe('lead history', () => {
   it.each(['rollback', 'admitted', 'confirm'])('reopens the identical question after a disconnect and isolates late %s by revision', async (result) => {
     const { send, write, open, lead } = answering(result === 'admitted');
     const fields = { questions: [question('q')] };
-    await write(fields, 'step');
+    await write({ questions: [{ ...question('q'), create: true }] }, 'step');
     const first = replyFor(await open());
     await send({ reply: first });
     journal.close();
@@ -563,7 +563,7 @@ describe('lead history', () => {
 
   it('does not reuse the revision of a closed pending card or a cleaned up decision', async () => {
     const { send, write, open } = answering(false);
-    const fields = { questions: [question('q')] };
+    const fields = { questions: [{ ...question('q'), create: true }] };
     await write(fields, 'original');
     await send({ reply: replyFor(await open()) });
     await write({ questions: [{ id: 'q', close: true }] }, 'close');
@@ -581,7 +581,7 @@ describe('lead history', () => {
   it('keeps every pending revision hidden across more than 50 staged answers', async () => {
     const { write, send, open } = answering(false);
     for (let i = 0; i < 5; i++) {
-      const questions = Array.from({ length: 12 }, (_, n) => question(`card-${i}-${n}`));
+      const questions = Array.from({ length: 12 }, (_, n) => ({ ...question(`card-${i}-${n}`), create: true }));
       await write({ questions }, `step-${i}`);
       await send({ messageId: `reply-${i}`, reply: replyFor(await open()) });
       expect(await open()).toEqual([]);
@@ -592,7 +592,7 @@ describe('lead history', () => {
 
   it('counts only open questions and keeps a late rollback answerable even when the queue has refilled', async () => {
     const { write, send, open } = answering(false);
-    const batch = (prefix) => Array.from({ length: 12 }, (_, i) => question(`${prefix}-${i}`));
+    const batch = (prefix) => Array.from({ length: 12 }, (_, i) => ({ ...question(`${prefix}-${i}`), create: true }));
     await write({ questions: batch('old') }, 'step');
     const original = await open();
     await send({ reply: replyFor(original) });
@@ -602,7 +602,7 @@ describe('lead history', () => {
     expect(saved.questions).toEqual(next.map(({ id }) => id));
     expect(saved).not.toHaveProperty('answeredRemoved');
     expect(await open()).toHaveLength(12);
-    const extra = { questions: [question('extra')] };
+    const extra = { questions: [{ ...question('extra'), create: true }] };
     await expect(write(extra, 'full')).rejects.toThrow('at most 12');
     await send({ remove: original.map(({ id, at }) => `${id}@${at}`) });
     const restored = await open();

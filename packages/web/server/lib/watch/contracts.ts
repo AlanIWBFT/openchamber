@@ -31,6 +31,10 @@ const retiredConfig = reports.extend({ mode: z.enum(['intervention', 'overview']
   .transform((value) => ({ ...value, mode: 'batch' as const }));
 export const storedConfigSchema = z.union([config, retiredConfig]);
 export const selector = z.object({ watchId: watchId.optional() });
+const ref = z.number().int().positive().safe();
+export const stopSelector = selector.extend({
+  action: z.literal('watch.stop').optional(), ref: ref.optional(), all: z.literal(true).optional(),
+}).strict();
 export const page = selector.extend({
   batchId: z.string().trim().min(1).optional(),
   reportId: z.string().trim().min(1).optional(),
@@ -38,6 +42,10 @@ export const page = selector.extend({
   cursor: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative().safe()).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(10),
 });
+export const agentPage = page.extend({
+  action: z.literal('watch.read').optional(), direction: ref.optional(), member: ref.optional(),
+}).strict();
+export type ReportFilter = { localChild?: string; reportIds?: string[] };
 export type WatchQuery = Query | Pick<ControlInput, 'watchId' | 'batchId' | 'reportId' | 'compact' | 'cursor' | 'limit'>;
 export const parseInput = <T>(result: z.ZodSafeParseResult<T>) => {
   if (!result.success) throw new OpenChamberControlError(result.error.message, 400);
@@ -59,11 +67,12 @@ export const eventSchema = z.object({
   summaryChars: z.number().int().positive().optional(),
 });
 export type WatchEvent = z.infer<typeof eventSchema>;
+export const batchMetadata = z.object({
+  source: z.literal('openchamber-watch'), watchId, batchId: z.string(), count: z.number(),
+  kind: z.enum(['batch', 'overview', 'quota']),
+});
 export const batchSchema = z.object({
   sessionID: z.string(), id: z.string(), text: z.string(), description: z.string(), early: z.literal(true).optional(),
-  metadata: z.object({
-    source: z.literal('openchamber-watch'), watchId, batchId: z.string(), count: z.number(),
-    kind: z.enum(['batch', 'overview', 'quota']),
-  }),
+  metadata: batchMetadata,
 });
 export type Batch = z.infer<typeof batchSchema>;

@@ -1,6 +1,8 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { loadSqliteOpener } from '../message-search/sqlite.js';
 import { create, projection } from '../pools/queue.js';
@@ -8,10 +10,89 @@ import { createPoolStore } from '../pools/store.js';
 import { createLeadJournal } from '../session-lead/journal.js';
 import { openWatchStore } from '../watch/store.js';
 import { openOrchestrator } from './database.js';
+import { localRefs, openLocalRefs } from '../openchamber-control/local-refs.js';
 
 let directory;
 beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'orchestrator-')); });
 afterEach(() => rmSync(directory, { force: true, recursive: true }));
+
+const scope = { caller: 'owner', kind: 'session', scope: 'owner' };
+
+it('upgrades v11 atomically and keeps existing memberships and unknown future versions intact', () => {
+  const old = openOrchestrator(directory);
+  old.exec(`DROP TABLE local_refs; DROP TABLE board_calls; DROP TABLE control_operations;
+    INSERT INTO board_reviewers VALUES('reviewer'); PRAGMA user_version=11;
+    CREATE TABLE control_operations(unsupported TEXT);`);
+  old.close();
+  expect(() => openOrchestrator(directory)).toThrow(/control_operations/);
+  const raw = loadSqliteOpener()(join(directory, 'openchamber.sqlite'));
+  try {
+    expect(raw.get('PRAGMA user_version').user_version).toBe(11);
+    expect(raw.all("SELECT name FROM sqlite_master WHERE name IN ('local_refs','board_calls')")).toEqual([]);
+    raw.exec('DROP TABLE control_operations');
+  } finally {
+    raw.close();
+  }
+  const db = openOrchestrator(directory);
+  try {
+    expect(db.get('PRAGMA user_version').user_version).toBe(12);
+    expect(db.get('SELECT session FROM board_reviewers').session).toBe('reviewer');
+    expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('local_refs','board_calls','control_operations')")).toHaveLength(3);
+    db.exec('PRAGMA user_version=13');
+  } finally {
+    db.close();
+  }
+  expect(() => openOrchestrator(directory)).toThrow(/Unsupported/);
+});
+
+it('keeps issued numbers in the caller and kind across scope changes, transactions and restarts', () => {
+  const db = openOrchestrator(directory);
+  const refs = localRefs(db);
+  try {
+    expect(db.transaction(() => refs.issue(scope, 'first'))).toBe(1);
+    expect(() => db.transaction(() => {
+      refs.issue(scope, 'uncommitted');
+      throw new Error('rollback');
+    })).toThrow('rollback');
+    expect(refs.resolve(scope, 2)).toBeNull();
+  } finally {
+    db.close();
+  }
+  const next = openLocalRefs(directory);
+  try {
+    for (const other of [{ ...scope, caller: 'peer' }, { ...scope, kind: 'watch' }, { ...scope, scope: 'replaced' }]) {
+      expect(next.resolve(other, 1)).toBeNull();
+      const issued = next.issue(other, 'second');
+      expect(next.resolve(other, issued)).toBe('second');
+      if (other.scope === 'replaced') expect(issued).toBeGreaterThan(1);
+    }
+    expect(next.issue(scope, 'first')).toBe(1);
+    expect(next.resolve(scope, 1)).toBe('first');
+    expect(next.issue(scope, 'third')).toBeGreaterThan(2);
+    for (const bad of [true, null, 0, -1, 1.1, '1', Number.MAX_SAFE_INTEGER + 1]) expect(next.resolve(scope, bad)).toBeNull();
+  } finally {
+    next.close();
+  }
+});
+
+it('serializes concurrent first opens and allocation from independent writers', async () => {
+  const loader = new URL('../../../scripts/register-server-sources.mjs', import.meta.url);
+  const module = new URL('../openchamber-control/local-refs.ts', import.meta.url);
+  const script = `
+    import { openLocalRefs } from '${module.href}';
+    const refs = openLocalRefs(process.argv[1]);
+    try {
+      const issue = id => refs.issue(${JSON.stringify(scope)}, id);
+      console.log(JSON.stringify([issue("common"), issue(process.argv[2])]));
+    } finally { refs.close() }
+  `;
+  const results = await Promise.all(['a', 'b', 'c', 'd'].map(async id => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['--import', loader.href, '--input-type=module', '-e', script, directory, id]);
+    return JSON.parse(stdout);
+  }));
+  expect(new Set(results.map(([same]) => same)).size).toBe(1);
+  expect(new Set(results.flat()).size).toBe(5);
+}, 15_000);
 
 it('keeps all three services in one file and closes their connections independently', () => {
   const journal = createLeadJournal(directory, Error);

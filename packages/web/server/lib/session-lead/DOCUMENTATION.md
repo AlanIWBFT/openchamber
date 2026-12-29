@@ -84,12 +84,12 @@ entries (`../session-knowledge/`), the control service routes the actions
   Each row belongs to one session. Archive keeps it, deletion removes it.
   A fork or child gets no rows. The user-only control actions `lead.overview`, `lead.readBrief`,
   `lead.refreshOverview` and `lead.strategy` require a lead and reject agent calls.
-- `lead.decisions` reads the caller's own history in descending sequence order,
-  30 at a time. Pass `nextBefore` as `before` for the next page. A write needs
-  `topic`, `decision` and `reason`. A replacement points at a current decision
-  from this lead. The original stays readable. The lead cannot supersede a
-  user's choice. The brief entry includes up to 2,000 characters of current
-  decisions at compaction, outside the editable brief and its size limit.
+- `lead.decisions` reads 30 choices at a time, newest first (`before: nextBefore`).
+  Write `topic`, `decision` and `reason`. `supersedes` accepts the original
+  `sequence` number or exact ID. In one transaction the journal checks the caller,
+  lead authority and current version, then links the replacement by ID. User
+  answers and prior versions stay readable. Compaction includes up to 2,000
+  characters of current decisions outside the editable brief and its size limit.
 - `lead.answer` stages the card revision, question, pick and note under the
   synthetic message ID. Both inbox admission and the sender's acknowledgement
   confirm the same batch transactionally. After reconnect, pending batches
@@ -237,14 +237,14 @@ to follow relevant evidence. An independent review needs a clean `session.create
 `independentReview:true`. For retries, existing children and termination,
 see [local boards](../boards/DOCUMENTATION.md).
 
-Track IDs survive closure. Reusing one resumes that direction. Pass
-`directionId` with an owned create or a send with result delivery. The hub
-records the returned prompt message ID (`assignmentId`) against the caller,
-machine and worker. `lead.digest` accepts `assignmentIds` for previous work,
-`reportIds` for citations only and `squadIds` for complete squads (stored as `poolIds`, see `../pools/DOCUMENTATION.md`). Reading it
-also lists recent report references. `sessionIds` are navigation only:
-sharing a session never imports its previous work. Decisions and questions
-use `directionId`.
+Pass `direction:2` or an exact `directionId` on managed prompts, questions or
+decisions. The hub records the returned prompt ID (`assignmentId`) for that
+lead and machine-qualified session. Reports and usage join by those keys in
+either arrival order. `lead.digest` lists up to 40 recent assignments and 40
+reports without copying them into metadata. `directionReports(owner, ref)`
+also finds older and closed work, including explicit `reportIds` (citations)
+and `assignmentIds`. `sessionIds` only aid navigation. `squadIds` link whole
+squads (stored as `poolIds`, see `../pools/DOCUMENTATION.md`).
 
 A message from another worker of the same lead can arrive during an active
 local assignment. Keep that assignment visible only for the uninterrupted
@@ -362,13 +362,13 @@ page and lets other clients pay only for the digest they already show.
   `openchamber_report` allow rule it copied (`dropInheritedReportRule`), and the
   UI never counts a session with a parent as a lead. A fork drops the
   mark through `sourceOwnedLinksPatch`.
-- The brief is one markdown file per lead in `<data-dir>/leads/<id>.md`,
-  outside the repository and outside Project knowledge. It has a free part
-  (goal, outcomes, rules) and, below a marker comment, one `### id` section per
-  strand of work (`brief-document.ts`). `brief` replaces the free part whole and
-  `edits` (`{ find, replace }`, each `find` exactly once, in order) changes it;
-  `strands` sets a strand whole or closes it by id. A file without the marker is
-  all free part, so a brief written before strands reads and edits as it did.
+- `<data-dir>/leads/<id>.md` holds free text above a marker and `### id`
+  sections below it. Older files without the marker are all free text.
+  `brief` replaces the free text; `edits` applies `{ find, replace }` in order,
+  each match unique. `lead.brief {direction:2,text:"..."}` sets that track's
+  section by its exact ID. Use `close:true` instead of `text` to remove it.
+  `strands` batches these changes. For an independent key, add with
+  `{create:true,id,text}` and edit with `{id,text}`. Unknown edits fail.
   A strand is at most 600 characters without headings, the file at most 12,000.
   One call is one write: a failed edit, strand or limit is refused
   with nothing written. A missing file reads as "no brief yet"; a failed read
@@ -404,16 +404,16 @@ page and lets other clients pay only for the digest they already show.
   a track `{ id, title, line, sessionId? }`,
   a news line `{ text, at }`. The UI reads this shape
   (`packages/ui/src/lib/sessionLead.ts`); the limits are `DIGEST_LIMITS`.
-- `lead.digest` changes parts of the digest and keeps what the call leaves
-  out: `questions` and `tracks` set or replace one by id or close it with
-  `{ id, close: true }`, `news` appends lines (a line equal to a stored one,
-  ignoring case and spacing, is skipped; the newest 30 stay), `suggestions`
-  replaces the list. `strands` is refused here; it belongs to `lead.brief`.
-  Without any of the four the call returns the open digest and
-  writes nothing. One call is one write: a question without `about` or with
-  one under 40 characters, fewer than 2 options, a recommendation that is no
-  option label, a field over its limit, an id named twice, a close of an
-  unknown id or a queue increase beyond 12 open questions or tracks refuses the whole call.
+- Add tracks with `{create:true,title,line}` and questions with `create:true`.
+  Either can supply an unused `id`. Writes return `directions` with stable
+  lead-local numbers; `lead.digest` reads open tracks with `ref`. Patch only
+  named fields by exact `id` or `{ref:2,line:"Testing"}`. `close:true` removes
+  an entry. Resume a closed track with `reopen:true` and its original ID or ref.
+  Mark one option `recommended:true` or give its exact label in `recommended`.
+  Conflicts, unknown edits, duplicate targets, invalid fields, short `about`
+  (<40), fewer than two options or growth past 12 open cards or tracks reject
+  the call. `news` appends up to 30 recent lines deduplicated without regard
+  to case or spacing. `suggestions` replaces the list.
   Hidden questions awaiting delivery take no slots. A late rollback can
   temporarily restore more than 12 open questions. The lead can update the
   digest without growing that queue, and the user can answer all restored
@@ -648,7 +648,7 @@ Later sends retry the usual sync. These instructions grant no permissions.
 
 Before dispatch the lead reads relevant memory, checks permissions,
 confirms applicable approvals, writes the brief and opens the outcome track.
-Pass its `directionId` on a related `ownWork` create or a send or fork with
+Pass its number as `direction` on an `ownWork` create or a send or fork with
 `returnResult:true`. A native subagent reports outside `lead.team`.
 
 ### Why a lead's "keep waiting" carries a deadline
@@ -714,12 +714,11 @@ ongoing work and decisions as it updates the brief. This keeps the reminder
 visible even when the lead reuses a tool without reading its description.
 The header belongs to the instruction entry and stays out of the saved text.
 
-### Why questions and tracks are patched by id and not replaced whole
+### Why updates require a known target
 
-A lead after a compaction does not remember its queue. While a call replaced
-the whole digest, such a lead wrote the one question it had in mind and the
-others, still unanswered, were gone. A patch touches only the ids it names,
-and the no-argument call gives the queue back to a lead that lost it.
+After compaction, read `lead.digest` to recover the queue. Each write patches
+the latest state so a progress line keeps the goal, links and other tracks.
+Explicit creation keeps a misspelled key from silently splitting the work.
 
 ### Why an answer names a card revision and not its id
 

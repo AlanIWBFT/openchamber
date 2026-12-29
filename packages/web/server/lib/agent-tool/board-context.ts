@@ -22,6 +22,11 @@ export function registerBoardContext(app: Application, express: Pick<ExpressFact
 
 const names = participantActions.map(item => item.action);
 const help = participantActions.map(item => `${item.action}: ${item.description}`).join('. ');
+const workerParameters = {
+  ...boardParameters,
+  title: { type: 'string' }, query: { type: 'string' }, limit: { type: 'integer', minimum: 1 },
+  before: { type: 'integer', minimum: 1 }, offset: { type: 'integer', minimum: 0 },
+};
 
 export const BOARD_CONTEXT_HOOK = `
     await ctx.session.hook("context", async draft => {
@@ -45,12 +50,13 @@ export const BOARD_CONTEXT_HOOK = `
           draft.tools.openchamber = { ...tool, description: tool.description + " " + ${JSON.stringify(help)},
             input: { ...tool.input, properties: {
               action: { ...action, enum: [...action.enum, ...${JSON.stringify(names)}] },
-              parameters: { ...parameters, required: [], properties: { ...parameters.properties, ...${JSON.stringify(boardParameters)} } }
+              parameters: { ...parameters, required: [], properties: { ...parameters.properties, ...${JSON.stringify(workerParameters)} } }
             } } }
         }
         const encode = boards => JSON.stringify({ boards, more }).replaceAll("<", "\\\\u003c").replaceAll(">", "\\\\u003e")
-        const shared = "Optional board.post: share key assumptions, gaps or counterexamples early with sources. No wake, even for mentions. "
-        const confirm = boards.some(b => b.pending.length) ? "After reading board.inbox, repeat with {boardId,board:{ack:batchId}}. " : ""
+        const shared = "Optional board.post {title,body}: share findings early with sources. No wake, even for mentions. " +
+          (more || boards.length > 1 ? "Choose boardId for board actions. " : boards[0].newest ? "Include boardId for reused post numbers. " : "")
+        const confirm = boards.some(b => b.pending.length) ? "After reading board.inbox, repeat with {ack:batch}. " : ""
         const directory = length => {
           const entry = item => {
             if (!length) return item

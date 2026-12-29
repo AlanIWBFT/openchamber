@@ -70,9 +70,9 @@ const wireStatus = (type, data = {}, remote = false) => {
     else server.processPayload(event, dataDir);
   }
 };
-const report = (sessionID, state, { text = 'Result', origin, wait, id = `${sessionID}-${state}-${Date.now()}` } = {}) => server.recordReport(owner, id, {
+const report = (sessionID, state, { text = 'Result', origin, wait, assignment, id = `${sessionID}-${state}-${Date.now()}` } = {}) => server.recordReport(owner, id, {
   text: `<openchamber-session sessionID="${sessionID}">\nStatus: ${state}\n${text}\n</openchamber-session>`,
-  metadata: { source: 'openchamber-session', sessionID, state: 'completed', status: state, origin, wait },
+  metadata: { source: 'openchamber-session', sessionID, state: 'completed', status: state, origin, wait, assignment },
 });
 const waitingEntry = (sessionId, ageMinutes, extra = {}) => ({
   id: `dispatch-${sessionId}`, parentSessionId: owner, sessionId, dispatchedAt: 1, follow: true,
@@ -127,6 +127,17 @@ it('shows the wait of a child whose turn is still open by its first estimate and
   expect(await member('ses_a')).toMatchObject({ state: 'working', stalled: true, wait: { for: 'the build', ageMinutes: 69, firstEstimate: 3, estimate: 12, reports: 2 } });
   // A wait set aside for a question is no wait while the child has not said so again.
   expect(await member('ses_b')).toMatchObject({ state: 'working', stalled: false, wait: undefined });
+});
+
+it('ignores a late measured report for a superseded prompt on the same member', async () => {
+  const { member } = await start({ rows: [child('ses_a')] });
+  server.actions.assign(owner, 'old', 'ses_a', 'a', NOW - 10);
+  server.actions.assign(owner, 'new', 'ses_a', 'b', NOW - 5);
+  report('ses_a', 'done', { assignment: { id: 'old', started: NOW - 10, ended: NOW - 7 } });
+  expect(await member('ses_a')).toMatchObject({ state: 'idle', assignmentId: 'new', trackId: 'b', lastReport: null });
+  report('ses_a', 'failed', { assignment: { id: 'new', started: NOW - 5, ended: NOW } });
+  report('ses_a', 'done', { id: 'retry', assignment: { id: 'old', started: NOW - 10, ended: NOW - 7 } });
+  expect(await member('ses_a')).toMatchObject({ state: 'failed', assignmentId: 'new', trackId: 'b', lastReport: { state: 'failed' } });
 });
 
 it('does not call a reused child done until it reports on its newest assignment', async () => {
@@ -363,7 +374,7 @@ it('carries a squad\'s free slots and why its tasks wait without adding its spen
 
 it('bounds the reserved resources in both team views without counting a squad stall as a member wait', async () => {
   const resources = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
-  const pool = create(owner, '/project', { goal: 'Ship', approvedModels: ['p/m'], tasks: [{ key: 'build', brief: 'Build', resources }] });
+  const pool = create(owner, '/project', { goal: 'Ship', approvedModels: ['p/m'], resources: resources.map(name => ({ name })), tasks: [{ key: 'build', brief: 'Build', resources }] });
   const item = claim(pool, new Map());
   vi.setSystemTime(NOW + 15 * MINUTE);
   item.attempt.stallAt = Date.now();

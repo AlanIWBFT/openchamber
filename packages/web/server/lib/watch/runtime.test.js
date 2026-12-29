@@ -114,7 +114,7 @@ it('batches summaries across restart while keeping the original evidence and a c
   const { batchId } = sent[0].metadata;
   expect(sent[0].text).toContain(`batchId "${batchId}"`);
   await runtime.reports.accept(owner, 'later', report('done', 'New batch'), true);
-  await runtime.execute(owner, 'watch.stop', {});
+  await runtime.execute(owner, 'watch.stop', { all: true });
   await drained();
   expect(sent).toHaveLength(2);
   runtime.stop();
@@ -303,7 +303,7 @@ describe('a lead that started no watch', () => {
     expect(sent).toHaveLength(1);
     await later(1);
     expect(sent).toHaveLength(2);
-    await runtime.execute(owner, 'watch.stop', {});
+    await runtime.execute(owner, 'watch.stop', { all: true });
     expect(runtime.subscriptions(owner)).toEqual([]);
     await accept('c');
     expect(runtime.subscriptions(owner)).toEqual([expect.objectContaining({ watchId: 'lead-default', minutes: 20 })]);

@@ -20,6 +20,15 @@ const createApp = (execute, answerPage = vi.fn()) => {
 };
 
 describe('OpenChamber control route', () => {
+  it('keeps action help and operation history on the authenticated tool path', async () => {
+    const execute = vi.fn();
+    const app = createApp(execute);
+    for (const action of ['help', 'operation.list', 'operation.read']) {
+      await request(app).post('/api/openchamber/control').send({ action, input: { controlToolAuthorized: true, sessionID: 'ses_owner' } }).expect(403);
+    }
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('withholds squad attachments from a paired hub when file sharing is disabled', async () => {
     const app = express();
     const execute = vi.fn(async () => ({ base64: 'ZmlsZQ==' }));

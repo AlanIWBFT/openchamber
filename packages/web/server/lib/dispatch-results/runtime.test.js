@@ -2024,11 +2024,20 @@ describe('dispatch results runtime', () => {
         expect(sentTo('ses_parent')[0].text).toContain('Waiting 8 min so far over 1 waiting report; its first estimate was 4 min.');
       });
 
-      it('is told of in a later open turn only while what it waits on still runs', async () => {
-        const build = { kind: 'shell', id: 'sh_dev', label: 'bun run dev' };
-        const { openCode, end, open, pass, sentTo, reaches } = await start();
-        end({ ...waitingOnVerify, waitingOn: [build] }, 'Started it');
-        await reaches('ses_parent', 1);
+      it.each([
+        ['is told of in a later open turn only while what it waits on still runs', [{ kind: 'shell', id: 'sh_dev', label: 'bun run dev' }]],
+        ['is not told of in a later open turn when a wait bound to nothing has nothing left running', undefined],
+      ])('%s', async (_, waitingOn) => {
+        const delivered = Promise.withResolvers();
+        const { openCode, end, open, pass, sentTo, reaches } = await start({
+          watchReports: { matches: () => false, accept: async () => false, pendingChildren: id => {
+            if (id === 'ses_parent') delivered.resolve();
+            return [];
+          } },
+        });
+        end(waitingOn ? { ...waitingOnVerify, waitingOn } : waitingOnVerify, 'Started it');
+        await delivered.promise;
+        expect(sentTo('ses_parent')).toHaveLength(1);
         open();
         openCode.state.jobs = [];
         pass(60 * MINUTE);
@@ -2037,21 +2046,7 @@ describe('dispatch results runtime', () => {
         expect(sentTo('ses_child')).toEqual([]);
         openCode.state.jobs = [job];
         await reaches('ses_parent', 2);
-        await reaches('ses_child', 1);
-      });
-
-      it('is not told of in a later open turn when a wait bound to nothing has nothing left running', async () => {
-        const { openCode, end, open, pass, sentTo, reaches } = await start();
-        end(waitingOnVerify, 'Started it');
-        await reaches('ses_parent', 1);
-        open();
-        openCode.state.jobs = [];
-        pass(60 * MINUTE);
-        await settle();
-        expect(sentTo('ses_parent')).toHaveLength(1);
-        expect(sentTo('ses_child')).toEqual([]);
-        openCode.state.jobs = [job];
-        await reaches('ses_parent', 2);
+        if (waitingOn) await reaches('ses_child', 1);
       });
 
       it('is told of once across a restart and a refused delivery', async () => {

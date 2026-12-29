@@ -13,21 +13,33 @@ export async function withAssignment<T>(action: string, input: ControlInput, opt
   lead: AssignmentActions | null, now: () => number, run: () => Promise<T>) {
   if (options.hubCaller || !['session.create', 'session.send', 'session.fork'].includes(action)) return run();
   const owner = asNonEmptyString(options.contextSessionId);
-  const direction = asNonEmptyString(input.directionId);
-  if (input.directionId !== undefined) {
-    if (!owner || !direction || !lead || !asNonEmptyString(input.prompt) || input.wait === true
-      || (action === 'session.create' ? input.ownWork !== true || input.returnResult === false : input.returnResult !== true)) {
-      throw new OpenChamberControlError('directionId needs a lead prompt with ownWork on create or returnResult on send or fork', 400);
+  let direction: string | null = null;
+  if (input.directionId !== undefined || input.direction !== undefined) {
+    const ref = z.int().positive().safeParse(input.direction).data;
+    if (input.direction !== undefined && (input.directionId !== undefined || !ref)) {
+      throw new OpenChamberControlError('Use a positive direction number or a directionId, never both', 400);
     }
-    await lead.checkDirection(owner, direction);
+    const target = ref ?? asNonEmptyString(input.directionId);
+    const prompt = asNonEmptyString(input.prompt);
+    if (!owner || !target || !lead || !prompt || prompt.startsWith('/') || input.wait === true
+      || (action === 'session.create' ? input.ownWork !== true || input.returnResult === false : input.returnResult !== true)) {
+      throw new OpenChamberControlError('direction or directionId needs a plain lead prompt (no /command) with ownWork on create or returnResult on send or fork', 400);
+    }
+    direction = await lead.checkDirection(owner, target);
   }
   const sent = now();
   const result = await run();
+  options.onDispatchReceipt?.(result);
   if (owner && lead && (direction || lead.eligible(owner))) {
     const landed = receipt.safeParse(result).data;
     if (landed) {
       const node = parseNodeKey(landed.directory);
-      lead.assign(owner, landed.assignmentId, node ? `${node.nodeId}:${landed.sessionId}` : landed.sessionId, direction, sent);
+      try {
+        lead.assign(owner, landed.assignmentId, node ? `${node.nodeId}:${landed.sessionId}` : landed.sessionId, direction, sent);
+      } catch (error) {
+        options.onDispatchReceipt?.(result, 'index-failed');
+        throw error;
+      }
     }
   }
   return result;
