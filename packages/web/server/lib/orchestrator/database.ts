@@ -6,7 +6,7 @@ import { importInlineKnowledge } from '../pools/knowledge.js';
 import { directionSchema, schema } from './schema.js';
 import { boardSchema, groupSchema, boardCallSchema } from '../boards/schema.js';
 import { localRefSchema } from '../openchamber-control/session-refs-schema.js';
-import { operationSchema } from '../openchamber-control/operation-schema.js';
+import { operationAssignmentIndex, operationSchema } from '../openchamber-control/operation-schema.js';
 
 const file = 'openchamber.sqlite';
 const sources = {
@@ -77,7 +77,8 @@ export function openOrchestrator(directory: string) {
       const version = db.get('PRAGMA user_version')?.user_version;
       if (Number.isInteger(version) && Number(version) >= 0 && Number(version) < 12) return false;
       if (version !== 12) throw new Error('Unsupported openchamber.sqlite version');
-      return true;
+      return db.get(`SELECT count(*) AS found FROM sqlite_schema WHERE type='index'
+        AND name IN ('control_operation_assignment','lead_assignment_direction','lead_fact_assignment')`)?.found === 3;
     };
     if (!initialized()) db.transaction(() => {
       if (initialized()) return;
@@ -85,10 +86,15 @@ export function openOrchestrator(directory: string) {
       if (version < 9) upgradeToNine(db, directory, open);
       if (version < 10) db.exec(boardSchema);
       if (version < 11) db.exec(groupSchema);
-      db.exec(localRefSchema);
-      db.exec(boardCallSchema);
-      db.exec(operationSchema);
-      db.exec('PRAGMA user_version=12');
+      if (version < 12) {
+        db.exec(localRefSchema);
+        db.exec(boardCallSchema);
+        db.exec(operationSchema);
+        db.exec('PRAGMA user_version=12');
+      }
+      db.exec(operationAssignmentIndex);
+      db.exec(`CREATE INDEX IF NOT EXISTS lead_assignment_direction ON lead_assignments(owner,direction,sent DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS lead_fact_assignment ON lead_facts(owner,json_extract(body,'$.assignment.id'),sequence DESC)`);
     });
     return db;
   } catch (error) {

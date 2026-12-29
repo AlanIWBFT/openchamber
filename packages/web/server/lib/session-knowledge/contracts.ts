@@ -1,5 +1,6 @@
 import type { createOpenCodeClient } from '../openchamber-sessions/opencode-client.js';
 import type { PermissionRule } from '../opencode/permission-rules.js';
+import type { Lead } from '../session-lead/metadata.js';
 
 type InstructionEntries = ReturnType<typeof createOpenCodeClient>['experimental']['session']['instructions']['entry'];
 
@@ -137,9 +138,9 @@ export interface SessionKnowledgeDependencies {
   hasProjectActions?: (directory: string) => boolean | Promise<boolean>;
   isMachineWorkAvailable?: () => boolean | Promise<boolean>;
   readExtensionInstructions?: (directory: string) => Promise<string | null>;
-  readLeadBrief?: ((sessionId: string) => Promise<string | null>) | null;
+  readLeadBrief?: ((sessionId: string, lead: Lead) => Promise<string | null>) | null;
   isLeadModelApprovalEnabled?: () => Promise<boolean>;
-  readSessionMetadata?: ((sessionId: string) => Promise<SessionMetadata | undefined>) | null;
+  readSessionMetadata?: ((sessionId: string, options?: { directory: string }) => Promise<SessionMetadata | undefined>) | null;
   persistSessionMetadata?: ((sessionId: string, directory: string, patch: {
     openchamber: { project_context_pins: SessionPins };
   }) => Promise<SessionMetadata>) | null;

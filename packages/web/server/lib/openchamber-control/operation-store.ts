@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import type { SqliteConnection } from '../message-search/sqlite.js';
 import { openOrchestrator } from '../orchestrator/database.js';
+import { isString } from '../shared/guards.js';
 import { OpenChamberControlError } from './error.js';
 import type { ControlInput } from './contracts.js';
 import type { operationIdentity } from './operation-identity.js';
-import { protectedActions } from './operation-schema.js';
+import { operationAssignment, protectedActions } from './operation-schema.js';
 
 const positive = z.int().positive();
 const state = z.enum(['unknown', 'completed', 'failed']);
@@ -16,6 +17,15 @@ const row = entry.extend({
 });
 export type Operation = z.infer<typeof row>;
 type Identity = ReturnType<typeof operationIdentity>;
+
+export const assignmentsQuery = `WITH matches AS (
+  SELECT ${operationAssignment} AS assignmentId, min(number) AS first, count(*) AS total
+  FROM control_operations INDEXED BY control_operation_assignment
+  WHERE caller=? AND ${operationAssignment} IN (SELECT value FROM json_each(?))
+  GROUP BY ${operationAssignment}
+)
+SELECT matches.assignmentId,matches.total,o.* FROM matches
+JOIN control_operations o ON o.caller=? AND o.number=matches.first`;
 
 const listInput = z.strictObject({
   action: z.literal('operation.list').optional(),
@@ -83,8 +93,17 @@ export function createOperationStore(dataDir: string) {
     return { operation: get(caller, parsed.data.operation), raw: parsed.data.raw };
   }
 
+  function assignments(caller: string, ids: string[]) {
+    const found = new Map<string, Operation | 'ambiguous' | 'unknown'>();
+    for (const record of open().all(assignmentsQuery, [caller, JSON.stringify(ids), caller])) {
+      if (!isString(record.assignmentId)) continue;
+      found.set(record.assignmentId, record.total === 1 ? row.safeParse(record).data ?? 'unknown' : 'ambiguous');
+    }
+    return found;
+  }
+
   return {
-    claim, get, save, list, read,
+    claim, get, save, list, read, assignments,
     close() {
       closed = true;
       connection?.close();

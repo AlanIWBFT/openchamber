@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { SqliteConnection } from '../message-search/sqlite.js';
-import type { ControlInput } from '../openchamber-control/contracts.js';
+import type { ControlInput, ControlOptions } from '../openchamber-control/contracts.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { isRecord, isSafeInteger } from '../shared/object-guards.js';
 import { boardActionFields } from './actions.js';
@@ -56,12 +56,25 @@ export function bindPost(db: SqliteConnection, action: string, member: Member, c
   return z.int().positive().nullable().parse(prior.postId);
 }
 
-export function postReceipt(db: SqliteConnection, session: string, call: string) {
-  const row = db.get(`SELECT p.board AS boardId,p.author AS memberId,p.postId,p.threadId
+const receiptSchema = z.object({ boardId: z.string(), memberId: z.string(), postId: z.int().positive(), threadId: z.int().positive() });
+type PostCall = {
+  action: 'board.post' | 'board.reply';
+  call: string;
+  receipt: z.infer<typeof receiptSchema>;
+};
+export type CompletedPost = (options: ControlOptions, number: number) => Promise<PostCall>;
+
+export function postReceipt(db: SqliteConnection, session: string, call: string, action?: PostCall['action']) {
+  const row = db.get(`SELECT p.board AS boardId,p.author AS memberId,p.postId,p.threadId,c.action,p.replyTo
     FROM board_calls c JOIN board_members m ON m.id=c.member AND m.session=c.session
     JOIN board_posts p ON p.board=m.board AND p.author=m.id AND p.postId=c.postId
     WHERE c.session=? AND c.call=? AND c.action IN ('board.post','board.reply')`, [session, call]);
-  if (row) return z.object({ boardId: z.string(), memberId: z.string(), postId: z.int().positive(), threadId: z.int().positive() }).parse(row);
+  if (action && (row?.action !== action || row.action !== (row.replyTo === null ? 'board.post' : 'board.reply'))) throw denied();
+  if (row) return receiptSchema.parse(row);
+}
+
+export function checkPostCall(db: SqliteConnection, member: Member, { action, call, receipt }: PostCall) {
+  if (member.id !== receipt.memberId || !isDeepStrictEqual(postReceipt(db, member.session, call, action), receipt)) throw denied();
 }
 
 export function targetState(db: SqliteConnection, owner: string, sessionId: string) {

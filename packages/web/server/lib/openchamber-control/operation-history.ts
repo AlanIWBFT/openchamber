@@ -8,6 +8,13 @@ import { readToolEnvelope } from './tool-envelope.js';
 const id = z.string().min(1).max(256);
 const number = z.int().positive();
 export const postReceipt = z.object({ boardId: id, memberId: id, postId: number, threadId: number });
+const dispatchFacts = z.object({
+  prompt: z.enum(['dispatched', 'not-dispatched', 'unknown']),
+  registration: z.enum(['registered', 'not-scheduled', 'failed', 'not-requested', 'unknown']),
+  direction: z.enum(['linked', 'failed', 'not-requested', 'unknown']),
+  directionId: id.optional(),
+});
+export type DispatchFacts = z.infer<typeof dispatchFacts>;
 export const dispatchReceipt = z.object({
   sessionId: id,
   ref: number.optional(),
@@ -15,7 +22,9 @@ export const dispatchReceipt = z.object({
   action: z.enum(['send', 'fork']).optional(),
   promptDispatched: z.boolean(),
   dispatchedAsCommand: z.boolean().optional(),
-  resultDelivery: z.object({ status: z.enum(['pending', 'not-scheduled']) }).optional(),
+  resultDelivery: z.object({ status: z.enum(['pending', 'not-scheduled']), registered: z.literal(true).optional() }).optional(),
+  atDispatch: dispatchFacts.optional(),
+  direction: number.optional(),
   goalEnabled: z.boolean().optional(),
   lead: z.boolean().optional(),
 });
@@ -37,6 +46,7 @@ export interface RequestFields {
   sessionId?: string;
   to?: number | { authorOf: number };
   direction?: number;
+  directionId?: string;
 }
 
 function safeInput({ input }: Call, action: string, receipt?: Receipt) {
@@ -62,6 +72,7 @@ function safeInput({ input }: Call, action: string, receipt?: Receipt) {
       if (to) fields.to = to;
       const direction = number.safeParse(args.direction).data;
       if (direction) fields.direction = direction;
+      if (receipt.atDispatch?.directionId && args.directionId === receipt.atDispatch.directionId) fields.directionId = args.directionId;
     }
   }
   return fields;

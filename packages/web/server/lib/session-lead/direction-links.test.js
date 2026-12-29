@@ -1,15 +1,19 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { childBinding, grantChild, invalidateOwnership, openBoard } from '../boards/membership.js';
 import { measureAssignment } from '../dispatch-results/assignment.js';
 import { createDispatchResultsRuntime } from '../dispatch-results/runtime.js';
 import { withAssignment } from '../openchamber-control/assignment.js';
 import { createResultReturns } from '../openchamber-control/result-returns.js';
 import { createSessionReport } from '../openchamber-control/session-report.js';
+import { createSessionRefs } from '../openchamber-control/session-refs.js';
 import { mergeMetadataPatch } from '../openchamber-sessions/session-metadata-store.js';
 import { createWatchRuntime } from '../watch/runtime.js';
+import { openOrchestrator } from '../orchestrator/database.js';
 import { createSessionLeadServer } from './server.js';
+import { directionHistory } from './direction-links.js';
 
 const owner = 'ses_owner';
 const other = 'ses_other';
@@ -49,6 +53,12 @@ const digest = (input, caller) => call('lead.digest', input, caller);
 const brief = (input) => call('lead.brief', input);
 const track = (input) => digest({ tracks: [input] });
 const detail = async directionId => (await call('lead.overview', { sessionId: owner, directionId }, null)).direction;
+const access = () => ({
+  options: { contextSessionId: owner, controlToolAuthorized: true, contextMessageId: 'step', contextCallId: 'call' },
+  memberRefs: vi.fn(async () => new Map([[child, { ref: 7, title: 'Reviewer' }]])),
+  assignmentReceipts: vi.fn(async (_options, _mark, keys) => keys.map(() => ({ unavailable: 'missing' }))),
+});
+const inspect = (input, reads = access()) => server.actions.execute('lead.digest', input, owner, 'step', undefined, reads);
 const send = (direction, assignmentId, action = 'session.send', run = async () => ({ assignmentId, sessionId: child, directory: dataDir })) =>
   withAssignment(action, { direction, prompt: 'Check layout', ownWork: action !== 'session.send', returnResult: true },
     { contextSessionId: owner }, server.actions, Date.now, run);
@@ -100,6 +110,33 @@ it('patches legacy IDs and numbered tracks against the latest state, and refuses
   await expect(server.actions.checkDirection(other, second.ref)).rejects.toThrow();
   await track({ ref, reopen: true });
   expect((await digest()).digest.tracks.at(-1)).toMatchObject({ ...original, ref, line: 'Complete', goal: 'Stability' });
+  expect((await inspect({ direction: ref })).direction).toMatchObject({ legacy: true, results: ['Smoke passed'] });
+});
+
+it('keeps a verified strand number on metadata-only and closed legacy tracks without upgrading their mark', async () => {
+  const lead = metadata.get(owner).openchamber.lead;
+  lead.digest = { tracks: [{ id: 'api', title: 'API', line: 'Pending' }], updatedAt: 3 };
+  const { ref } = (await digest()).digest.tracks[0];
+  const strand = { direction: ref, id: 'api', text: 'Keep legacy context. '.repeat(16).trim() };
+  const verify = async () => {
+    expect((await brief()).strands).toEqual([strand]);
+    expect(await inspect({ direction: ref })).toMatchObject({ direction: { legacy: true }, brief: { status: 'bound', text: strand.text } });
+  };
+  const db = openOrchestrator(dataDir);
+  try {
+    expect((await brief({ direction: ref, text: strand.text })).applied.strands).toEqual([strand]);
+    await verify();
+    expect(db.all('SELECT * FROM lead_directions WHERE owner=?', [owner])).toEqual([]);
+    await track({ ref, close: true });
+    restart();
+    await verify();
+    const current = metadata.get(owner).openchamber.lead;
+    expect(await server.readBriefForEntry(owner, current)).toContain(strand.text);
+    expect(JSON.parse(db.get('SELECT body FROM lead_directions WHERE owner=?', [owner]).body)).not.toHaveProperty('mark');
+    current.at++;
+    expect((await brief()).strands[0]).not.toHaveProperty('direction');
+    expect((await inspect({ direction: ref })).brief.status).toBe('unavailable');
+  } finally { db.close(); }
 });
 
 it('maintains separate brief sections and rejects a misspelled or duplicate key atomically', async () => {
@@ -116,6 +153,322 @@ it('maintains separate brief sections and rejects a misspelled or duplicate key 
   expect(await brief()).toEqual(saved);
   await brief({ direction: b.ref, close: true });
   expect((await brief()).strands).toEqual([saved.strands[0], saved.strands[2]]);
+});
+
+it('returns just the committed progress changes and leaves the full brief and digest readable', async () => {
+  const { directions: [a, b] } = await digest({ tracks: [open, { ...open, id: 'docs' }, { ...open, id: 'other' }] });
+  const saved = await brief({ strands: [{ direction: a.ref, text: '  Check fit  ' }, { direction: b.ref, text: 'Publish' }] });
+  expect(saved.applied.strands).toEqual([{ id: a.id, direction: a.ref, text: 'Check fit' }, { id: b.id, direction: b.ref, text: 'Publish' }]);
+  expect(JSON.stringify(saved)).not.toContain('Keep the desktop layout');
+  const changed = await digest({ tracks: [{ ref: b.ref, close: true, line: 'Published', results: ['Ready', 'Ready'] }, { ref: a.ref, line: '  -  Test   phones ' }] });
+  expect(changed.applied.tracks).toMatchObject([
+    { id: b.id, ref: b.ref, state: 'closed', change: 'closed', line: 'Published', goal: 'Fit phones', results: ['Ready'], closedAt: expect.any(Number) },
+    { id: a.id, ref: a.ref, state: 'active', change: 'updated', line: 'Test phones' },
+  ]);
+  expect(changed.tracks).toEqual([a.id, 'other']);
+  restart();
+  expect(await inspect({ direction: b.ref })).toMatchObject({ direction: { state: 'closed' }, brief: { status: 'bound', text: 'Publish' } });
+  const reopened = await track({ ref: b.ref, reopen: true, results: ['Ready', 'Checked'] });
+  expect(reopened.applied.tracks).toMatchObject([{ change: 'reopened', line: 'Published', results: ['Checked'], resultCount: 2, read: { parameters: { direction: b.ref } } }]);
+  const first = await inspect({ direction: b.ref, limit: 1 });
+  expect(first.direction.results).toEqual(['Ready']);
+  expect((await inspect({ direction: b.ref, cursor: first.cursor })).direction.results).toEqual(['Checked']);
+  expect((await brief({ direction: b.ref, close: true })).applied.strands).toEqual([{ id: b.id, direction: b.ref, closed: true }]);
+  expect((await inspect({ direction: b.ref })).brief.status).toBe('absent');
+  expect((await inspect({ direction: a.ref })).brief.status).toBe('bound');
+  await brief({ strands: [{ id: a.id, text: 'Written by ID' }] });
+  expect((await inspect({ direction: a.ref })).brief).toMatchObject({ status: 'unverified', text: 'Written by ID' });
+  expect((await brief()).strands).toEqual([{ id: a.id, text: 'Written by ID' }]);
+});
+
+it('distinguishes a missing file, read failure and duplicate sections without changing the brief or issuing refs', async () => {
+  const { directions: [{ ref, id }] } = await track(open);
+  const { file } = await brief({ direction: ref, text: 'Keep' });
+  const db = openOrchestrator(dataDir);
+  try {
+    db.run('UPDATE local_refs SET ref=88 WHERE caller=? AND kind=? AND id=?', [owner, 'direction', id]);
+    expect((await brief()).strands).toEqual([{ id, text: 'Keep' }]);
+    expect((await inspect({ direction: 88 })).brief).toEqual({ status: 'unavailable' });
+    expect(db.all("SELECT ref FROM local_refs WHERE caller=? AND kind='direction'", [owner])).toEqual([{ ref: 88 }]);
+  } finally { db.close(); }
+  await writeFile(file, `Keep\n\n<!-- lead strands: set and closed with lead.brief strands -->\n\n## Strands\n\n### ${id}\n\nA\n\n### ${id}\n\nB`);
+  expect((await inspect({ direction: 88 })).brief).toEqual({ status: 'ambiguous', count: 2 });
+  await rename(file, `${file}.original`);
+  expect((await inspect({ direction: 88 })).brief).toEqual({ status: 'no-brief' });
+  await mkdir(file);
+  expect((await inspect({ direction: 88 })).brief).toEqual({ status: 'unavailable' });
+});
+
+it('validates a direction read separately from every write and checks the live caller mark', async () => {
+  const { directions: [{ ref }] } = await track(open);
+  const before = structuredClone(metadata.get(owner));
+  const ordinary = await digest();
+  for (const fields of [{ cursor: '' }, { direction: null, cursor: '', limit: false }, { direction: [], limit: {} }]) {
+    expect(await digest(fields)).toEqual(ordinary);
+  }
+  for (const fields of [{ direction: '1' }, { direction: 0 }, { limit: 1 }, { cursor: '0' }, { direction: ref, cursor: 'invalid' },
+    { direction: ref, cursor: '' }, { cursor: '0', tracks: [] }, { direction: false, limit: -1, news: ['Bad'] },
+    { direction: ref, limit: 0 }, { direction: ref, limit: 21 }, { direction: ref, tracks: [] }, { direction: ref, news: ['Do not save'] },
+    { direction: ref, questions: [] }, { direction: ref, suggestions: [] }, { direction: ref, sessionId: other }]) await expect(inspect(fields)).rejects.toThrow();
+  expect(metadata.get(owner)).toEqual(before);
+  await expect(digest({ direction: ref })).rejects.toMatchObject({ status: 403 });
+  for (const options of [{ contextCallId: '' }, { controlToolAuthorized: false }, { contextSessionId: other }, { contextPoolFence: {} }, { hubCaller: true }]) {
+    const denied = access();
+    Object.assign(denied.options, options);
+    await expect(inspect({ direction: ref }, denied)).rejects.toSatisfy(error => (error.statusCode ?? error.status) === 403);
+    expect(denied.assignmentReceipts).not.toHaveBeenCalled();
+  }
+  expect(await digest({ direction: null, cursor: '', limit: null, news: ['Still supported'] })).toMatchObject({ saved: true });
+  const secret = 'do not return private material';
+  for (const data of [{ [secret]: 1 }, { tracks: [{ id: secret, line: 'X' }] }, { news: [secret.repeat(20)] }]) {
+    await expect(digest(data)).rejects.not.toThrow(secret);
+  }
+  const reads = access();
+  reads.assignmentReceipts.mockRejectedValue(new Error('Current access denied'));
+  await expect(inspect({ direction: ref }, reads)).rejects.toThrow('Current access denied');
+  expect(reads.assignmentReceipts).toHaveBeenCalledWith(reads.options, 1, []);
+  metadata.get(owner).openchamber.lead.at = 2;
+  await expect(server.actions.checkDirection(owner, ref)).rejects.toMatchObject({ status: 409 });
+  await expect(digest({ questions: [{ ...card, direction: ref }] })).rejects.toMatchObject({ status: 409 });
+  metadata.set(owner, { openchamber: { lead: { at: 2 } } });
+  restart();
+  await expect(inspect({ direction: ref })).rejects.toMatchObject({ status: 409 });
+  await expect(track({ ref, reopen: true })).rejects.toMatchObject({ status: 409 });
+  await expect(brief({ direction: ref, text: 'From another mark' })).rejects.toMatchObject({ status: 409 });
+  metadata.set(owner, {});
+  await expect(inspect({ direction: ref })).rejects.toMatchObject({ status: 409 });
+});
+
+it('keeps an explicit assignment and citation from reviving restricted work after a Lead is re-marked', async () => {
+  const { directions: [a] } = await track(open);
+  server.actions.assign(owner, 'old-work', child, a.id, 100);
+  report('prior-report', 'old-work');
+  metadata.set(owner, { openchamber: { lead: { at: 2 } } });
+  restart();
+  const { directions: [b] } = await track({ ...open, assignmentIds: ['old-work'], reportIds: ['prior-report'] });
+  const page = await inspect({ direction: b.ref });
+  expect(page).toMatchObject({ members: [], assignments: [{ dispatch: { unavailable: 'denied' } }], citations: [{ unavailable: 'denied' }] });
+  expect(JSON.stringify(page)).not.toMatch(/old-work|prior-report|Reviewer|ses_child/);
+});
+
+it('distinguishes metadata already committed from validation refusal when journaling fails', async () => {
+  const { directions: [a] } = await track(open);
+  const db = openOrchestrator(dataDir);
+  try {
+    db.exec("CREATE TRIGGER reject_history BEFORE UPDATE ON lead_directions BEGIN SELECT RAISE(ABORT,'journal unavailable'); END");
+    await expect(track({ ref: a.ref, line: 'Already stored' })).rejects.toThrow('digest was saved');
+    expect((await digest()).digest.tracks[0].line).toBe('Already stored');
+  } finally { db.close(); }
+});
+
+it('reports an unconfirmed close after a journal failure and resumes from the last saved progress', async () => {
+  const { directions: [a], applied } = await track({ ...open, results: ['Verified'] });
+  const db = openOrchestrator(dataDir);
+  try {
+    db.exec(`CREATE TRIGGER reject_close BEFORE UPDATE ON lead_directions WHEN json_extract(new.body,'$.closedAt') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT,'journal unavailable'); END`);
+    await expect(track({ ref: a.ref, close: true, line: 'Not journaled', results: ['Lost'] })).rejects.toThrow('digest was saved');
+    restart();
+    expect((await digest()).digest.tracks).toEqual([]);
+    const page = await inspect({ direction: a.ref });
+    expect(page.direction).toMatchObject({ state: 'unconfirmed', line: open.line, closedAt: null, updatedAt: applied.tracks[0].updatedAt, results: ['Verified'] });
+    await expect(server.actions.checkDirection(owner, a.ref)).rejects.toThrow();
+    const resumed = await track({ ref: a.ref, reopen: true, line: 'Recheck' });
+    expect(resumed.applied.tracks[0]).toMatchObject({ change: 'reopened', state: 'active', line: 'Recheck' });
+    restart();
+    expect((await inspect({ direction: a.ref })).direction).toMatchObject({ state: 'active', line: 'Recheck', results: ['Verified'] });
+  } finally { db.close(); }
+});
+
+it('lets a former child read only its own current Lead directions without reopening contact access', async () => {
+  const db = openOrchestrator(dataDir);
+  const reads = access();
+  try {
+    openBoard(db, 'previous', other, 'Old board');
+    grantChild(db, 'previous', owner);
+    const localRefs = { lookup: vi.fn(), issue: vi.fn() };
+    const get = vi.fn(async ({ sessionID }) => ({ id: sessionID, location: { directory: dataDir }, metadata: metadata.get(sessionID) }));
+    const refs = createSessionRefs({
+      boards: { local: () => true, sessionBinding: id => childBinding(db, id) }, localRefs, isHiddenSession: () => false,
+      getClient: async () => ({ session: { get }, agent: { list: async () => ({ data: [{ permissions: [] }] }) } }),
+    });
+    reads.memberRefs = refs.memberRefs;
+    const { directions: [a] } = await track(open);
+    const read = () => inspect({ direction: a.ref }, reads);
+    await expect(read()).rejects.toMatchObject({ statusCode: 403 });
+    invalidateOwnership(db, owner, other);
+    expect(childBinding(db, owner)).toBe('retired');
+    expect(await read()).toMatchObject({ members: [], assignments: [] });
+    expect(reads.assignmentReceipts).toHaveBeenCalledWith(reads.options, 1, []);
+    await expect(refs.directoryView(reads.options, false)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(refs.memberRefs(reads.options, 1, [child], undefined)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(refs.memberRefs(reads.options, 1, [child], 2)).rejects.toMatchObject({ statusCode: 403 });
+    expect(localRefs.lookup).not.toHaveBeenCalled();
+    expect(localRefs.issue).not.toHaveBeenCalled();
+    const meta = metadata.get(owner).openchamber;
+    for (const extra of [{ parentID: other }, { kind: 'operator-child' }, { kind: 'workflow-agent' }, { poolId: 'old' }, { remoteOwner: {} }]) {
+      metadata.set(owner, { openchamber: { ...meta, ...extra } });
+      await expect(read()).rejects.toMatchObject({ statusCode: 403 });
+    }
+  } finally { db.close(); }
+});
+
+it('shows an authorized independent review receipt without a contact or a directory', async () => {
+  const db = openOrchestrator(dataDir);
+  const reads = access();
+  try {
+    const { directions: [a] } = await track(open);
+    db.run('INSERT INTO board_reviewers VALUES(?)', [child]);
+    server.actions.assign(owner, 'review', child, a.id, 1);
+    const localRefs = { issue: vi.fn(), lookup: vi.fn(() => 99) };
+    const get = async ({ sessionID }) => ({ id: sessionID, title: 'Private title', location: { directory: dataDir },
+      metadata: sessionID === owner ? metadata.get(owner) : { openchamber: { kind: 'operator-child', parentID: owner } } });
+    const refs = createSessionRefs({
+      boards: { local: () => true, sessionBinding: id => childBinding(db, id) }, localRefs, isHiddenSession: () => false,
+      getClient: async () => ({ session: { get }, agent: { list: async () => ({ data: [{ permissions: [] }] }) } }),
+    });
+    reads.memberRefs = refs.memberRefs;
+    reads.assignmentReceipts.mockResolvedValue([{ operation: 4, action: 'session.create', state: 'completed', receipt: {
+      sessionId: child, assignmentId: 'review', promptDispatched: true, atDispatch: { prompt: 'dispatched', registration: 'registered', direction: 'linked' },
+    } }]);
+    const page = await inspect({ direction: a.ref }, reads);
+    expect(page.assignments[0]).toMatchObject({ assignmentId: 'review', dispatch: { operation: 4, action: 'session.create' } });
+    expect(page.members).toEqual([{ sessionId: child, machineId: null, ref: null }]);
+    expect(JSON.stringify(page)).not.toMatch(/directory|Private title/);
+    expect(localRefs.lookup).not.toHaveBeenCalled();
+    expect(localRefs.issue).not.toHaveBeenCalled();
+  } finally { db.close(); }
+});
+
+it('projects dispatch facts once and keeps legacy, partial, unknown and cross-direction evidence separate', async () => {
+  const { directions: [a, b] } = await digest({ tracks: [open, { ...open, id: 'docs' }] });
+  server.actions.assign(owner, 'legacy', child, a.id, 1);
+  server.actions.assign(owner, 'elsewhere', child, b.id, 2);
+  server.actions.assign(owner, 'current', child, a.id, 3);
+  const linked = await track({ ref: a.ref, assignmentIds: ['elsewhere', 'legacy', 'legacy'] });
+  expect(linked.applied.tracks[0].assignmentIds).toEqual(['elsewhere', 'legacy']);
+  expect((await track({ ref: a.ref, assignmentIds: ['legacy'] })).applied.tracks[0]).not.toHaveProperty('assignmentIds');
+  const reads = access();
+  const facts = { prompt: 'dispatched', registration: 'failed', direction: 'linked' };
+  reads.assignmentReceipts.mockImplementation(async (_options, _mark, keys) => keys.map(({ assignmentId }, i) => ({
+    operation: i + 1, action: 'session.send', state: i === 2 ? 'unknown' : 'completed',
+    receipt: { sessionId: child, assignmentId, promptDispatched: true, ref: 7,
+      ...(i === 2 ? { resultDelivery: { status: 'pending' } } : { direction: i ? b.ref : a.ref, atDispatch: { ...facts, directionId: i ? b.id : a.id } }) },
+  })));
+  const { assignments } = await inspect({ direction: a.ref }, reads);
+  expect(assignments).toHaveLength(3);
+  expect(assignments[0].dispatch).toEqual({ operation: 1, action: 'session.send', state: 'completed', receipt: { atDispatch: facts } });
+  expect(assignments[1]).toMatchObject({ link: 'explicit', dispatch: { receipt: { atDispatch: { ...facts, directionId: b.id }, direction: b.ref } } });
+  expect(assignments[2].dispatch).toMatchObject({ operation: 3, state: 'unknown', receipt: { legacy: true, promptDispatched: true, resultDelivery: { status: 'pending' } } });
+  expect(assignments[2].dispatch.receipt).not.toHaveProperty('atDispatch');
+});
+
+it('looks up one existing member number per distinct current contact and rejects losing the Lead mark', async () => {
+  const reads = access();
+  let target = { memberId: 'm', owner, mark: 1 };
+  const record = { id: child, location: { directory: dataDir }, metadata: { openchamber: { kind: 'operator-child', parentID: owner } } };
+  const get = vi.fn(async ({ sessionID }) => sessionID === owner ? { id: owner, location: record.location, metadata: metadata.get(owner) } : record);
+  const refs = { lookup: vi.fn(() => null), issue: vi.fn() };
+  const { memberRefs } = createSessionRefs({
+    boards: { local: () => true, sessionBinding: id => id === owner ? null : target }, localRefs: refs, isHiddenSession: () => false,
+    getClient: async () => ({ session: { get }, agent: { list: async () => ({ data: [{ permissions: [] }] }) } }),
+  });
+  const contacts = () => memberRefs(reads.options, 1, Array(40).fill(child));
+  expect((await contacts()).get(child).ref).toBeNull();
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(refs.lookup).toHaveBeenCalledOnce();
+  target = 'retired';
+  expect((await contacts()).size).toBe(0);
+  target = { memberId: 'new', owner, mark: 2 };
+  expect((await contacts()).size).toBe(0);
+  target.mark = 1;
+  refs.lookup.mockReturnValue(93);
+  expect((await contacts()).get(child).ref).toBe(93);
+  expect(refs.issue).not.toHaveBeenCalled();
+  metadata.get(owner).openchamber.lead.at++;
+  await expect(contacts()).rejects.toMatchObject({ statusCode: 403 });
+});
+
+it('keeps legacy links distinct, reads Watch summaries without admitting deliveries and denies restricted citations', async () => {
+  const { directions: [{ ref, id }] } = await track(open);
+  server.actions.assign(owner, 'old', child, null, 1);
+  server.actions.assign(owner, 'hidden', child, id, 2);
+  const watch = createWatchRuntime({
+    dataDir, archiveState: async () => 'active', readUsage: async () => undefined, send: async () => { throw new Error('Unexpected batch'); },
+    lead: { known: () => true, check: async () => true }, recordReport: server.recordReport,
+  });
+  const db = openOrchestrator(dataDir);
+  try {
+    for (const key of ['old', 'hidden']) {
+      const text = `Summary for ${key}`;
+      await watch.reports.accept(owner, `report-${key}`, { text: `${text}\n\n${'Detail'.repeat(500)}`, metadata: {
+        sessionID: child, state: 'completed', status: 'done', summaryChars: text.length, assignment: { id: key, started: 1, ended: 2 },
+      } }, true);
+    }
+    report('cited');
+    report('wrong-machine', 'old', 5, 'node');
+    await track({ ref, assignmentIds: ['old'], reportIds: ['report-hidden', 'cited'] });
+    const reads = access();
+    reads.assignmentReceipts.mockImplementation(async (_options, _mark, keys) => keys.map(key =>
+      ({ unavailable: key.assignmentId === 'hidden' ? 'denied' : 'missing' })));
+    const content = () => ['lead_assignments', 'lead_facts', 'lead_directions', 'watch_subscriptions', 'watch_events', 'watch_deliveries', 'local_refs', 'control_operations']
+      .map(table => db.all(`SELECT * FROM ${table}`));
+    const before = content();
+    const result = await inspect({ direction: ref }, reads);
+    expect(content()).toEqual(before);
+    expect(reads.assignmentReceipts).toHaveBeenCalledTimes(1);
+    expect(reads.assignmentReceipts.mock.calls[0][2]).toHaveLength(2);
+    expect(result.assignments).toMatchObject([
+      { dispatch: { unavailable: 'denied' } },
+      { link: 'explicit', assignmentId: 'old', dispatch: { unavailable: 'missing' }, reports: [{ reportId: 'report-old', state: 'done', source: 'summary', summary: 'Summary for old', truncated: true }] },
+    ]);
+    expect(result.citations).toMatchObject([{ unavailable: 'denied' }, { reportId: 'cited', unavailable: 'watch' }]);
+    expect(JSON.stringify(result)).not.toMatch(/hidden|wrong-machine|Detail/);
+    expect(watch.read(owner, { reportId: 'report-old' }).events[0].text).toContain('Detail');
+  } finally { db.close(); watch.stop(); }
+});
+
+it('pages exact assignments across restarts with equal timestamps, missing reports and a separate direction', async () => {
+  const { directions: [a, b] } = await digest({ tracks: [open, { ...open, id: 'other' }] });
+  for (let i = 0; i < 43; i++) {
+    const key = `p${String(i).padStart(2, '0')}`;
+    server.actions.assign(owner, key, child, a.id, 100);
+    if (i < 42) report(`r${i}`, key);
+  }
+  server.actions.assign(owner, 'other', child, b.id, 100);
+  for (let i = 0; i < 4; i++) report(`repeat${i}`, 'p41');
+  const reads = access();
+  const first = await inspect({ direction: a.ref, limit: 20 }, reads);
+  const db = openOrchestrator(dataDir);
+  try {
+    const plans = [];
+    const history = directionHistory({ database: () => ({ all: (sql, args) => {
+      plans.push(db.all(`EXPLAIN QUERY PLAN ${sql}`, args).map(row => row.detail).join('\n'));
+      return db.all(sql, args);
+    } }) }, owner, a);
+    const page = history.page(21);
+    history.reports(page.map(row => row.assignmentId), []);
+    expect(plans).toHaveLength(2);
+    expect(plans[0]).toContain('lead_assignment_direction');
+    expect(plans[1]).toMatch(/lead_fact_assignment .*owner=\? AND <expr>=\?/);
+    expect(plans.join('\n')).not.toMatch(/SCAN (?:lead_assignments|lead_facts|a |f )/);
+  } finally { db.close(); }
+  expect(first.members).toMatchObject([{ sessionId: child, ref: 7 }]);
+  expect(first.assignments[0]).toMatchObject({ reportStatus: 'missing', assignmentId: 'p42' });
+  expect(first.assignments[1]).toMatchObject({ assignmentId: 'p41', reports: [{ reportId: 'repeat3' }, { reportId: 'repeat2' }], reportsTruncated: true });
+  expect(first.assignments).toHaveLength(20);
+  expect(first.hasMore).toBe(true);
+  restart();
+  await expect(inspect({ direction: b.ref, cursor: first.cursor })).rejects.toThrow('cursor');
+  const second = await inspect({ direction: a.ref, limit: 20, cursor: first.cursor }, reads);
+  const third = await inspect({ direction: a.ref, cursor: second.cursor }, reads);
+  expect(second).not.toHaveProperty('brief');
+  expect(third).toMatchObject({ hasMore: false, cursor: null });
+  const keys = [...first.assignments, ...second.assignments, ...third.assignments].map(item => item.assignmentId);
+  expect(new Set(keys).size).toBe(43);
+  expect(keys.at(-1)).toBe('p00');
+  expect(reads.assignmentReceipts).toHaveBeenCalledTimes(3);
+  expect(reads.memberRefs).toHaveBeenCalledTimes(3);
 });
 
 it('normalizes one recommendation, preserves omitted fields and refuses contradictory labels', async () => {

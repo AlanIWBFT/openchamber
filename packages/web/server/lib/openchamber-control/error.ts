@@ -51,6 +51,15 @@ export class OpenChamberControlError extends Error {
 
 export const unverifiedSession = () => new OpenChamberControlError('Could not verify the local session. Try again when OpenCode is available.', 503);
 
+const wrappedErrors = new WeakSet<OpenChamberControlError>();
+export const isExplicitControlError = (error: ControlErrorFields | undefined) => error instanceof OpenChamberControlError && !wrappedErrors.has(error);
+
+export function derivedControlError(source: ControlErrorFields | undefined, message: string, status: number, details: ControlErrorDetails) {
+  const error = new OpenChamberControlError(message, status, details);
+  if (!isExplicitControlError(source)) wrappedErrors.add(error);
+  return error;
+}
+
 export const asControlError = (cause: unknown, fallbackMessage: string, fallbackStatus = 500) => {
   if (cause instanceof OpenChamberControlError) return cause;
   const message = cause instanceof Error ? cause.message : fallbackMessage;
@@ -58,5 +67,5 @@ export const asControlError = (cause: unknown, fallbackMessage: string, fallback
   const status = Number(fields?.statusCode) || Number(fields?.status) || fallbackStatus;
   const details: ControlErrorDetails = {};
   if (fields?.goalConfigured === true) details.goalConfigured = true;
-  return new OpenChamberControlError(message || fallbackMessage, status, details);
+  return derivedControlError(fields, message || fallbackMessage, status, details);
 };

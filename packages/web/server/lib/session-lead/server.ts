@@ -4,12 +4,13 @@ import { readSessionModel } from '../session-warming/runtime.js';
 import { createLeadActions } from './actions.js';
 import { createPublications } from './publication.js';
 import { createPublishReminder } from './publish-reminder.js';
-import { createLeadBriefEntry } from './brief-entry.js';
+import { createLeadBriefEntry, isLegacySnapshot } from './brief-entry.js';
+import { withoutBindings } from './brief-document.js';
 import { createLeadBriefStore } from './brief-store.js';
 import { createLeadHandover } from './handover.js';
 import { createOpenCodeClient } from '../openchamber-sessions/opencode-client.js';
 import { dropInheritedReportRule, inheritedFromParentPatch } from '../openchamber-sessions/fork-inheritance.js';
-import { readLead, type LeadDigest } from './metadata.js';
+import { readLead, type Lead, type LeadDigest } from './metadata.js';
 import { createDirections } from './directions.js';
 import { createRoster } from './roster.js';
 import { createReviewSessions, reviewCallback } from './review-session.js';
@@ -54,7 +55,7 @@ interface SessionLeadServerOptions extends OverviewSources, TeamSources, TeamSta
   hasAvailableIcon: LeadActionDependencies['hasAvailableIcon'];
   readPool: LeadActionDependencies['readPool'];
   resolveSessionDirectory: (sessionId: string) => Promise<string | null>;
-  syncBriefEntry: (sessionId: string, directory: string, brief: string) => Promise<boolean>;
+  syncBriefEntry: (sessionId: string, resolveDirectory: SessionLeadServerOptions['resolveSessionDirectory'], refreshOrExpire: (lead: Lead | null | 'expire-legacy') => Promise<string | null>) => Promise<boolean>;
   executeControl: ReturnType<typeof createOpenChamberControlService>['execute'];
   readWorkflowSettings: () => Promise<WorkflowApprovalSettings | null>;
   readInstanceSettings: () => Promise<{ leadsAutoCompact?: unknown }>;
@@ -138,7 +139,10 @@ export const createSessionLeadServer = ({
   const strategy = createStrategy({
     consult: reviews.run, activity: (owner): ReturnType<typeof team.activity> => team.activity(owner),
     checkpointMembers: roster.flush,
-    journal, inputs: overview.inputs, brief: briefs.read, eligible, sync: syncKnowledge,
+    journal, inputs: overview.inputs, brief: async id => {
+      const body = await briefs.read(id);
+      return body && withoutBindings(body);
+    }, eligible, sync: syncKnowledge,
     selection: async (sessionID, signal) => {
       const directory = indexed(sessionID)?.leadDirectory;
       if (!directory) return null;
@@ -163,17 +167,7 @@ export const createSessionLeadServer = ({
     indexed, ready, isQuiet, journal, strategy, overview, leads: listLeads, pendingRequests,
     live: async () => Object.keys(await openCode('').session.active({ signal: AbortSignal.timeout(10_000) })),
   });
-  const briefEntry = createLeadBriefEntry({
-    briefs: {
-      ...briefs,
-      read: async (id) => {
-        const body = await briefs.read(id);
-        const index = journal.index(id);
-        return index ? `${body ?? ''}\n\n${index}` : body;
-      },
-    },
-    putEntry: (id, directory, body) => syncBriefEntry(id, directory, strategy.withAdvice(id, body) ?? body),
-  });
+  const briefEntry = createLeadBriefEntry({ briefs, journal });
   const safely = (operation: () => void) => {
     try { operation(); } catch { console.warn('[session-lead] Could not update lead history'); }
   };
@@ -332,11 +326,21 @@ export const createSessionLeadServer = ({
     createError,
   });
 
-  const refreshBriefEntry = async (sessionId: string) => {
-    const directory = await resolveSessionDirectory(sessionId) ?? '';
-    const lead = readLead(await readSessionMetadata(sessionId, { directory }));
-    await briefEntry.refresh(sessionId, directory, lead !== null);
-  };
+  const refreshBriefEntry = (sessionId: string) => syncBriefEntry(sessionId, resolveSessionDirectory, async current => {
+    if (current === null || current === 'expire-legacy') {
+      if (current === null) await briefs.forgetDelivered(sessionId);
+      else await briefs.forgetDeliveredIf(sessionId, isLegacySnapshot);
+      return null;
+    }
+    let snapshot: string | null;
+    try {
+      snapshot = await briefEntry.refresh(sessionId, current);
+    } catch (error) {
+      await briefs.forgetDelivered(sessionId);
+      throw error;
+    }
+    return strategy.withAdvice(sessionId, snapshot);
+  });
 
   const startsWorkflowWithoutApproval = async (sessionId: string) => {
     const settings = await readWorkflowSettings();
@@ -356,7 +360,7 @@ export const createSessionLeadServer = ({
       if (!authorize(req)) return res.status(401).json({ error: 'Unauthorized' });
       const sessionID = asNonEmptyString(req.body?.sessionID);
       if (!sessionID) return res.json({ summary: null });
-      const refreshed = await refreshBriefEntry(sessionID).then(() => true, (error: Error) => {
+      const refreshed = await refreshBriefEntry(sessionID).catch((error: Error) => {
         console.warn('[session-lead] brief entry refresh failed:', error.message);
         return false;
       });
@@ -384,7 +388,7 @@ export const createSessionLeadServer = ({
       const owner = run.parentSessionId && team.ownerOf(run.parentSessionId);
       if (owner) roster.workflow(owner, run, identity);
     }),
-    readBriefForEntry: async (id: string) => strategy.withAdvice(id, await briefEntry.forEntry(id)),
+    readBriefForEntry: async (id: string, lead: Lead) => strategy.withAdvice(id, await briefEntry.forEntry(id, lead)),
     poolChanged: (owner: string, pool?: Parameters<typeof team.poolChanged>[1]) => safely(() => {
       const lead = team.poolChanged(owner, pool);
       if (lead) overviewChanged(lead);

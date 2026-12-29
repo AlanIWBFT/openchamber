@@ -37,7 +37,7 @@ export const boardActionFields = {
   'board.members': [...onBoard, 'after'],
   'board.topics': browse,
   'board.search': browse,
-  'board.read': [...onBoard, 'postId', 'threadId', 'offset', 'after', 'limit'],
+  'board.read': [...onBoard, 'postId', 'threadId', 'fromOperation', 'offset', 'after', 'limit'],
   'board.post': [...write, 'channel', 'title'],
   'board.reply': [...write, 'replyTo'],
   'board.subscribe': [...onBoard, 'channel', 'threadId'],

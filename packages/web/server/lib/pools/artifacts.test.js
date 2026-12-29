@@ -82,6 +82,7 @@ it('rejects a late attachment when the lead was deleted during the worker turn',
 
 it('upgrades a v8 squad and opens its earlier report after the original files and the connection are gone', async () => {
   expect(db.get('PRAGMA user_version').user_version).toBe(12);
+  db.exec('DROP INDEX lead_assignment_direction; DROP INDEX lead_fact_assignment');
   db.exec('DROP TABLE board_calls; DROP TABLE local_refs; DROP TABLE control_operations;');
   db.exec('DROP TRIGGER board_group_end; DROP TABLE board_groups; DROP TABLE board_reviewers');
   db.exec(`DROP TRIGGER board_pool_cleanup; DROP TABLE board_children; DROP TABLE board_members; DROP TABLE board_channels;

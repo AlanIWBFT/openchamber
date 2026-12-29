@@ -824,7 +824,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
 
   const entry = createControlEntry({ ...dependencies, sessions: ownSessions, getClient, isHiddenSession, now });
   const { worker } = entry;
-
+  const leadReads = (options: ControlOptions) => ({ options, assignmentReceipts: entry.assignmentReceipts, memberRefs: ownSessions.memberRefs });
   const agentTools = createAgentToolGate(dependencies);
   const executeHere = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, placement?: SessionCreateOptions) => {
     try {
@@ -1043,7 +1043,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (action === 'session.list' || action === 'session.archive' || action === 'report.send') return ownSessions.execute(action, input, contextDirectory, options);
       if (action.startsWith('lead.')) {
         if (!leadActions) throw new OpenChamberControlError('Leads are not available on this server', 503);
-        return leadActions.execute(action, input, asNonEmptyString(options.contextSessionId), options.contextMessageId, options.contextWindow);
+        return leadActions.execute(action, input, asNonEmptyString(options.contextSessionId), options.contextMessageId, options.contextWindow, leadReads(options));
       }
       if (action.startsWith('session.')) {
         const sessionID = asNonEmptyString(input.sessionId);

@@ -189,5 +189,5 @@ export const createSessionListing = (dependencies: SessionListingDependencies) =
     return report(input, asNonEmptyString(options.contextSessionId));
   };
 
-  return { execute, resolveTarget: refs.resolveTarget, withRef: refs.withRef };
+  return { execute, resolveTarget: refs.resolveTarget, withRef: refs.withRef, memberRefs: refs.memberRefs };
 };

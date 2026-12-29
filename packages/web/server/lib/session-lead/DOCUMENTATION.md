@@ -240,11 +240,50 @@ see [local boards](../boards/DOCUMENTATION.md).
 Pass `direction:2` or an exact `directionId` on managed prompts, questions or
 decisions. The hub records the returned prompt ID (`assignmentId`) for that
 lead and machine-qualified session. Reports and usage join by those keys in
-either arrival order. `lead.digest` lists up to 40 recent assignments and 40
+either arrival order. With no arguments `lead.digest` lists up to 40 recent assignments and 40
 reports without copying them into metadata. `directionReports(owner, ref)`
 also finds older and closed work, including explicit `reportIds` (citations)
 and `assignmentIds`. `sessionIds` only aid navigation. `squadIds` link whole
 squads (stored as `poolIds`, see `../pools/DOCUMENTATION.md`).
+
+`lead.digest({direction:2})` reads one open or closed direction from the
+calling Lead. Supply `limit` (1–20, default 8) and the returned `cursor` to
+continue. Leave out all digest writes. Page one includes the matching brief
+section: `bound` identifies a verified link, `unverified` a single matching
+heading. `absent`, `no-brief`, `ambiguous` and `unavailable` distinguish a
+missing section, missing file, duplicate headings and an unverifiable read.
+Read `lead.brief()` for the full text. The direction retains its original
+Lead mark through close and reopen. Earlier records without a mark stay
+`legacy`; a different known mark refuses the read.
+If a track has left the digest but its journal still shows it open, the
+direction returns `state: "unconfirmed"` with `closedAt: null` and the last
+recorded progress. Reopen it explicitly before dispatching more work.
+
+Each page returns progress, a slice of results and explicit links, and one
+row per dispatch, newest first. A dispatch can appear through its original
+direction or an explicit assignment link. `citations` are separate. Match
+reports by owner, machine-qualified member and assignment ID. Keep the two
+latest previews per assignment and flag more with `reportsTruncated`.
+Use `watch.read({reportId})` for the original or `watch.read({direction:2})`
+and its own cursor for the history. A missing report says nothing about
+completion. `dispatch.state` describes the operation. `receipt.atDispatch`
+records prompt, registration and direction outcomes at dispatch; a different
+direction keeps its identifier. Legacy receipts retain the facts recorded
+then. `operation.read({operation})` returns the full authorized receipt.
+
+The query checks the current Lead and access to each receipt. A denied,
+ambiguous or unknown operation supplies no member or report details. A
+missing operation leaves only the Lead's own journal and Watch evidence.
+An existing local member number requires a current contact. A former child
+who now leads a session without a parent can read its own newly marked
+directions. This does not restore its old contacts. An authorized independent
+review receipt grants no contact number or permission to send a follow-up.
+The query never assigns numbers, lists the whole team, changes delivery, retries an operation
+or saves a cursor. Keep the cursor with its original Lead and direction.
+The report lookup compares `json_extract(..., '$.assignment.id')` with
+`+a.id` to remove SQLite's text affinity on the assignment column. Otherwise
+SQLite scans the owner's facts for each assignment instead of seeking both
+keys in `lead_fact_assignment`. Keep the query-plan test with this lookup.
 
 A message from another worker of the same lead can arrive during an active
 local assignment. Keep that assignment visible only for the uninterrupted
@@ -369,7 +408,7 @@ page and lets other clients pay only for the digest they already show.
   section by its exact ID. Use `close:true` instead of `text` to remove it.
   `strands` batches these changes. For an independent key, add with
   `{create:true,id,text}` and edit with `{id,text}`. Unknown edits fail.
-  A strand is at most 600 characters without headings, the file at most 12,000.
+  A strand is at most 600 characters without headings, the brief at most 12,000.
   One call is one write: a failed edit, strand or limit is refused
   with nothing written. A missing file reads as "no brief yet"; a failed read
   is never an empty brief: the knowledge sync then leaves the entry the session
@@ -380,23 +419,54 @@ page and lets other clients pay only for the digest they already show.
   it, joins the free part, so replacing a strand cannot drop it.
 - Every `lead.brief` answer says how full the brief is and which strands are
   largest, and from 9,000 characters a write asks the lead to condense.
+  `applied.strands` returns just this batch's saved text or closure per key.
+  Only writing by `direction` binds a strand to this Lead mark and number.
+  A verified binding can show the existing number of a legacy direction,
+  including one held only in metadata. It leaves the original mark absent
+  and the entire section visible in the snapshot.
+  Writing by `id` clears that link. One HTML comment just under the marker
+  records the bindings and an edit fingerprint checked against the owner.
+  It counts toward neither limit and stays out of the displayed brief and
+  instructions. Keep lasting constraints, approvals and unresolved work in
+  the free text before closing a direction.
 - The agent-tool callback refuses unknown field names in `lead.brief` and
   `lead.digest`, including inside edits, strands, tracks and question cards,
   before the lead action can write. The call's own scope (`sessionId`,
   `directory`, `projectId`) and empty fillers for shared fields pass.
+  Empty fillers alone, such as `lead.digest({cursor:""})`, read the regular
+  digest. Any substantive query field triggers strict direction validation.
   Top-level refusals retain the hints for old digest fields. The control
   service checks those fields for calls outside the agent tool too.
 - A refused `lead.brief` or `lead.digest` throws inside a Code Mode script
   (`agent-tool-plugin.ts`); a direct call gets the `ok: false` envelope. OpenCode
   also marks as a script call the one it recovers when a model calls a Code
   Mode tool directly; a refusal there is a failed call with the same message.
-- The `openchamber.lead-brief` entry holds the brief as it stood when the
-  lead's current stretch of conversation began, kept in `<id>.entry.md` (empty
-  when there was no brief yet). A `lead.brief` call does not touch it, and
-  `lead.brief` calls for one lead run one at a time; every compaction (the plugin hook calls
-  `/lead-compaction` on each one) brings it up to the current brief. A
-  compaction of a session that is no lead drops the copy, so marking it again
-  starts from the current brief.
+  Runtime errors for either action keep the error message without claiming
+  that the server refused the write. Read back the data before retrying.
+- The `openchamber.lead-brief` entry uses `<id>.entry.md`. First delivery
+  and compaction (`/lead-compaction`) take a snapshot with a history index.
+  When it saves space, existing direction numbers can stand in for verified
+  closed sections. Keep legacy, edited or ambiguous sections, open questions,
+  pending answers and directions with current decisions visible. A private
+  snapshot header tracks the Lead mark and omitted IDs and refs. Reopening
+  an omitted direction, losing its reference or changing the mark refreshes
+  the snapshot at the next sync. Ordinary brief edits keep it stable.
+  If the Lead mark changes during the permission check, compaction sends
+  nothing and discards only a legacy snapshot without a header. A snapshot
+  already taken for the new mark stays valid. Ordinary sync still accepts
+  legacy snapshots until compaction.
+  Compaction resolves the directory and checks the Lead role and permissions
+  inside the same session queue as delivery. It never uses a default directory
+  to authorize the brief. Removal of the role, missing access, a failed lookup
+  or a failed snapshot refresh expires the cached copy without sending a brief.
+  The next authorized sync rebuilds it from the original, even after restart.
+  Checking a snapshot after a mark change and removing it each retry once
+  if the file is busy. If the check still fails, the next authorized read
+  repeats it before using the snapshot, preserving a valid new copy.
+  If removal still fails, the server ignores the stale copy until it can
+  replace it. Both failure states live in memory, so restarting before
+  recovery can reuse a stale copy.
+  `lead.brief` calls for one lead run one at a time.
 - The digest is `{ questions, tracks, news, suggestions, updatedAt }` in
   session metadata, so every client gets it through the metadata broadcast. A
   question is `{ id, title, about, question, options: [{ label, effect? }],
@@ -420,6 +490,12 @@ page and lets other clients pay only for the digest they already show.
   questions together. Each answer must match a distinct open revision.
   A lead without a brief file gets `409` and nothing is written, so the
   context a lead wakes up with never rests on the digest alone.
+  `applied.tracks` returns just the committed tracks in request order, including
+  closed ones. `change` distinguishes creation, update, close and reopen;
+  `results` and explicit links list additions after deduplication and
+  `resultCount` gives the accumulated count. A reopen includes the call to read that history. If
+  metadata was saved but the journal write failed, check the digest before
+  retrying. Validation failures precede both writes.
 - The server sets a question's `at` when its id is first stored and keeps it
   when the lead sets the same open card again unchanged. A changed card, or one set
   again after the user answered it, gets a new `at`: `id` and `at` together
@@ -836,7 +912,7 @@ the full history is one of the lead rules (`leadGuidance`), so it holds after
 any compaction. The history read starts from the last turns, because a lead
 lives for weeks and reading all of it into the context would refill it.
 
-### Why the brief entry changes only at compaction and not on every lead.brief
+### Why ordinary edits keep the brief entry stable
 
 OpenCode appends a changed entry to the conversation in full, so a lead that
 rewrites its brief each turn would carry a copy of up to 12,000 characters per

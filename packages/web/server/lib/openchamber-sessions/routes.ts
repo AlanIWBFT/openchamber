@@ -26,7 +26,7 @@ import { readCommandPosition } from './command-position.js';
 import { parseScheduledCommandPrompt } from '../scheduled-tasks/runtime.js';
 import { CHATS_SCOPE_PUBLIC_ID, readChatsDefaults } from '../scheduled-tasks/chats-scope.js';
 import { buildGoalIntroText, createSessionGoal } from '../session-goal/create.js';
-import { OpenChamberControlError, asControlError, controlErrorFields, type ControlErrorDetails } from '../openchamber-control/error.js';
+import { OpenChamberControlError, asControlError, controlErrorFields, derivedControlError, type ControlErrorDetails } from '../openchamber-control/error.js';
 import { readObjective, writeObjective } from '../session-goal/objectives.js';
 import { worktreeSetupOf } from '../projects/worktree-setup.js';
 import { createArchiveStore } from './archive-store.js';
@@ -725,8 +725,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       }
     }
     if (!model) {
-      const error = Object.assign(new Error('No model is configured or available for the requested directory'), { statusCode: 400 });
-      throw error;
+      throw new OpenChamberControlError('No model is configured or available for the requested directory', 400);
     }
     if (variant == null && !isAutoModel(model) && !reusedModel) {
       try {
@@ -1310,21 +1309,16 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       }
       return result;
     } catch (error) {
-      const statusCode = Number(controlErrorFields(error)?.statusCode) || 500;
+      const fields = controlErrorFields(error);
       const forkCreated = action === 'fork' && targetSessionID !== sourceSessionID;
-      const goalConfigured = controlErrorFields(error)?.goalConfigured === true;
       const details: ControlErrorDetails = {};
-      if (forkCreated || goalConfigured) {
+      if (forkCreated || fields?.goalConfigured === true) {
         details.partial = true;
         details.partialAction = forkCreated ? 'fork-created' : 'goal-configured';
         details.sessionId = targetSessionID;
         details.directory = directory;
       }
-      throw new OpenChamberControlError(
-        error instanceof Error ? error.message : `Failed to ${action} session`,
-        statusCode,
-        details,
-      );
+      throw derivedControlError(fields, error instanceof Error ? error.message : `Failed to ${action} session`, Number(fields?.statusCode) || 500, details);
     }
   };
 

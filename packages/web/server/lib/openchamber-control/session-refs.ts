@@ -150,6 +150,35 @@ export function createSessionRefs({ localRefs, boards, getClient, isHiddenSessio
     return viewer(caller, peers);
   }
 
+  async function memberRefs(options: ControlOptions, mark: number, ids: readonly string[], directionMark?: number) {
+    const caller = managed(options);
+    if (caller && boards?.sessionBinding(caller) === 'retired') {
+      const record = await live(caller);
+      const meta = record.metadata?.openchamber;
+      if (directionMark !== mark || !isRecord(meta) || meta.parentID || meta.kind === 'operator-child' ||
+        readLead(record.metadata)?.at !== mark || !await allowed(record, new Map()) || boards.sessionBinding(caller) !== 'retired') throw unavailable();
+      return new Map<string, { ref: number | null; title: string }>();
+    }
+    const view = await directoryView(options, false);
+    if (!view || !localRefs || view.mark !== mark || view.binding) throw unavailable();
+    const contacts = await mapLimited([...new Set(ids)], 6, async id => {
+      if (!id) return null;
+      const record = await live(id).catch(() => null);
+      if (!record) return null;
+      const target = contact(view, record);
+      if (!target || !await allowed(record, view.agents, undefined, false)) return null;
+      return { record, target };
+    });
+    const current = await refresh(view);
+    const members = new Map<string, { ref: number | null; title: string }>();
+    for (const item of contacts) {
+      if (!item || contact(current, item.record)?.key !== item.target.key) continue;
+      const { key, sessionId, title } = item.target;
+      members.set(sessionId, { ref: localRefs.lookup(scope(current.caller, current.owner), key), title });
+    }
+    return members;
+  }
+
   async function withRef(action: string, input: ControlInput, options: ControlOptions, result: SessionActionResult) {
     if (input.ownWork !== true || input.independentReview === true || (action !== 'session.create' && action !== 'session.fork')) return result;
     try {
@@ -263,5 +292,5 @@ export function createSessionRefs({ localRefs, boards, getClient, isHiddenSessio
   }
 
   const visible = (record: ListedSessionRecord, agents: Agents) => allowed(record, agents, undefined, false);
-  return { directoryView, contact, allowed: visible, refresh, issue, withRef, resolveTarget };
+  return { directoryView, contact, allowed: visible, refresh, issue, memberRefs, withRef, resolveTarget };
 }

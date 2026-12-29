@@ -49,7 +49,7 @@ import {
 import { keepResponseAlive } from './keep-alive.js';
 import { SECRET_PARAMETER_PROPERTIES, SECRET_TOOL_DESCRIPTION } from './secret-tool.js';
 import { ACTIONS_PARAMETER_PROPERTIES, ACTIONS_TOOL_DESCRIPTION } from './actions-tool.js';
-import { ACTION_PARAMETER_NAMES, agentOnlyUsageError, LINK_PARAMETER, unknownParameterError } from './action-parameters.js';
+import { ACTION_PARAMETER_NAMES, agentOnlyUsageError, LINK_PARAMETER, RECOVERY_ACTIONS, rejectedInput, replyUsageError, unconfirmedControl, unknownParameterError } from './action-parameters.js';
 import { POOL_CALL_NAMES_HELPER, POOL_CALL_NAMES_HOOK, readAgentCall } from './pool-call-names.js';
 import { BOARD_CONTEXT_HOOK, registerBoardContext } from './board-context.js';
 import type { Boards } from '../boards/runtime.js';
@@ -57,9 +57,9 @@ import { createProjectActionsTool } from '../openchamber-control/project-actions
 import type { ProjectActionsDependencies } from '../openchamber-control/project-actions.js';
 import { createCallbackAddress } from './callback-address.js';
 import { LEAD_COMPACTION_HOOK } from '../session-lead/agent-tool-plugin.js';
-import { leadFieldError } from '../session-lead/actions.js';
+import { hasDirectionQuery, leadFieldError } from '../session-lead/actions.js';
 import { KNOWLEDGE_TOOL_DESCRIPTION, PLAN_SAVE_NOTE_HELPER } from './knowledge-guidance.js';
-import { controlErrorFields } from '../openchamber-control/error.js';
+import { controlErrorFields, isExplicitControlError } from '../openchamber-control/error.js';
 import type { ControlOptions, createOpenChamberControlService } from '../openchamber-control/service.js';
 import { callContext, type AgentToolInput, type AgentToolPayload } from './call-context.js';
 export type { AgentToolInput, AgentToolPayload } from './call-context.js';
@@ -345,7 +345,7 @@ const BOOLEAN_PARAMETER_NAMES = [...new Set([
   .map(([name]) => name)))];
 
 const SHARED_PARAMETER_NAMES = new Map([
-  ['openchamber', Object.keys(CONTROL_PARAMETER_PROPERTIES)],
+  ['openchamber', Object.keys(CONTROL_PARAMETER_PROPERTIES).filter(key => key !== 'fromOperation')],
   ['openchamber_schedule', Object.keys(SCHEDULE_PARAMETER_PROPERTIES)],
   ['openchamber_web', Object.keys(WEB_PARAMETER_PROPERTIES)],
   ['openchamber_memory', Object.keys(MEMORY_PARAMETER_PROPERTIES)],
@@ -599,14 +599,17 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
     const input = { ...given, action };
     const poolFence = (action === 'report.send' && tool === REPORT_TOOL) || action === 'help' || action.startsWith('squad.') || action.startsWith('board.') ? asNonEmptyString(payload.poolFence) : null;
     const allowed = poolFence && action === 'report.send' ? workerReport.keyof().options
+      : poolFence && action === 'board.read' ? names.filter(name => name !== 'fromOperation')
+      : action === 'lead.digest' && !hasDirectionQuery(input) ? names.filter(name => !['direction', 'cursor', 'limit'].includes(name))
       : action === 'wait.start' && asNonEmptyString(input.source) === 'pr' ? [...names, 'url'] : names;
     const placeholders = action === 'watch.stop' || action === 'wait.stop' ? [] : SHARED_PARAMETER_NAMES.get(tool ?? '');
     const usageError = agentOnlyUsageError(action, input)
       ?? leadFieldError(action, input)
-      ?? unknownParameterError(input, allowed, NESTED_PARAMETER_SCHEMAS, action, { isRecord, isString }, placeholders)
+      ?? unknownParameterError(input, allowed, NESTED_PARAMETER_SCHEMAS, action, { isRecord, isString }, placeholders, RECOVERY_ACTIONS.has(action))
+      ?? (action === 'board.reply' ? replyUsageError(input) : null)
       ?? nonBooleanParameterError(input);
     if (usageError) {
-      return createResult({ ok: false, action, error: { message: usageError, kind: 'usage' } });
+      return createResult({ ok: false, action, error: { message: rejectedInput(action, usageError), kind: 'usage' } });
     }
     if (tool === 'openchamber') {
       for (const key of Object.keys(input)) if (key !== 'action' && !allowed.includes(key)) Reflect.deleteProperty(input, key);
@@ -640,12 +643,13 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
         sessionId: fields.sessionId,
         directory: fields.directory,
       };
+      const unexpected = isExplicitControlError(fields) ? undefined : unconfirmedControl(action, Boolean(poolFence));
       result.error = {
-        message: error instanceof Error ? error.message : String(error),
+        message: unexpected ?? (error instanceof Error ? error.message : String(error)),
         ...(isString(fields?.code) && { code: fields.code }),
         ...(fields?.candidates !== undefined && { candidates: fields.candidates }),
         ...(fields?.available !== undefined && { available: fields.available }),
-        kind: Number(fields?.statusCode) >= 400 && Number(fields?.statusCode) < 499 ? 'usage' : 'runtime',
+        kind: !unexpected && fields?.code !== 'operation_unknown' && Number(fields?.statusCode) >= 400 && Number(fields?.statusCode) < 499 ? 'usage' : 'runtime',
       };
       return createResult(result);
     }

@@ -1,5 +1,8 @@
 export const protectedActions: readonly string[] = ['board.post', 'board.reply', 'session.create', 'session.send', 'session.fork'];
 
+export const operationAssignment = `CASE WHEN json_valid(receipt) THEN json_extract(receipt,'$.assignmentId') END`;
+export const operationAssignmentIndex = `CREATE INDEX IF NOT EXISTS control_operation_assignment ON control_operations(caller,${operationAssignment})`;
+
 export const operationSchema = `
   CREATE TABLE control_operations(
     caller TEXT NOT NULL,

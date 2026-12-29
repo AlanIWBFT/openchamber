@@ -127,7 +127,7 @@ constructor retains its existing `Object.assign` behavior.
   such a session of the caller (`403` for any other), so an agent never
   archives the user's sessions. Its description states what it can do and
   leaves cleanup timing to `../session-lead/guidance.ts`. `lead.brief`,
-  `lead.digest`, `lead.decisions` and `lead.team` go to `../session-lead/` (`leadActions`).
+  `lead.digest`, `lead.decisions` and `lead.team` go to `../session-lead/`. `lead.digest` with `direction` reads one direction and can page with `cursor` and `limit`.
   `lead.team` gets the calling step's window from `ControlOptions` and the lead's Goal from its authorization read.
   The user reads `lead.overview` and `lead.readBrief`, requests `lead.refreshOverview` while viewing
   it and opts into independent review through `lead.strategy`.
@@ -455,10 +455,10 @@ constructor retains its existing `Object.assign` behavior.
   preserves service status and partial-result details, and propagates request
   cancellation. It also carries the chat's answer to a waiting page.
 - `control-entry.ts` checks worker access, then claims the authenticated write before resolving any selector.
-  It binds the target, prepares board access and routes the assignment. `assignment.ts` accepts one open Lead
-  `direction` number or `directionId`, checks the plain prompt and records the dispatch receipt before Lead indexing.
-  [Recovery](./operation-recovery.md) covers `operation.list` and `operation.read`. The service closes both stores on shutdown.
-  The authenticated loopback adapter in `../agent-tool` exposes `help` by full action name and preserves structured errors.
+  It passes `completedPost` to boards for `board.read({fromOperation})`. Lead reads receive `assignmentReceipts` and `memberRefs` with the authenticated caller.
+  `assignment.ts` checks one open Lead `direction` or `directionId` and the plain prompt. It records the private Lead mark before dispatch and the receipt before indexing.
+  [Recovery](./operation-recovery.md) covers `operation.list` and `operation.read`. `atDispatch` records prompt, registration and direction at dispatch when available.
+  The service closes both stores on shutdown. `../agent-tool` offers combinations by full action name and preserves structured errors. `asControlError` marks wrapped exceptions so recovery guidance can replace their text.
 
 ## Invariants
 

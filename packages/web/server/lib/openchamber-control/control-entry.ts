@@ -74,7 +74,7 @@ export function createControlEntry({ dataDir, getClient, isHiddenSession, readSe
     let placement: Placement | undefined;
     if (usesBoard(action, input)) {
       if (!boards) throw new OpenChamberControlError('Local boards are unavailable', 403);
-      const prepared = await boards.prepare(action, input, options);
+      const prepared = await boards.prepare(action, input, options, operations?.completedPost);
       if ('result' in prepared) return prepared.result;
       if (prepared.grantBoard) placement = { grantBoard: prepared.grantBoard };
     }
@@ -103,5 +103,5 @@ export function createControlEntry({ dataDir, getClient, isHiddenSession, readSe
     const run = (resolved: ResolvedTarget) => route(action, input, directory, options, here, resolved);
     return operations ? operations.run(action, input, options, run) : run(await sessions.resolveTarget(action, input, options));
   };
-  return { execute, worker, operationRecovery: Boolean(operations), close: () => operations?.close() };
+  return { execute, worker, operationRecovery: Boolean(operations), assignmentReceipts: operations?.assignmentReceipts, close: () => operations?.close() };
 }

@@ -11,12 +11,13 @@ import type { LeadJournal } from './journal.js';
 import type { IndexedSession, SessionIndexChange } from '../session-index/index.js';
 import type { Delegations } from '../nodes/delegations.js';
 
-const direction = trackSchema.extend({
+export const directionSchema = trackSchema.extend({
+  mark: z.number().optional(),
   closedAt: z.number().nullable(), updatedAt: z.number(), results: z.array(z.string()),
   sessionIds: z.array(z.string()), poolIds: z.array(z.string()),
   assignmentIds: z.array(z.string()).optional(), reportIds: z.array(z.string()).optional(),
 });
-type Direction = z.infer<typeof direction>;
+export type Direction = z.infer<typeof directionSchema>;
 interface Stats {
   agents: number; activeAgents: number; activeMs: number; tokens: number | null; cost: number | null;
   gaps: {
@@ -52,6 +53,7 @@ const links = (track: TrackChange) => [
   ...('sessionId' in track && track.sessionId ? [track.sessionId] : []), ...track.sessionIds ?? [],
 ];
 const merge = (old: Direction | undefined, track: TrackChange, at: number): Direction => ({
+  mark: old?.mark,
   id: track.id, title: 'title' in track ? track.title : old?.title ?? '',
   sessionId: 'sessionId' in track && track.sessionId ? track.sessionId : old?.sessionId,
   goal: track.goal ?? old?.goal, line: track.line ?? old?.line ?? '',
@@ -96,30 +98,37 @@ export function createDirections({ journal, entries, complete, listPools, create
       return [report.state === 'waiting' ? { ...agent, state: 'waiting', wait: report.wait } : { ...agent, state: 'stopped' }];
     });
   };
-  const recordsFor = (owner: string, digest?: LeadDigest) => {
+  const recordsFor = (owner: string, digest?: LeadDigest, id?: string) => {
     const records = new Map<string, Direction>();
-    for (const row of db().all('SELECT body FROM lead_directions WHERE owner=?', [owner])) {
-      const item = direction.parse(JSON.parse(z.string().parse(row.body)));
+    for (const row of db().all(`SELECT body FROM lead_directions WHERE owner=?${id ? ' AND id=?' : ''}`, id ? [owner, id] : [owner])) {
+      const item = directionSchema.parse(JSON.parse(z.string().parse(row.body)));
       records.set(item.id, item);
     }
     if (digest) for (const track of digest.tracks) {
+      if (id && track.id !== id) continue;
       const previous = records.get(track.id);
       if (!previous || previous.updatedAt < digest.updatedAt) records.set(track.id, merge(previous, track, digest.updatedAt));
     }
     return records;
   };
-  const save = (owner: string, previous: LeadDigest | undefined, changes: TrackChange[], at: number) => {
-    if (!changes.length) return;
-    db().transaction(() => {
+  const readOne = (owner: string, digest: LeadDigest | undefined, id: string) => recordsFor(owner, digest, id).get(id);
+  const save = (owner: string, previous: LeadDigest | undefined, changes: TrackChange[], at: number, mark?: number) => {
+    if (!changes.length) return [];
+    const saved = db().transaction(() => {
       const records = recordsFor(owner, previous);
-      for (const track of changes) {
-        const item = merge(records.get(track.id), track, at);
+      return changes.map(track => {
+        const before = records.get(track.id);
+        const item = merge(before, track, at);
+        if (!before && mark !== undefined) item.mark = mark;
         db().run(`INSERT INTO lead_directions VALUES(?,?,?) ON CONFLICT(owner,id) DO UPDATE SET body=excluded.body
           WHERE json_extract(lead_directions.body,'$.updatedAt')<=json_extract(excluded.body,'$.updatedAt')`,
         [owner, track.id, JSON.stringify(item)]);
-      }
+        if (!db().get('SELECT changes() AS saved')?.saved) throw createError('A newer direction was already saved.', 409);
+        return { before, item };
+      });
     });
     reset(owner);
+    return saved;
   };
   const inventory = (owner: string) => {
     const children = new Map<string, string[]>();
@@ -170,15 +179,18 @@ export function createDirections({ journal, entries, complete, listPools, create
     }
     return { workers, members, lead, descend, closedDelegations };
   };
-  const validate = (owner: string, digest: LeadDigest | undefined, changes: DigestChanges) => {
+  const validate = (owner: string, digest: LeadDigest | undefined, changes: DigestChanges, mark?: number) => {
     const records = read(owner, digest);
-    const ids = new Set([...records.keys(), ...changes.tracks.map((track) => track.id)]);
+    const current = (item: Direction | undefined) => item?.mark === undefined || mark === undefined || item.mark === mark;
+    const ids = new Set([...records.values()].filter(current).map(item => item.id));
+    for (const track of changes.tracks) ids.add(track.id);
     for (const q of changes.questions) {
       if ('directionId' in q && q.directionId && !ids.has(q.directionId)) throw createError('Use a track id from this lead', 409);
     }
     const sessions = changes.tracks.flatMap(links);
     for (const track of changes.tracks) {
       const previous = records.get(track.id);
+      if (!current(previous)) throw createError('Use a direction from the current Lead. Nothing was saved.', 409);
       const next = merge(previous, track, 0);
       for (const key of ['sessionIds', 'assignmentIds', 'reportIds', 'poolIds', 'results'] as const) {
         const limit = key === 'poolIds' ? 64 : key === 'results' ? 20 : 200;
@@ -545,5 +557,5 @@ export function createDirections({ journal, entries, complete, listPools, create
     }
     return { directions, stats };
   };
-  return { read, save, validate, inventory, loadRemote, project, observeDelegations, remoteTeam, reset, activity, member, assigned, reported, inventoryChanged, usageChanged };
+  return { read, readOne, save, validate, inventory, loadRemote, project, observeDelegations, remoteTeam, reset, activity, member, assigned, reported, inventoryChanged, usageChanged };
 }

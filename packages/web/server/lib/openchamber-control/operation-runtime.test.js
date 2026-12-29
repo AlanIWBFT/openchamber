@@ -28,6 +28,7 @@ const caller = (contextCallId, contextSessionId = 'owner', contextMessageId = 'm
 });
 const send = { sessionId: 'child', prompt: 'sensitive prompt' };
 const landed = { sessionId: 'child', directory: '/repo', promptDispatched: true, assignmentId: 'msg_queued' };
+const plain = { ...landed, atDispatch: { prompt: 'dispatched', registration: 'not-requested', direction: 'not-requested' } };
 const post = { title: 'sensitive title', body: 'sensitive body' };
 const denial = [{ action: 'openchamber', resource: '*', effect: 'deny' }];
 const forbidden = { statusCode: 403 };
@@ -156,7 +157,7 @@ it('rechecks the original author and sender membership, including revoke then re
   await call('session.send', input, opts);
   expect(here.mock.calls[0][1]).toEqual({ ...send, directory: '/repo' });
   restart();
-  expect(await call('session.send', input, opts)).toEqual(landed);
+  expect(await call('session.send', input, opts)).toEqual(plain);
   expect((await read(1)).receipt.assignmentId).toBe(landed.assignmentId);
   await call('board.revoke', { boardId, sessionId: 'child' }, caller('revoke'));
   await expect(read(1, true, 'child')).rejects.toMatchObject(forbidden);
@@ -200,7 +201,7 @@ it('keeps implicit author selection ambiguous after a second board appears', asy
   await expect(read(1)).rejects.toMatchObject(forbidden);
   await expect(call('session.send', input, caller('implicit'))).rejects.toMatchObject(forbidden);
   expect((await read(2)).receipt.sessionId).toBe('child');
-  expect(await call('session.send', { ...input, boardId }, caller('explicit'))).toEqual(landed);
+  expect(await call('session.send', { ...input, boardId }, caller('explicit'))).toEqual(plain);
   expect(here).toHaveBeenCalledTimes(2);
 });
 
@@ -224,13 +225,16 @@ it.each(['after restart', 'before the receipt'])('pins first automatic Lead enro
   expect(member).toMatchObject({ owner: 'owner', mark: 3 });
   restart();
   if (when === 'after restart') {
-    expect(await call('session.send', send, opts)).toEqual(landed);
+    expect(await call('session.send', send, opts)).toEqual(plain);
     expect((await read(1)).receipt).toMatchObject({ assignmentId: landed.assignmentId });
+    expect(await entry.assignmentReceipts(caller('digest'), 3, [assignment()])).toMatchObject([{ operation: 1 }]);
     records.get('owner').metadata.openchamber.lead.at = 4;
     await expect(read(1)).rejects.toMatchObject(forbidden);
+    expect(await entry.assignmentReceipts(caller('digest'), 4, [assignment()])).toEqual([{ unavailable: 'denied' }]);
     records.get('owner').metadata.openchamber.lead.at = 3;
     replaceMember(member);
   }
+  expect(await entry.assignmentReceipts(caller('digest'), 3, [assignment()])).toEqual([{ unavailable: 'denied' }]);
   await expect(call('session.send', send, opts)).rejects.toMatchObject(forbidden);
   await expect(read(1)).rejects.toMatchObject(forbidden);
   expect(here).toHaveBeenCalledTimes(1);
@@ -242,7 +246,7 @@ it('rechecks an exact peer after restart, including a later title collision or r
   const peer = { to: { peer: records.get('child').title }, prompt: send.prompt };
   await call('session.send', peer, opts);
   restart();
-  expect(await call('session.send', peer, opts)).toEqual(landed);
+  expect(await call('session.send', peer, opts)).toEqual(plain);
   expect((await read(1, false, 'sibling')).receipt.sessionId).toBe('child');
   expect(JSON.stringify(rows())).not.toContain('sensitive');
   records.set('another', { ...record('another', 'owner'), title: peer.to.peer });
@@ -259,7 +263,7 @@ it('resolves a session number again and refuses the former number when its membe
   expect(ref).toBeGreaterThan(0);
   await call('session.send', input, opts);
   restart();
-  expect(await call('session.send', input, opts)).toEqual(landed);
+  expect(await call('session.send', input, opts)).toEqual(plain);
   await createBoard();
   await expect(call('session.send', input, opts)).rejects.toMatchObject(forbidden);
   await expect(read(1)).rejects.toMatchObject(forbidden);
@@ -290,12 +294,13 @@ it.each(['session.create', 'session.fork', 'session.send'])('serializes retries 
   const input = action === 'session.send' ? send : { prompt: send.prompt, ownWork: true };
   const opts = caller('one');
   const [a, b] = await Promise.all([call(action, input, opts), call(action, input, { ...opts })]);
-  expect(a).toEqual(landed);
-  expect(b).toEqual(landed);
+  const expected = action === 'session.send' ? plain : { ...landed, atDispatch: { ...plain.atDispatch, registration: 'unknown' } };
+  expect(a).toEqual(expected);
+  expect(b).toEqual(expected);
   restart();
   await expect(call(action, { ...input, prompt: 'different' }, opts)).rejects.toMatchObject(conflict);
   await expect(call(action, input, { ...opts, contextPoolFence: 'other' })).rejects.toMatchObject(conflict);
-  expect(await call(action, input, opts)).toEqual(landed);
+  expect(await call(action, input, opts)).toEqual(expected);
   expect(here).toHaveBeenCalledTimes(1);
   await call(action, input, caller('two'));
   expect(here).toHaveBeenCalledTimes(2);
@@ -339,7 +344,7 @@ it('keeps partial forks and missing prompt acknowledgements discoverable without
   await expect(call('session.send', send, caller('no-id'))).rejects.toMatchObject(uncertain);
   restart();
   expect(await read(1)).toMatchObject({ state: 'unknown', sessionId: 'child' });
-  expect(await read(2)).toMatchObject({ state: 'unknown', receipt: { promptDispatched: false }, verify: expect.stringContaining('Prompt execution is unconfirmed') });
+  expect(await read(2)).toMatchObject({ state: 'unknown', receipt: { promptDispatched: false, atDispatch: { prompt: 'unknown' } }, verify: expect.stringContaining('Prompt execution is unconfirmed') });
   await expect(call('session.fork', fork, caller('fork'))).rejects.toMatchObject(uncertain);
   await expect(call('session.send', send, caller('no-id'))).rejects.toMatchObject(uncertain);
   expect(here).toHaveBeenCalledTimes(2);
@@ -375,6 +380,423 @@ function openControl(overrides = {}) {
 function readyTarget(id = 'child', directory = dataDir) {
   return Object.assign(records.get(id), { location: { directory }, model: { providerID: 'test', id: 'model' } });
 }
+
+const assignment = (assignmentId = landed.assignmentId, sessionId = 'child') => ({ assignmentId, sessionId, machineId: null });
+const directed = { ...send, returnResult: true, direction: 1 };
+function asLead() {
+  records.get('owner').metadata = { openchamber: { lead: { at: 3 } } };
+  leadActions.checkDirection = vi.fn(async (owner, ref, onMark) => {
+    expect(owner).toBe('owner');
+    expect(ref).toBe(1);
+    onMark(3);
+    return 'ui';
+  });
+}
+
+it('lets a former board child read its own Lead generation without reviving old grants or fallback history', async () => {
+  const boardId = await createBoard();
+  const old = caller('prior', 'child');
+  await call('board.post', post, old);
+  const prior = records.get('child').metadata;
+  const current = { openchamber: { lead: { at: 7 } } };
+  records.get('child').metadata = current;
+  boards.changed('child', prior, current);
+  expect(boards.sessionBinding('child')).toBe('retired');
+  records.set('worker', record('worker', 'child'));
+  leadActions.checkDirection = vi.fn(async (owner, ref, checked) => {
+    expect(owner).toBe('child');
+    checked(7);
+    return 'ui';
+  });
+  const opts = caller('new', 'child');
+  const input = { ...directed, sessionId: 'worker' };
+  const submit = vi.fn(async (_, next, directory, options) => {
+    const grant = await (await prepareSend(boards, next, options)(true)).grantBoard(next.sessionId);
+    grant.check();
+    return { ...landed, sessionId: 'worker' };
+  });
+  const query = (keys, mark = 7) => entry.assignmentReceipts(caller('digest', 'child'), mark, keys);
+  expect(await query([])).toEqual([]);
+  await call('session.send', input, opts, submit);
+  restart();
+  const keys = [assignment(landed.assignmentId, 'worker'), assignment('legacy', 'worker')];
+  expect(await query(keys)).toMatchObject([{ operation: 2, state: 'completed' }, { unavailable: 'denied' }]);
+  expect((await read(2, false, 'child')).receipt.sessionId).toBe('worker');
+  await expect(read(1, false, 'child')).rejects.toMatchObject(forbidden);
+  await expect(call('board.post', { ...post, boardId }, caller('old-board', 'child'))).rejects.toMatchObject(forbidden);
+  for (const extra of [{ kind: 'operator-child', parentID: 'owner' }, { kind: 'workflow-agent' }, { poolId: 'pool' }, { parentID: 'owner' }]) {
+    records.get('child').metadata = { openchamber: { ...current.openchamber, ...extra } };
+    await expect(query([])).rejects.toMatchObject(forbidden);
+  }
+  records.get('child').metadata = current;
+  records.get('child').parentID = 'owner';
+  await expect(query([])).rejects.toMatchObject(forbidden);
+  delete records.get('child').parentID;
+  current.openchamber.lead.at = 8;
+  await expect(query([])).rejects.toMatchObject(forbidden);
+  expect(await query(keys, 8)).toEqual([{ unavailable: 'denied' }, { unavailable: 'denied' }]);
+  await expect(call('session.send', input, opts, submit)).rejects.toMatchObject(forbidden);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+const reviewInput = { ownWork: true, direction: 1, independentReview: true, prompt: 'Check', model: 'test/model' };
+async function independentReview() {
+  asLead();
+  const opts = caller('independent');
+  const control = openControl({ leadActions, dispatchResults: { register: vi.fn(async () => {}) } });
+  client.session.synthetic = vi.fn(async () => {});
+  client.model.list = async () => ({ data: [{ providerID: 'test', id: 'model', modelID: 'model', variants: [] }] });
+  client.session.create = vi.fn(async params => {
+    const created = { ...record('reviewer', 'owner'), ...params, location: { directory: dataDir }, model: { providerID: 'test', id: 'model' } };
+    records.set(created.id, created);
+    return created;
+  });
+  try {
+    const result = await control.execute('session.create', reviewInput, dataDir, opts);
+    expect(result).toMatchObject({ sessionId: 'reviewer', direction: 1, assignmentId: landed.assignmentId });
+    expect(result).not.toHaveProperty('ref');
+  } finally {
+    control.close();
+  }
+  restart();
+  return opts;
+}
+
+it('returns a pinned independent review only to its current Lead, with no contact, board or directory', async () => {
+  const opts = await independentReview();
+  const query = (mark = 3) => entry.assignmentReceipts(caller('digest'), mark, [assignment(landed.assignmentId, 'reviewer')]);
+  const restricted = [{ unavailable: 'denied' }];
+  expect(boards.isIndependentReviewer('reviewer')).toBe(true);
+  expect(boards.sessionBinding('reviewer')).toBe('retired');
+  const before = rows();
+  const [item] = await query();
+  expect(item).toEqual({ operation: 1, state: 'completed', action: 'session.create', receipt: (await read(1)).receipt });
+  expect(item.receipt).not.toHaveProperty('directory');
+  expect(item.receipt).not.toHaveProperty('ref');
+  expect(await sessions.memberRefs(opts, 3, ['reviewer'], 3)).toEqual(new Map());
+  expect(db.all('SELECT * FROM board_children')).toEqual([]);
+  expect(db.all('SELECT * FROM board_members')).toEqual([]);
+  expect(rows()).toEqual(before);
+  const reviewer = records.get('reviewer');
+  for (const change of [{ permissions: denial }, { metadata: {} }, { metadata: record('reviewer', 'other').metadata }, { time: { archived: 1 } }]) {
+    records.set('reviewer', { ...reviewer, ...change });
+    expect(await query()).toEqual(restricted);
+  }
+  records.set('reviewer', reviewer);
+  records.get('owner').metadata.openchamber.lead.at = 4;
+  expect(await query(4)).toEqual(restricted);
+  records.get('owner').metadata.openchamber.lead.at = 3;
+  db.run("INSERT INTO board_post_ranges(session,board) VALUES('reviewer','former-attempt')");
+  expect(await query()).toEqual(restricted);
+  db.run("DELETE FROM board_post_ranges WHERE session='reviewer'");
+  db.run("INSERT INTO board_children VALUES('reviewer','old-board')");
+  expect(boards.isIndependentReviewer('reviewer')).toBe(false);
+  expect(await query()).toEqual(restricted);
+  db.run("DELETE FROM board_reviewers WHERE session='reviewer'");
+  expect(boards.sessionBinding('reviewer')).toBe('retired');
+  expect(await query()).toEqual(restricted);
+});
+
+it.each(['takeover', 'archive', 'read', 'replay'])('withholds a reviewer receipt on a late change during the last Lead check: %s', async change => {
+  const opts = await independentReview();
+  await call('session.send', directed, caller('other-send'), async () => ({ ...landed, assignmentId: 'other-job' }));
+  const settings = vi.fn(deps.readSettingsFromDiskMigrated);
+  const ops = createOperations({ ...deps, resolveTarget: sessions.resolveTarget, readSettingsFromDiskMigrated: settings });
+  try {
+    const reviewer = records.get('reviewer');
+    settings.mockImplementationOnce(deps.readSettingsFromDiskMigrated).mockImplementationOnce(async () => {
+      if (change !== 'archive') {
+        records.set('reviewer', { ...reviewer, metadata: {} });
+        boards.changed('reviewer', reviewer.metadata, {});
+      } else {
+        records.set('reviewer', { ...reviewer, time: { archived: 1 } });
+        boards.retire('reviewer');
+      }
+      return deps.readSettingsFromDiskMigrated();
+    });
+    if (change === 'read') {
+      await expect(ops.run('operation.read', { operation: 1 }, caller('read'), here)).rejects.toMatchObject(forbidden);
+    } else if (change === 'replay') {
+      await expect(ops.run('session.create', reviewInput, opts, here)).rejects.toMatchObject(forbidden);
+      expect(here).not.toHaveBeenCalled();
+    } else {
+      const page = await ops.assignmentReceipts(caller('digest'), 3, [assignment(landed.assignmentId, 'reviewer'), assignment('other-job')]);
+      expect(page[0]).toEqual({ unavailable: 'denied' });
+      expect(page[1]).toMatchObject({ operation: 2, receipt: { assignmentId: 'other-job' } });
+    }
+    expect(boards.isIndependentReviewer('reviewer')).toBe(true);
+    expect(boards.sessionBinding('reviewer')).toBe('retired');
+  } finally {
+    ops.close();
+  }
+});
+
+it.each([false, true])('distinguishes a lost prompt acknowledgement from an explicit refusal on 400 (explicit: %s)', async explicit => {
+  const control = openControl();
+  readyTarget();
+  const opts = caller('prompt-400');
+  const cause = explicit ? new OpenChamberControlError('Explicit refusal', 400) : Object.assign(new Error('sensitive unconfirmed outcome'), { statusCode: 400 });
+  client.session.prompt.mockRejectedValueOnce(cause);
+  try {
+    await expect(control.execute('session.send', send, dataDir, opts)).rejects.toMatchObject(explicit
+      ? { statusCode: 400, message: 'Explicit refusal' }
+      : { ...uncertain, message: expect.not.stringContaining('sensitive') });
+  } finally {
+    control.close();
+  }
+  restart();
+  const state = { status: 'error', input: { action: 'session.send', parameters: send }, error: 'sensitive unconfirmed outcome' };
+  client.session.message.get.mockResolvedValue({ id: 'msg_1', type: 'assistant', content: [{ type: 'tool', name: 'openchamber', id: 'prompt-400', state }] });
+  const detail = await read(1, true);
+  expect(detail.original).toMatchObject({ source: 'direct', redacted: true, receiptUnavailable: true });
+  expect(detail.state).toBe(explicit ? 'failed' : 'unknown');
+  if (!explicit) expect(detail.verify).toContain('session.messages');
+  expect(JSON.stringify([rows(), detail])).not.toContain('sensitive');
+  await expect(call('session.send', send, opts)).rejects.toMatchObject(explicit ? { code: 'operation_failed' } : uncertain);
+  expect(client.session.prompt).toHaveBeenCalledTimes(1);
+  expect(here).not.toHaveBeenCalled();
+});
+
+it.each(['session.fork', 'session.send'])('persists the original Lead mark before an unconfirmed %s and checks it on read and replay', async action => {
+  asLead();
+  const fork = action === 'session.fork';
+  const input = { ...directed, sessionId: 'other' };
+  const opts = caller('interrupted');
+  const target = fork ? 'branch' : 'other';
+  const partial = { partial: true, partialAction: 'fork-created', sessionId: target, directory: dataDir };
+  const control = openControl({ leadActions, dispatchResults: { register: vi.fn() } });
+  readyTarget('other');
+  let saved;
+  client.session.fork = vi.fn(async () => {
+    saved = JSON.parse(rows()[0].binding);
+    records.set('branch', record('branch'));
+    return readyTarget('branch');
+  });
+  client.session.prompt.mockImplementation(async () => {
+    saved ??= JSON.parse(rows()[0].binding);
+    throw new Error('sensitive');
+  });
+  try {
+    await expect(control.execute(action, input, dataDir, opts)).rejects.toMatchObject(fork ? { ...uncertain, ...partial } : uncertain);
+  } finally {
+    control.close();
+  }
+  expect(client.session.prompt).toHaveBeenCalledTimes(1);
+  expect(saved.leadMark).toBe(3);
+  restart();
+  expect(await read(1)).toMatchObject({ state: 'unknown', sessionId: target });
+  await expect(call(action, input, opts)).rejects.toMatchObject(fork ? { ...uncertain, ...partial } : uncertain);
+  const before = rows();
+  for (const metadata of [{}, { openchamber: { lead: { at: 8 } } }]) {
+    records.get('owner').metadata = metadata;
+    await expect(read(1, true)).rejects.toMatchObject(forbidden);
+    await expect(call(action, input, opts)).rejects.toMatchObject(forbidden);
+  }
+  expect(rows()).toEqual(before);
+  expect(client.session.message.get).not.toHaveBeenCalled();
+  expect(here).not.toHaveBeenCalled();
+});
+
+it('never enters dispatch without a verified and saved Lead mark', async () => {
+  asLead();
+  leadActions.checkDirection.mockResolvedValueOnce('ui');
+  await expect(call('session.send', directed, caller('no-mark'))).rejects.toMatchObject({ statusCode: 409 });
+  db.exec(`CREATE TRIGGER refuse_mark BEFORE UPDATE ON control_operations WHEN json_extract(NEW.binding,'$.leadMark') IS NOT NULL
+    BEGIN SELECT RAISE(ABORT,'checkpoint unavailable'); END;`);
+  await expect(call('session.send', directed, caller('no-save'))).rejects.toMatchObject(uncertain);
+  expect(here).not.toHaveBeenCalled();
+  expect(leadActions.assign).not.toHaveBeenCalled();
+});
+
+it('withholds the original partial fork response when the Lead changes before the error arrives', async () => {
+  asLead();
+  const partial = { partial: true, partialAction: 'fork-created', sessionId: 'other', directory: '/repo' };
+  await expect(call('session.fork', { ...directed, sessionId: 'other' }, caller('changed'), async () => {
+    records.get('owner').metadata.openchamber.lead.at = 4;
+    throw new OpenChamberControlError('lost prompt', 500, partial);
+  })).rejects.toMatchObject(forbidden);
+  expect(JSON.parse(rows()[0].binding)).toMatchObject({ leadMark: 3, partialAction: 'fork-created' });
+  await expect(read(1)).rejects.toMatchObject(forbidden);
+});
+
+it.each(['registered', 'registration threw', 'index threw'])('keeps dispatch, registration and direction separate after restart: %s', async outcome => {
+  asLead();
+  const register = vi.fn(async () => {
+    if (outcome === 'registration threw') throw new Error('sensitive registration error');
+  });
+  const control = openControl({ leadActions, dispatchResults: { register } });
+  readyTarget();
+  const failed = outcome === 'registration threw';
+  const indexFailed = outcome === 'index threw';
+  if (indexFailed) leadActions.assign.mockImplementation(() => { throw new Error('sensitive index error'); });
+  const facts = { prompt: 'dispatched', registration: failed ? 'failed' : 'registered', direction: indexFailed ? 'failed' : 'linked', directionId: 'ui' };
+  const opts = caller('managed');
+  try {
+    const result = control.execute('session.send', directed, dataDir, opts);
+    if (indexFailed) await expect(result).rejects.toMatchObject(uncertain);
+    else {
+      const answer = await result;
+      expect(answer).toMatchObject({ atDispatch: facts, direction: 1, promptDispatched: true });
+      if (failed) expect(answer.resultDelivery).toEqual({ status: 'not-scheduled', reason: expect.stringContaining('Do not resend') });
+      else expect(answer.resultDelivery).toMatchObject({ status: 'pending', registered: true });
+    }
+  } finally {
+    control.close();
+  }
+  restart();
+  const history = await read(1);
+  expect(history).toMatchObject({ state: indexFailed ? 'unknown' : 'completed', receipt: { atDispatch: facts, promptDispatched: true } });
+  expect(history.receipt.direction).toBe(indexFailed ? undefined : 1);
+  expect(history.receipt.resultDelivery).toEqual(failed ? { status: 'not-scheduled' } : { status: 'pending', registered: true });
+  expect(await entry.assignmentReceipts(caller('digest'), 3, [assignment()])).toEqual([
+    { operation: 1, action: 'session.send', state: history.state, receipt: history.receipt },
+  ]);
+  const replay = call('session.send', directed, opts);
+  if (indexFailed) await expect(replay).rejects.toMatchObject(uncertain);
+  else expect(await replay).toMatchObject({ atDispatch: facts, resultDelivery: { note: expect.stringContaining('Current delivery is unverified') } });
+  expect(JSON.stringify([history, rows()])).not.toContain('sensitive');
+  expect(here).not.toHaveBeenCalled();
+  expect(client.session.prompt).toHaveBeenCalledTimes(1);
+  expect(register).toHaveBeenCalledTimes(1);
+  expect(leadActions.assign).toHaveBeenCalledTimes(1);
+});
+
+it('compares the original dispatch facts exactly, including a legacy pending receipt without registration evidence', async () => {
+  asLead();
+  here.mockResolvedValue({ ...landed, resultDelivery: { status: 'pending', registered: true, note: 'sensitive text' } });
+  const answer = await call('session.send', directed, caller('original'));
+  const state = { status: 'completed', input: { action: 'session.send', parameters: directed } };
+  const original = async data => {
+    state.content = [{ type: 'text', text: JSON.stringify({ ok: true, action: 'session.send', data }) }];
+    client.session.message.get.mockResolvedValue({ id: 'msg_1', type: 'assistant', content: [{ type: 'tool', name: 'openchamber', id: 'original', state }] });
+    return (await read(1, true)).original;
+  };
+  expect((await original(answer)).receipt).toEqual((await read(1)).receipt);
+  for (const changed of [{ direction: 2 }, { atDispatch: { ...answer.atDispatch, registration: 'failed' } }, { resultDelivery: { status: 'pending' } }]) {
+    expect((await original({ ...answer, ...changed })).receiptUnavailable).toBe(true);
+  }
+  const legacy = { sessionId: 'child', promptDispatched: true, assignmentId: landed.assignmentId, resultDelivery: { status: 'pending' } };
+  db.run("UPDATE control_operations SET receipt=?, binding=json_remove(binding,'$.leadMark')", [JSON.stringify(legacy)]);
+  const before = rows();
+  expect((await original(legacy)).receipt).toEqual(legacy);
+  expect((await original(answer)).receiptUnavailable).toBe(true);
+  expect((await read(1)).receipt).toEqual(legacy);
+  expect(await entry.assignmentReceipts(caller('digest'), 3, [assignment()])).toEqual([{ unavailable: 'denied' }]);
+  expect(rows()).toEqual(before);
+});
+
+it('checks only page targets and rejects ambiguous IDs, stale bindings, peer selectors and remote namesakes independently', async () => {
+  asLead();
+  const keys = ['a', 'b', 'peer', 'duplicate', 'duplicate', 'broken'].map(id => assignment(id));
+  for (const [index, key] of keys.entries()) {
+    here.mockResolvedValueOnce({ ...landed, assignmentId: key.assignmentId });
+    await call('session.send', directed, caller(`send${index}`));
+  }
+  db.run("UPDATE control_operations SET binding=json_set(binding,'$.peer','unverified') WHERE number=3");
+  db.run("UPDATE control_operations SET binding='{' WHERE number=6");
+  const before = rows();
+  client.session.list = vi.fn(client.session.list);
+  client.session.get = vi.fn(client.session.get);
+  const query = items => entry.assignmentReceipts(caller('digest'), 3, items);
+  const restricted = { unavailable: 'denied' };
+  expect(await query([keys[1], keys[0], keys[2], keys[3], keys[5], assignment('missing'), { ...keys[0], machineId: 'node' }, assignment('a', 'other')])).toMatchObject([
+    { operation: 2, receipt: { assignmentId: 'b' } }, { operation: 1, receipt: { assignmentId: 'a' } }, restricted, { unavailable: 'ambiguous' },
+    { unavailable: 'unknown' }, { unavailable: 'missing' }, restricted, restricted,
+  ]);
+  expect(client.session.get.mock.calls.filter(([arg]) => arg.sessionID === 'child').length).toBeLessThanOrEqual(2);
+  expect(client.session.list).not.toHaveBeenCalled();
+  expect(client.session.message.get).not.toHaveBeenCalled();
+  const target = records.get('child');
+  for (const change of [{ permissions: denial }, { location: { directory: '/moved' } }, { metadata: { hidden: true } }, { metadata: {} }, { time: { archived: 1 } }]) {
+    records.set('child', { ...target, ...change });
+    expect(await query([keys[0]])).toEqual([restricted]);
+  }
+  records.set('child', target);
+  records.get('owner').metadata.openchamber.lead.at = 4;
+  expect(await entry.assignmentReceipts(caller('digest'), 4, [keys[0]])).toEqual([restricted]);
+  await expect(query([])).rejects.toMatchObject(forbidden);
+  expect(rows()).toEqual(before);
+});
+
+it('authenticates even an empty page and refuses the whole page on caller revocation during a target check', async () => {
+  asLead();
+  await call('session.send', directed, caller('sent'));
+  const opts = caller('digest');
+  for (const extra of [{ controlToolAuthorized: false }, { contextMessageId: '' }, { contextCallId: '' }, { contextPoolFence: 'worker' }, { hubCaller: {} }]) {
+    await expect(entry.assignmentReceipts({ ...opts, ...extra }, 3, [])).rejects.toMatchObject(forbidden);
+  }
+  const get = client.session.get;
+  client.session.get = input => {
+    if (input.sessionID === 'child') records.get('owner').permissions = denial;
+    return get(input);
+  };
+  await expect(entry.assignmentReceipts(opts, 3, [assignment()])).rejects.toMatchObject(forbidden);
+  await expect(entry.assignmentReceipts(opts, 3, [])).rejects.toMatchObject(forbidden);
+});
+
+it('rechecks a referenced target once per selector and rejects replacement during the final caller check', async () => {
+  asLead();
+  const opts = caller('digest');
+  const grant = await (await prepareSend(boards, send, opts)(true)).grantBoard('child');
+  grant.check();
+  const member = boards.sessionBinding('child');
+  const { ref } = await sessions.withRef('session.create', { ownWork: true }, opts, landed);
+  const keys = [assignment('first'), assignment('next')];
+  for (const key of keys) {
+    here.mockResolvedValueOnce({ ...landed, assignmentId: key.assignmentId });
+    await call('session.send', { to: ref, prompt: send.prompt, returnResult: true, direction: 1 }, caller(key.assignmentId));
+  }
+  const resolveTarget = vi.fn(sessions.resolveTarget);
+  const settings = vi.fn(deps.readSettingsFromDiskMigrated);
+  const ops = createOperations({ ...deps, resolveTarget, readSettingsFromDiskMigrated: settings });
+  try {
+    expect(await ops.assignmentReceipts(opts, 3, keys)).toMatchObject([{ operation: 1 }, { operation: 2 }]);
+    expect(resolveTarget).toHaveBeenCalledTimes(1);
+    settings.mockImplementationOnce(deps.readSettingsFromDiskMigrated).mockImplementationOnce(async () => {
+      db.run('UPDATE board_members SET active=0 WHERE id=?', [member.memberId]);
+      grantChild(db, member.boardId, 'child');
+      return deps.readSettingsFromDiskMigrated();
+    });
+    expect(await ops.assignmentReceipts(opts, 3, keys)).toEqual([{ unavailable: 'denied' }, { unavailable: 'denied' }]);
+    expect(boards.sessionBinding('child').memberId).not.toBe(member.memberId);
+  } finally {
+    ops.close();
+  }
+});
+
+it('keeps a silent create, an unconfirmed return and a dispatch without an assignment distinct', async () => {
+  asLead();
+  const silent = { sessionId: 'child', directory: '/repo', promptDispatched: false };
+  here.mockResolvedValueOnce(silent)
+    .mockResolvedValueOnce({ ...silent, promptError: 'sensitive error', resultDelivery: { status: 'not-scheduled' } })
+    .mockResolvedValueOnce({ ...silent, promptDispatched: true, resultDelivery: { status: 'pending', registered: true } });
+  expect((await call('session.create', { ownWork: true }, caller('silent'))).atDispatch).toEqual({
+    prompt: 'not-dispatched', registration: 'not-requested', direction: 'not-requested',
+  });
+  await expect(call('session.send', directed, caller('uncertain'))).rejects.toMatchObject(uncertain);
+  expect((await read(2)).receipt.atDispatch).toEqual({ prompt: 'unknown', registration: 'not-scheduled', direction: 'unknown', directionId: 'ui' });
+  const fork = await call('session.fork', { ownWork: true, prompt: send.prompt, direction: 1 }, caller('fork'));
+  expect(fork.atDispatch).toEqual({ prompt: 'dispatched', registration: 'registered', direction: 'unknown', directionId: 'ui' });
+  expect(fork).not.toHaveProperty('direction');
+  expect(leadActions.assign).not.toHaveBeenCalled();
+  records.get('owner').metadata.openchamber.lead.at = 4;
+  await expect(read(3)).rejects.toMatchObject(forbidden);
+});
+
+it.each([true, false])('preserves the remote scheduling signal (%s) without opening a local namesake', async scheduled => {
+  const remote = vi.fn(async () => ({ ...landed, remoteResultScheduled: scheduled }));
+  const machineWork = machineRoute(() => 'abcdef123456', remote);
+  entry.close();
+  entry = createControlEntry({ ...deps, machineWork });
+  client.session.get = vi.fn(client.session.get);
+  const result = await call('session.send', send, caller('remote'));
+  expect(result.resultDelivery.status).toBe(scheduled ? 'pending' : 'not-scheduled');
+  expect(result.resultDelivery.registered).toBe(scheduled ? true : undefined);
+  expect(result.atDispatch).toEqual({ prompt: 'dispatched', registration: scheduled ? 'registered' : 'unknown', direction: 'not-requested' });
+  await expect(read(1)).rejects.toMatchObject(forbidden);
+  expect(client.session.get).not.toHaveBeenCalledWith({ sessionID: 'child' });
+  expect(remote).toHaveBeenCalledTimes(1);
+});
 
 function worktreeControl(overrides = {}) {
   const worktree = join(dataDir, 'checkout');
@@ -654,7 +1076,7 @@ it('does not dispatch an unverifiable local target or retry it after the binding
   expect((await list({ state: 'failed' })).operations).toHaveLength(4);
   await expect(call('session.send', send, opts)).rejects.toMatchObject({ code: 'operation_failed' });
   expect(here).not.toHaveBeenCalled();
-  expect(await call('session.send', send, caller('fresh'))).toEqual(landed);
+  expect(await call('session.send', send, caller('fresh'))).toEqual(plain);
   expect(here).toHaveBeenCalledTimes(1);
 });
 
@@ -771,8 +1193,8 @@ it('checks direct receipts against the durable operation and rechecks permission
   const opts = caller('direct');
   const response = { ...landed, title: 'sensitive title', lastAssistantMessage: { text: 'sensitive reply' } };
   here.mockResolvedValue(response);
-  await call('session.send', send, opts);
-  const envelope = { ok: true, action: 'session.send', data: response };
+  const answer = await call('session.send', send, opts);
+  const envelope = { ok: true, action: 'session.send', data: answer };
   const state = { status: 'completed', input: { action: 'session.send', ...send }, content: [{ type: 'text', text: JSON.stringify(envelope) }] };
   const message = { id: 'msg_1', type: 'assistant', content: [{ type: 'tool', name: 'openchamber', id: 'direct', state }] };
   client.session.message.get.mockResolvedValue(message);

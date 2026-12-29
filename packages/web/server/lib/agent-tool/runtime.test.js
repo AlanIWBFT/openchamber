@@ -784,7 +784,7 @@ describe('managed agent tool runtime', () => {
       else expect(context.boards[0].title).toBe(parentID === owner ? 'Timers' : 'Lead collaborators');
       return { sessionId: id, directory: '/repo', promptDispatched: true };
     });
-    const checkDirection = vi.fn(async (_, id) => id);
+    const checkDirection = vi.fn(async (owner, id, onMark) => { onMark(records.get(owner).metadata.openchamber.lead.at); return id; });
     const service = createOpenChamberControlService({
       boards, leadActions: { checkDirection, assign: vi.fn(), eligible: () => false }, createClient: client, buildOpenCodeUrl: () => 'http://localhost', getOpenCodeAuthHeaders: () => ({}),
       dispatchResults: { register: vi.fn() }, sessionService: {
@@ -919,8 +919,8 @@ describe('managed agent tool runtime', () => {
         call(lead, 'session.fork', { ownWork: true, prompt: 'Check storage', directionId: 'storage', returnResult: true }),
       ]);
       expect(results.map(r => r.ok)).toEqual([true, true]);
-      expect(checkDirection).toHaveBeenCalledWith(lead, 'timers');
-      expect(checkDirection).toHaveBeenCalledWith(lead, 'storage');
+      expect(checkDirection).toHaveBeenCalledWith(lead, 'timers', expect.any(Function));
+      expect(checkDirection).toHaveBeenCalledWith(lead, 'storage', expect.any(Function));
       const { boards: shared } = (await call(lead, 'board.list', {})).data;
       expect(shared).toHaveLength(1);
       const target = { boardId: shared[0].boardId };
@@ -1705,7 +1705,7 @@ describe('managed agent tool runtime', () => {
         answer = { schemaVersion: 1, ok: true, action, data: { saved: true } };
         expect(JSON.parse((await call(action, true)).content)).toEqual(answer);
         answer = new Error('connection refused');
-        await expect(call(action, true)).rejects.toThrow('connection refused');
+        await expect(call(action, true)).rejects.toThrow(`Read ${action} with {} before repeating any update.`);
       }
       answer = refused('session.link');
       expect(JSON.parse((await call('session.link', true)).content)).toEqual(answer);
@@ -2259,8 +2259,8 @@ describe('managed agent tool runtime', () => {
   ])('refuses a %s whose boolean %s field is not a boolean', async (action, tool, input, field) => {
     const { runtime, executeAction } = await createRuntime();
     const result = await runtime.execute({ input: { action, ...input }, sessionID: 'ses_1', tool });
-
-    expect(result).toEqual(expect.objectContaining({ ok: false, action, error: { message: `${field} must be a boolean`, kind: 'usage' } }));
+    const suffix = action === 'session.create' ? '. This attempt created no session and sent no prompt.' : '';
+    expect(result).toEqual(expect.objectContaining({ ok: false, action, error: { message: `${field} must be a boolean${suffix}`, kind: 'usage' } }));
     expect(executeAction).not.toHaveBeenCalled();
   });
 

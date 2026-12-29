@@ -60,6 +60,19 @@ the same transaction as the version change. The three modules export their
 SQL separately from the runtimes that open the database. A failed
 upgrade leaves version 11 and its memberships intact.
 
+The assignment indexes leave `user_version` at 12 so earlier builds can
+still open the same data. New databases and upgrades create the indexes
+in the schema transaction. On version 12, the opener checks `sqlite_schema`
+by index name and skips the write transaction when all three exist.
+Otherwise it checks again under the write lock and creates only the missing
+indexes. A failure rolls back those additions. The next open retries.
+
+`lead_assignment_direction`
+orders a direction's assignments by sent time and ID. `lead_fact_assignment`
+locates that owner's report facts by assignment and sequence.
+`control_operation_assignment` matches a caller and the assignment ID in
+each receipt. Its expression treats missing and malformed JSON as null.
+
 ## Local numbers
 
 Use `localRefs(db)` inside a transaction on an existing connection. Opening
@@ -68,6 +81,8 @@ its own connection can use `openLocalRefs(dataDir)` and close it on shutdown.
 `issue({ caller, kind, scope }, id)` allocates the next positive number for
 that caller and kind in one insert. Concurrent writers issuing the same
 identity read back the same number. `resolve` requires the original scope.
+`lookup(scope, id)` reads an existing number and returns null for a missing
+mapping. It never allocates a number.
 Use a durable scope such as a membership ID when a grant can be replaced.
 
 Keep mappings after revocation and deletion. A stale number must never select

@@ -340,8 +340,8 @@ both settings are `false`.
   An error names the refused field and the expected keys. The action still
   validates values, requirements, and source-specific objects such as wait
   arguments. Empty fillers (`null`, `""`, `false`, `[]`, `{}`) for unused
-  fields in a tool's shared parameter list are ignored except for `wait.stop` and `watch.stop`,
-  which reject all extra fields. A misspelled name still fails, even with an empty
+  fields are ignored except for `fromOperation` and extra fields on `wait.stop` and `watch.stop`.
+  `lead.digest` ignores empty query fillers on ordinary reads and writes. A real query validates all its fields. A misspelled name still fails, even with an empty
   value. `secret.run` checks field names before requesting shell approval too.
   Stale `wait` or `timeout` on session actions still explain how to get a
   result without waiting inside the call.
@@ -441,7 +441,9 @@ default and when to set it. Field names and JSON types carry the rest.
   and answer with an empty completion instead of an error. Using `enum` alone
   avoids the gateway collision while preventing OpenAPI 3.0 / Gemini schema
   normalizers from collapsing `oneOf` to its first element. The control action description points to
-  `{action:"help",parameters:{topic:"board.post"}}`. `help.ts` returns the action's description, fields and one example.
+  `{action:"help",parameters:{topic:"session.send"}}`. `help.ts` returns the action's description, fields, example and, where available, legal `combinations`.
+  Only the ordinary control schema and help offer `board.read` by `fromOperation`. Workers keep their board grant and claim checks.
+  A failed identity check precedes the board POST. Retry that check. After sending, verify lost replies even after a managed retry. Preserve partial results and Lead exceptions in Code Mode.
 - A tool with a single action (render, notify) declares `action` as a plain,
   optional string and always runs its one action. A weaker model put the whole
   render call into `action` as a JSON string, title included, with the html
@@ -530,6 +532,7 @@ default and when to set it. Field names and JSON types carry the rest.
 - `call-context.ts` takes session, message and call identity from the authenticated plugin. Control result metadata carries `callID` for matching a nested Code Mode call.
   A managed service with recovery can retry a lost connection once for `board.post`, `board.reply`, `session.create`, `session.send` and `session.fork`.
   Reuse the serialized body, including the worker fence, and reread the connection. Missing identity, cancellation and HTTP refusals preclude retry.
+  A missing connection before POST and `operation_unknown` after dispatch both use `kind:"runtime"`. For the latter, check the operation before repeating the request.
   The dynamic bridge keeps the same metadata and leaves recovery to [operation history](../openchamber-control/operation-recovery.md).
   Both entry points use `pool-call-names.ts` to expand reserved artifact names before shell permission checks for verified Squad workers.
 

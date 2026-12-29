@@ -2850,7 +2850,7 @@ describe('returning a dispatched session result', () => {
     const result = await service.execute('session.create', { prompt: 'Check the build', returnResult: true }, '/repo', { contextSessionId: 'ses_parent' });
 
     expect(dispatchResults.register).toHaveBeenCalledWith({ parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000 });
-    expect(result.resultDelivery).toEqual({ status: 'pending', note: expect.stringContaining('delivered to you automatically') });
+    expect(result.resultDelivery).toEqual({ status: 'pending', registered: true, note: expect.stringContaining('delivered to you automatically') });
     expect(result.resultDelivery.note).toContain('Do not poll');
     // Nothing waits: no status or message reads happen for the dispatch.
     expect(client.session.active).not.toHaveBeenCalled();

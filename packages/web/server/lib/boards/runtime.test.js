@@ -241,7 +241,8 @@ it('rolls back the default board and owner rows on failed enrollment and preserv
   const inbox = await run('one', 'inbox');
   boards.close();
   const old = openOrchestrator(dir);
-  old.exec(`DROP TABLE local_refs; DROP TABLE board_calls; DROP TABLE control_operations;
+  old.exec(`DROP INDEX lead_assignment_direction; DROP INDEX lead_fact_assignment;
+    DROP TABLE local_refs; DROP TABLE board_calls; DROP TABLE control_operations;
     DROP TRIGGER board_range_grant; DROP TRIGGER board_range_post; DROP TABLE board_post_ranges;
     DROP TRIGGER board_group_end; DROP TABLE board_groups; DROP TABLE board_reviewers; PRAGMA user_version=10`);
   old.close();

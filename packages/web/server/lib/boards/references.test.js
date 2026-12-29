@@ -239,7 +239,8 @@ it('recovers bounded v11 ranges and treats missing retirement cutoffs as unknown
   await call('close', {}, managed(closed));
   runtime.close();
   db.run('INSERT INTO board_children VALUES(?,?)', [orphan, 'removed']);
-  db.exec(`DROP TRIGGER board_range_grant; DROP TRIGGER board_range_post; DROP TABLE board_post_ranges;
+  db.exec(`DROP INDEX lead_assignment_direction; DROP INDEX lead_fact_assignment;
+    DROP TRIGGER board_range_grant; DROP TRIGGER board_range_post; DROP TABLE board_post_ranges;
     DROP TABLE local_refs; DROP TABLE board_calls; DROP TABLE control_operations; PRAGMA user_version=11;
     CREATE TABLE control_operations(unsupported TEXT)`);
   expect(() => openOrchestrator(dir)).toThrow(/control_operations/);
@@ -248,6 +249,7 @@ it('recovers bounded v11 ranges and treats missing retirement cutoffs as unknown
   db.exec('DROP TABLE control_operations');
   db.close();
   db = openOrchestrator(dir);
+  expect(db.get('PRAGMA user_version').user_version).toBe(12);
   runtime = connect();
   await call('close');
   for (const session of [owner, two, closed, one, orphan]) {

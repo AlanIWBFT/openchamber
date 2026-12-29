@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { openOrchestrator } from '../orchestrator/database.js';
 import type { SqliteConnection } from '../message-search/sqlite.js';
 import { isString } from '../shared/guards.js';
+import { isSafeInteger } from '../shared/object-guards.js';
 import { createMessageId, dispatchResultBody, summaryBoundary, type DispatchResultMessage } from '../dispatch-results/message.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { localRefs } from '../openchamber-control/local-refs.js';
@@ -39,6 +40,23 @@ const eventOf = (row: ReturnType<SqliteConnection['all']>[number]) => {
   if (isString(row.batch)) event.batchId = row.batch;
   return event;
 };
+
+export function reportPreviews(db: SqliteConnection, owner: string, ids: readonly string[]) {
+  const previews = new Map<string, { sessionId: string; machineId: string | null; summary: string; truncated: boolean; source: 'summary' | 'excerpt' }>();
+  if (!ids.length) return previews;
+  const rows = db.all(`SELECT id,json_extract(payload,'$.sessionId') AS session,json_extract(payload,'$.machineId') AS machine,
+    json_extract(payload,'$.summaryChars') AS boundary,substr(json_extract(payload,'$.text'),1,601) AS body
+    FROM watch_events WHERE owner=? AND id IN (SELECT value FROM json_each(?)) AND json_valid(payload)
+      AND json_extract(payload,'$.id')=id AND json_extract(payload,'$.source')='session'
+      AND (json_extract(payload,'$.machine') IS NULL OR json_extract(payload,'$.machineId') IS NOT NULL)`, [owner, JSON.stringify(ids)]);
+  for (const { id, session, machine, boundary, body } of rows) {
+    if (!isString(id) || !isString(session) || !isString(body) || !(machine === null || isString(machine))) continue;
+    const saved = isSafeInteger(boundary) && boundary > 0;
+    const summary = body.slice(0, saved ? Math.min(600, boundary) : 600);
+    previews.set(id, { sessionId: session, machineId: machine, summary, truncated: summary.length < body.length, source: saved ? 'summary' : 'excerpt' });
+  }
+  return previews;
+}
 
 export const openWatchStore = (directory: string, now: () => number) => {
   const db = openOrchestrator(directory);

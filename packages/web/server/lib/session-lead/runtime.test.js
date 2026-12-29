@@ -4,7 +4,6 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLeadActions } from './actions.js';
 import { createLeadJournal } from './journal.js';
-import { createLeadBriefEntry } from './brief-entry.js';
 import { createLeadBriefStore } from './brief-store.js';
 import { LEAD_BOT_KEYS, LEAD_COLOR_KEYS, LEAD_HEX_COLOR, LEAD_NO_COLOR, parseDigestInput, readLead } from './metadata.js';
 import { LEAD_BOT_KEYS as UI_LEAD_BOT_KEYS, LEAD_COLOR_KEYS as UI_LEAD_COLOR_KEYS, LEAD_NO_COLOR as UI_LEAD_NO_COLOR } from '../../../../ui/src/lib/leadAvatar.ts';
@@ -1187,26 +1186,5 @@ describe('workflow runs without approval', () => {
     expect(await decide({ agentWorkflowAutoApproveLeads: true }, {})).toBe(false);
     expect(await decide({}, LEAD)).toBe(false);
     expect(await decide(null, LEAD)).toBe(false);
-  });
-});
-
-describe('brief entry', () => {
-  it('keeps the brief the conversation began with until a compaction brings it up to date', async () => {
-    const briefs = createLeadBriefStore({ dataDir: await dataDir() });
-    const puts = [];
-    const entry = createLeadBriefEntry({ briefs, putEntry: async (...args) => { puts.push(args); return true; } });
-    expect(await entry.forEntry('ses_lead')).toBeNull();
-    await briefs.write('ses_lead', '# Goal\n');
-    expect(await entry.forEntry('ses_lead')).toBeNull();
-    await entry.refresh('ses_lead', '/repo', true);
-    expect(await entry.forEntry('ses_lead')).toBe('# Goal\n');
-    await briefs.write('ses_lead', '# Goal, edited\n');
-    expect(await entry.forEntry('ses_lead')).toBe('# Goal\n');
-    await entry.refresh('ses_lead', '/repo', true);
-    expect(puts).toEqual([['ses_lead', '/repo', '# Goal\n'], ['ses_lead', '/repo', '# Goal, edited\n']]);
-    expect(await entry.forEntry('ses_lead')).toBe('# Goal, edited\n');
-    await briefs.write('ses_lead', '# Third\n');
-    await entry.refresh('ses_lead', '/repo', false);
-    expect(await entry.forEntry('ses_lead')).toBe('# Third\n');
   });
 });

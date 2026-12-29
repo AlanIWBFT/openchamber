@@ -1,10 +1,22 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{4,128}$/;
 
 const missingFileSchema = z.object({ code: z.literal('ENOENT') });
+const busyFile = z.object({ code: z.enum(['EBUSY', 'EPERM', 'EACCES']) });
+
+const retryBusy = async <T>(operation: () => Promise<T>) => {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!busyFile.safeParse(error).success) throw error;
+    await delay(25);
+    return operation();
+  }
+};
 
 export const createLeadBriefStore = ({ dataDir }: { dataDir: string }) => {
   const directory = path.join(dataDir, 'leads');
@@ -39,11 +51,36 @@ export const createLeadBriefStore = ({ dataDir }: { dataDir: string }) => {
   const read = (sessionId: string) => readFile(pathOf(sessionId));
   const write = (sessionId: string, body: string) => writeFile(fileOf(sessionId, '.md'), body);
 
-  const readDelivered = (sessionId: string) => readFile(fileOf(sessionId, '.entry.md'));
-  const writeDelivered = (sessionId: string, body: string) => writeFile(fileOf(sessionId, '.entry.md'), body);
+  type SnapshotCheck = (body: string | null) => boolean;
+  const expired = new Map<string, 'all' | SnapshotCheck>();
+  const readDelivered = async (sessionId: string) => {
+    const check = expired.get(sessionId);
+    if (check === 'all') return null;
+    const file = fileOf(sessionId, '.entry.md');
+    if (!check) return readFile(file);
+    const body = await retryBusy(() => readFile(file));
+    if (check(body)) {
+      await forgetDelivered(sessionId);
+      return null;
+    }
+    expired.delete(sessionId);
+    return body;
+  };
+  const writeDelivered = async (sessionId: string, body: string) => {
+    await writeFile(fileOf(sessionId, '.entry.md'), body);
+    expired.delete(sessionId);
+  };
   const forgetDelivered = async (sessionId: string) => {
     if (!SESSION_ID_PATTERN.test(sessionId)) return;
-    await fs.rm(fileOf(sessionId, '.entry.md'), { force: true });
+    const file = fileOf(sessionId, '.entry.md');
+    expired.set(sessionId, 'all');
+    await retryBusy(() => fs.rm(file, { force: true }));
+    expired.delete(sessionId);
+  };
+  const forgetDeliveredIf = async (sessionId: string, check: SnapshotCheck) => {
+    if (expired.get(sessionId) === 'all') return forgetDelivered(sessionId);
+    expired.set(sessionId, check);
+    await readDelivered(sessionId);
   };
 
   const remove = async (sessionId: string) => {
@@ -51,7 +88,7 @@ export const createLeadBriefStore = ({ dataDir }: { dataDir: string }) => {
     await Promise.all([fs.rm(fileOf(sessionId, '.md'), { force: true }), forgetDelivered(sessionId)]);
   };
 
-  return { pathOf, read, write, readDelivered, writeDelivered, forgetDelivered, remove };
+  return { pathOf, read, write, readDelivered, writeDelivered, forgetDelivered, forgetDeliveredIf, remove };
 };
 
 export type LeadBriefStore = ReturnType<typeof createLeadBriefStore>;

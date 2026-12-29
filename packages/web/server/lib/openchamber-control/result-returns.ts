@@ -4,7 +4,8 @@ import { asNonEmptyString, isRecord } from '../shared/guards.js';
 import type { ControlInput, SessionActionResult } from './contracts.js';
 import { OpenChamberControlError } from './error.js';
 
-const RESULT_PENDING_NOTE = 'The session runs in the background. Its answer will be delivered to you automatically as a message when its turn ends, and you will continue from there; a session you run with ownWork keeps sending each later answer the same way until it is archived, or until it sits idle after answering while 200 sessions report back and gives its place to a newer one; then read its later answers with session.messages. Do not poll, sleep, or call session.messages to wait for it; carry on with other work or end your turn.';
+const RESULT_PENDING_NOTE = 'The answer will be delivered to you automatically. Do not poll or sleep. Continue other work or end your turn. '
+  + 'ownWork follows later answers until archive or an answered, idle session yields its place at the 200-session limit. Then use session.messages.';
 
 interface ResultReturnsDependencies {
   dispatchResults: ReturnType<typeof createDispatchResultsRuntime> | null;
@@ -33,11 +34,12 @@ export const createResultReturns = ({ dispatchResults, readSession }: ResultRetu
     return { dispatchResults, parentSessionID, ownedStart: input.ownWork === true ? action : undefined };
   };
 
-  const scheduleResultDelivery = async (result: SessionActionResult, delivery: ReturnType<typeof assertReturnResult>, dispatchedAt: number, chosenByAuto?: true) => {
+  const scheduleResultDelivery = async (result: SessionActionResult, delivery: ReturnType<typeof assertReturnResult>, dispatchedAt: number, chosenByAuto?: true):
+    Promise<NonNullable<SessionActionResult['resultDelivery']>> => {
     const { parentSessionID, ownedStart } = delivery;
     const afterIdleId = ownedStart === 'session.create' ? null : result.baselineIdleRecordId;
     if (result.promptDispatched !== true) {
-      return { status: 'not-scheduled', reason: 'The prompt was not dispatched, so there is no result to return.' };
+      return { status: 'not-scheduled', reason: 'Prompt dispatch was not confirmed. Check session.messages before retrying.' };
     }
     try {
       const sent = 'action' in result && result.action === 'send';
@@ -55,11 +57,11 @@ export const createResultReturns = ({ dispatchResults, readSession }: ResultRetu
       if (prompt) registration.prompt = prompt;
       if (chosenByAuto || (isRecord(placement) && placement.chosenByAuto === true)) registration.chosenByAuto = true;
       await delivery.dispatchResults.register(registration);
-      return { status: 'pending', note: RESULT_PENDING_NOTE };
+      return { status: 'pending', registered: true, note: RESULT_PENDING_NOTE };
     } catch (error) {
       return {
         status: 'not-scheduled',
-        reason: `The session runs, but its result will not be delivered and nothing will wake you for it: ${error instanceof Error ? error.message : String(error)}. Do not wait for it: when you need its answer, read it yourself with session.messages.`,
+        reason: `Prompt dispatched. Result registration failed: ${error instanceof Error ? error.message : String(error)}. Do not resend or wait for a wake. Read the answer with session.messages.`,
       };
     }
   };

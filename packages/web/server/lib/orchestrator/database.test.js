@@ -11,6 +11,7 @@ import { createLeadJournal } from '../session-lead/journal.js';
 import { openWatchStore } from '../watch/store.js';
 import { openOrchestrator } from './database.js';
 import { localRefs, openLocalRefs } from '../openchamber-control/local-refs.js';
+import { assignmentsQuery } from '../openchamber-control/operation-store.js';
 
 let directory;
 beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'orchestrator-')); });
@@ -18,8 +19,68 @@ afterEach(() => rmSync(directory, { force: true, recursive: true }));
 
 const scope = { caller: 'owner', kind: 'session', scope: 'owner' };
 
+const indexes = ['control_operation_assignment', 'lead_assignment_direction', 'lead_fact_assignment'];
+const assignmentIndexes = db => db.all("SELECT name FROM sqlite_schema WHERE type='index' AND name IN (?,?,?) ORDER BY name", indexes).map(row => row.name);
+
+it('adds missing indexes atomically on v12 and retries without changing old or malformed receipts', () => {
+  const db = openOrchestrator(directory);
+  const rows = handle => handle.all('SELECT * FROM control_operations ORDER BY number');
+  for (const name of indexes) db.exec(`DROP INDEX ${name}`);
+  db.exec('CREATE TABLE lead_fact_assignment(conflict TEXT)');
+  for (const [i, receipt] of [null, '{bad', '{"assignmentId":"one"}', '{"assignmentId":"two"}'].entries()) {
+    db.run("INSERT INTO control_operations VALUES('owner',?,'m',?,'session.send','hash',1,'unknown',NULL,?)", [i + 1, String(i), receipt]);
+  }
+  const before = rows(db);
+  db.close();
+  expect(() => openOrchestrator(directory)).toThrow(/lead_fact_assignment/);
+  const raw = loadSqliteOpener()(join(directory, 'openchamber.sqlite'));
+  try {
+    expect(raw.get('PRAGMA user_version').user_version).toBe(12);
+    expect(assignmentIndexes(raw)).toEqual([]);
+    expect(rows(raw)).toEqual(before);
+    raw.exec('DROP TABLE lead_fact_assignment');
+  } finally {
+    raw.close();
+  }
+  const upgraded = openOrchestrator(directory);
+  try {
+    expect(upgraded.get('PRAGMA user_version').user_version).toBe(12);
+    expect(rows(upgraded)).toEqual(before);
+    const args = ['owner', '["one","two"]', 'owner'];
+    expect(upgraded.all(assignmentsQuery, args).map(row => row.number).sort()).toEqual([3, 4]);
+    const plan = upgraded.all(`EXPLAIN QUERY PLAN ${assignmentsQuery}`, args).map(row => row.detail).join('\n');
+    expect(plan).toMatch(/SEARCH control_operations USING (?:COVERING )?INDEX control_operation_assignment .*caller=\? AND <expr>=\?/);
+    expect(plan).toMatch(/SEARCH o USING PRIMARY KEY .*caller=\? AND number=\?/);
+    for (const [query, index] of [
+      ['SELECT id FROM lead_assignments WHERE owner=? AND direction=? ORDER BY sent DESC,id DESC LIMIT 20', 'lead_assignment_direction'],
+      ["SELECT id FROM lead_facts WHERE owner=? AND json_extract(body,'$.assignment.id')=? ORDER BY sequence DESC LIMIT 20", 'lead_fact_assignment'],
+    ]) {
+      expect(upgraded.all(`EXPLAIN QUERY PLAN ${query}`, ['owner', 'one']).map(row => row.detail).join()).toContain(index);
+    }
+  } finally {
+    upgraded.close();
+  }
+});
+
+it('fills each gap in v12 and reopens with all indexes while another connection holds the write lock', () => {
+  const db = openOrchestrator(directory);
+  try {
+    expect(db.get('PRAGMA user_version').user_version).toBe(12);
+    expect(assignmentIndexes(db)).toEqual(indexes);
+    for (const name of indexes) {
+      db.exec(`DROP INDEX ${name}`);
+      openOrchestrator(directory).close();
+      expect(assignmentIndexes(db)).toEqual(indexes);
+    }
+    db.transaction(() => openOrchestrator(directory).close());
+  } finally {
+    db.close();
+  }
+});
+
 it('upgrades v11 atomically and keeps existing memberships and unknown future versions intact', () => {
   const old = openOrchestrator(directory);
+  old.exec('DROP INDEX lead_assignment_direction; DROP INDEX lead_fact_assignment');
   old.exec(`DROP TABLE local_refs; DROP TABLE board_calls; DROP TABLE control_operations;
     INSERT INTO board_reviewers VALUES('reviewer'); PRAGMA user_version=11;
     CREATE TABLE control_operations(unsupported TEXT);`);
@@ -36,19 +97,22 @@ it('upgrades v11 atomically and keeps existing memberships and unknown future ve
   const db = openOrchestrator(directory);
   try {
     expect(db.get('PRAGMA user_version').user_version).toBe(12);
+    expect(assignmentIndexes(db)).toEqual(indexes);
     expect(db.get('SELECT session FROM board_reviewers').session).toBe('reviewer');
     expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('local_refs','board_calls','control_operations')")).toHaveLength(3);
     db.exec('PRAGMA user_version=13');
+    expect(() => openOrchestrator(directory)).toThrow(/Unsupported/);
+    expect(db.get('PRAGMA user_version').user_version).toBe(13);
   } finally {
     db.close();
   }
-  expect(() => openOrchestrator(directory)).toThrow(/Unsupported/);
 });
 
 it('keeps issued numbers in the caller and kind across scope changes, transactions and restarts', () => {
   const db = openOrchestrator(directory);
   const refs = localRefs(db);
   try {
+    expect(refs.lookup(scope, 'second')).toBeNull();
     expect(db.transaction(() => refs.issue(scope, 'first'))).toBe(1);
     expect(() => db.transaction(() => {
       refs.issue(scope, 'uncommitted');
@@ -68,6 +132,8 @@ it('keeps issued numbers in the caller and kind across scope changes, transactio
     }
     expect(next.issue(scope, 'first')).toBe(1);
     expect(next.resolve(scope, 1)).toBe('first');
+    expect(next.lookup(scope, 'first')).toBe(1);
+    expect(next.lookup(scope, 'second')).toBeNull();
     expect(next.issue(scope, 'third')).toBeGreaterThan(2);
     for (const bad of [true, null, 0, -1, 1.1, '1', Number.MAX_SAFE_INTEGER + 1]) expect(next.resolve(scope, bad)).toBeNull();
   } finally {

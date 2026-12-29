@@ -184,7 +184,7 @@ const sameText = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim(
 type Parsed<Value> = { value: Value } | { error: string };
 
 const overLimit = (what: string, text: string, limit: number) => (text.length > limit
-  ? `${what} is ${text.length} characters; the limit is ${limit}: "${text.slice(0, 60)}…"`
+  ? `${what} is ${text.length} characters; the limit is ${limit}`
   : null);
 
 const readLines = (value: SectionInput, name: 'news' | 'suggestions', limit: number): Parsed<string[]> => {
@@ -224,7 +224,7 @@ type Close = z.infer<typeof closeInputSchema>;
 export type QuestionChange = Close | Omit<LeadQuestion, 'at' | 'messageId' | 'messageIndex'>;
 export type TrackChange = z.infer<typeof finish> | LeadTrack;
 
-const invalidId = (id: string) => (DIGEST_ID.test(id) ? null : `"${id.slice(0, 60)}" is not an id: use lowercase letters, digits and hyphens, at most 40`);
+const invalidId = (id: string) => (DIGEST_ID.test(id) ? null : 'This is not an id: use lowercase letters, digits and hyphens, at most 40');
 
 type DigestContext = {
   digest: LeadDigest | undefined;
@@ -285,7 +285,7 @@ const readQuestion = (patch: z.infer<typeof questionInputSchema>, context?: Dige
   if (recommended && fields.options?.some((option) => option.recommended === false && cleanLine(option.label) === recommended)) {
     return { error: `${name}: conflicting recommended option` };
   }
-  if (recommended && !options.has(recommended)) return { error: `${name}: recommended must be one of its option labels, word for word: "${recommended.slice(0, 40)}"` };
+  if (recommended && !options.has(recommended)) return { error: `${name}: recommended must be one of its option labels, word for word` };
   const sessionId = cleanLine(input.sessionId);
   const value: Omit<LeadQuestion, 'at'> = { id: input.id, title, about, question, options: [...options.values()] };
   if (recommended) value.recommended = recommended;
@@ -332,7 +332,7 @@ const readTrack = (patch: z.infer<typeof trackInputSchema>, context?: DigestCont
   return { value };
 };
 
-const readChanges = <Input, Change extends { id: string }>(
+const readChanges = <Input extends { id?: string | undefined }, Change extends { id: string }>(
   value: SectionInput,
   schema: z.ZodType<Input>,
   read: (input: Input) => Parsed<Change>,
@@ -342,6 +342,10 @@ const readChanges = <Input, Change extends { id: string }>(
   if (!list.success) return { error: invalidListMessage };
   const changes: Change[] = [];
   for (const input of list.data) {
+    if (input.id !== undefined) {
+      const invalid = invalidId(input.id);
+      if (invalid) return { error: invalid };
+    }
     const change = read(input);
     if ('error' in change) return change;
     const id = invalidId(change.value.id);

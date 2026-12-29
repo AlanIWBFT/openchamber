@@ -18,7 +18,7 @@ import type { PinCopy } from './contracts.js';
 
 import { UI_BLOCKS_ASKING_GUIDANCE, UI_BLOCKS_GUIDANCE } from './ui-blocks-guidance.js';
 import { leadBriefEntry, leadGuidance } from '../session-lead/guidance.js';
-import { readLead } from '../session-lead/metadata.js';
+import { readLead, type Lead } from '../session-lead/metadata.js';
 import { childOwnerOf } from '../session-lineage.js';
 import { isActionDenied } from '../opencode/permission-rules.js';
 import { workerGuidance, workerLink } from '../pools/worker-policy.js';
@@ -309,9 +309,9 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
     return { readSessionMetadata, persistSessionMetadata };
   };
 
-  const readStoredSession = async (sessionId: string) => {
+  const readStoredSession = async (sessionId: string, options?: { directory: string }) => {
     if (!readSessionMetadata) throw new TypeError('readSessionMetadata is not a function');
-    return { metadata: await readSessionMetadata(sessionId) };
+    return { metadata: await readSessionMetadata(sessionId, options) };
   };
 
   const readPins = (session?: { metadata?: unknown } | null): SessionPins => {
@@ -329,6 +329,19 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
     };
     if (copies.success) result.copies = copies.data;
     return result;
+  };
+
+  const toolAccess = async (directory: string, send?: { sessionId: string; nextAgent?: string | undefined }) => {
+    const hostHasTools = await Promise.resolve(isToolHost(directory)).catch(() => null);
+    const agentRules = hostHasTools === true && send
+      ? await readAgentRules(send.sessionId, directory, send.nextAgent).catch(() => null)
+      : [];
+    const toolHost = agentRules ? hostHasTools : null;
+    const has = (tool: string) => toolHost === true && agentRules !== null && !isActionDenied(agentRules, tool);
+    const linking = has(CONTROL_TOOL) && isSessionLinkingAvailable
+      ? await Promise.resolve(isSessionLinkingAvailable()).catch(() => false)
+      : false;
+    return { toolHost, has, linking };
   };
 
   const collect = async (directory: string, pins: SessionPins | null = { notes: [], plans: [] }, send?: { sessionId: string; nextAgent?: string | undefined }) => {
@@ -364,12 +377,7 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
       if (copy.kind === 'note') notes?.push({ ...copy, createdAt: 0 });
       else plans?.push(copy);
     }
-    const hostHasTools = await Promise.resolve(isToolHost(directory)).catch(() => null);
-    const agentRules = hostHasTools === true && send
-      ? await readAgentRules(send.sessionId, directory, send.nextAgent).catch(() => null)
-      : [];
-    const toolHost = agentRules ? hostHasTools : null;
-    const has = (tool: string) => toolHost === true && agentRules !== null && !isActionDenied(agentRules, tool);
+    const { toolHost, has, linking } = await toolAccess(directory, send);
 
     let memory: MemoryIndex = { global: [], project: [], enabled: false, complete: false };
     const memoryEnabled = has(MEMORY_TOOL) && (isMemoryToolAvailable
@@ -390,9 +398,6 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
       }
     }
 
-    const linking = has(CONTROL_TOOL) && isSessionLinkingAvailable
-      ? await Promise.resolve(isSessionLinkingAvailable()).catch(() => false)
-      : false;
     const naming = linking && Boolean(directory)
       && await Promise.resolve(isWorkNamingAvailable(directory)).catch(() => false);
     const branch = linking && directory && readCheckoutBranch
@@ -478,7 +483,7 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
         ...(owner && { rendering: false, secrets: false, naming: false }),
         responseStyleInstruction,
         extensions: await readExtensionInstructions(directory).catch(() => null) ?? undefined,
-        lead: await readLeadContext(sessionId, session),
+        lead: collected.linking && !owner && !workerLink(session?.metadata) ? await readLeadContext(sessionId, session) : null,
       });
       if (owner) {
         entries[KNOWLEDGE_ENTRY_KEYS.delegation] = '';
@@ -509,33 +514,62 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
     }
   };
 
+  const briefDigest = z.object({ lead: z.object({ digest: z.object({
+    tracks: z.array(z.object({ id: z.string().min(1) })),
+    questions: z.array(z.object({ directionId: z.string().min(1).optional() })),
+  }) }) });
+  const leadForBrief = (metadata: SessionMetadata | undefined): Lead | null => {
+    const lead = readLead(metadata);
+    if (!lead?.digest) return lead;
+    const stored = briefDigest.safeParse(metadata?.openchamber).data?.lead.digest;
+    return stored && stored.tracks.length === lead.digest.tracks.length && stored.questions.length === lead.digest.questions.length ? lead : { at: lead.at };
+  };
+
   const readLeadContext = async (sessionId: string, session: { metadata: SessionMetadata | undefined } | null): Promise<KnowledgeInput['lead'] | undefined> => {
     if (!session) return undefined;
-    if (!readLead(session.metadata)) return null;
+    const lead = leadForBrief(session.metadata);
+    if (!lead) return null;
     const [brief, modelApproval] = await Promise.all([
-      readLeadBrief?.(sessionId).catch(() => undefined),
+      readLeadBrief?.(sessionId, lead).catch(() => undefined),
       isLeadModelApprovalEnabled?.() ?? true,
     ]);
     return { brief, modelApproval };
   };
 
-  const syncLeadBrief = async (sessionId: string, directory: string, brief: string) => {
-    if (!instructionEntries) return false;
-    await instructionEntries.put(sessionId, directory, KNOWLEDGE_ENTRY_KEYS.leadBrief, leadBriefEntry(brief));
-    return true;
-  };
+  const serializeSync = createKeyedSerializer();
+  const syncLeadBrief = (sessionId: string, resolveDirectory: (id: string) => Promise<string | null>, refreshOrExpire: (lead: Lead | null | 'expire-legacy') => Promise<string | null>) =>
+    serializeSync(sessionId, async () => {
+      const expire = async () => {
+        await refreshOrExpire(null);
+        return false;
+      };
+      const directory = await resolveDirectory(sessionId).catch(() => null);
+      if (!directory || !instructionEntries) return expire();
+      const readCurrent = async () => {
+        const session = await readStoredSession(sessionId, { directory }).catch(() => null);
+        if (!session || childOwnerOf(session) || workerLink(session.metadata)) return null;
+        return leadForBrief(session.metadata);
+      };
+      const initial = await readCurrent();
+      if (!initial || !(await toolAccess(directory, { sessionId })).linking) return expire();
+      const lead = await readCurrent();
+      if (!lead) return expire();
+      if (lead.at !== initial.at) {
+        await refreshOrExpire('expire-legacy');
+        return false;
+      }
+      const brief = await refreshOrExpire(lead);
+      if (!brief) return false;
+      const value = leadBriefEntry(brief);
+      const key = KNOWLEDGE_ENTRY_KEYS.leadBrief;
+      const current = await instructionEntries.list?.(sessionId, directory).catch(() => undefined);
+      if (!current?.some(entry => entry.key === key && entry.value === value)) await instructionEntries.put(sessionId, directory, key, value);
+      return true;
+    });
 
-  const syncTails = new Map<string, Promise<boolean>>();
   const sync = (sessionId: string, directory: string, responseStyleInstruction?: string | null, nextAgent?: string, forkOwner?: string) => {
     if (!sessionId) return Promise.resolve(false);
-    const previous = syncTails.get(sessionId) ?? Promise.resolve(false);
-    const current = previous
-      .catch(() => false)
-      .then(() => syncOnce(sessionId, directory, responseStyleInstruction, nextAgent, forkOwner));
-    syncTails.set(sessionId, current);
-    return current.finally(() => {
-      if (syncTails.get(sessionId) === current) syncTails.delete(sessionId);
-    });
+    return serializeSync(sessionId, () => syncOnce(sessionId, directory, responseStyleInstruction, nextAgent, forkOwner));
   };
 
   const serializePin = createKeyedSerializer();

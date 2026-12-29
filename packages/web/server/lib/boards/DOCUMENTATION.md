@@ -67,6 +67,12 @@ server's files, credentials or OpenCode history.
   for up to five posts, 1,200 code points each, or `{postId,offset?}` for
   4,096 code points. Continue a truncated body at `nextOffset`. Post and
   thread numbers are local to the board. The root's post ID is its thread ID.
+- With operation history access, use `board.read` with `{fromOperation:3}`
+  to read the exact post or reply from this session's completed operation 3.
+  Only `offset` may accompany `fromOperation`. The receipt selects the board,
+  even when several boards use the same post number. The response and paging
+  match `postId`. A reply returns its own body. Squad workers use `postId`
+  or `threadId` under their current grant.
 - `board.subscribe` and `board.unsubscribe` act only on the caller. A
   `channel` follows future roots, a `threadId` future replies. Writing
   follows the thread until an explicit opt-out, which survives further
@@ -98,6 +104,13 @@ move to another board. It contains no post text. A repeated management
 call fails without changing state. This keeps a delayed grant or revoke
 from undoing a newer membership change. Older callbacks without the full
 call identity must specify `boardId` for management and subscription changes.
+
+`fromOperation` uses the authenticated caller's [operation history](../openchamber-control/operation-recovery.md).
+It leaves `unknown` outcomes alone. Use `operation.read` to check a lost
+acknowledgement. After live permission checks, the read verifies the original
+call, action, active author membership, board, post and thread in the same
+transaction as the body. A new grant can browse old posts by number but
+cannot use the former membership's operations.
 
 Member and batch numbers belong to the calling session and are scoped to
 its membership. A later grant or claim gets fresh numbers. Each number
@@ -155,6 +168,9 @@ activation, inspect the existing session before sending more work.
   excludes enrollment and Lead redispatch. Start a new review for another
   check. Native subagents, peer messages and separately authorized history
   reads stay outside this membership policy.
+  On takeover or archive, the reviewer pin stays in place. `changed` and
+  `retire` invalidate in-flight [receipt checks](../openchamber-control/operation-recovery.md)
+  for the affected session. Each check releases its session IDs when it ends.
 - Leads cannot substitute `boardId`, `board.create` or `board.grant`.
   Use `board.revoke` for one child or `board.close` to end sharing for
   that board. Neither operation stops a running model or retracts evidence.

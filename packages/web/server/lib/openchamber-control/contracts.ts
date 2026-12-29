@@ -4,6 +4,7 @@ import type { HubCaller } from '../node-self/routes.js';
 import type { HubStanding } from '../client-auth/hub-clients.js';
 import type { TextMessage } from './session-text-messages.js';
 import type { FolderRef } from './session-folders.js';
+import type { DispatchFacts } from './operation-history.js';
 import type { JsonValue } from '../shared/json-values.js';
 
 export type { SessionMetadata as StoredSessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
@@ -23,7 +24,7 @@ export interface ControlOptions {
     membership?: { owner: string; check: () => void };
     startSelection?: () => void;
   }) | undefined;
-  onDispatchReceipt?: (<T>(result: T, stage?: 'index-failed') => void) | undefined;
+  onDispatchReceipt?: (<T>(result: T, stage?: 'index-failed' | 'direction-checked', mark?: number) => void) | undefined;
   onDispatchMember?: ((sessionId: string) => void) | undefined;
   onAccepted?: () => void;
   hubCaller?: HubCaller;
@@ -61,6 +62,9 @@ export interface SessionActionResult {
   folderError?: string;
   promptDispatched: boolean;
   assignmentId?: string;
+  direction?: number;
+  atDispatch?: DispatchFacts;
+  resultDelivery?: { status: 'pending' | 'not-scheduled'; registered?: true; note?: string; reason?: string };
   commandPosition?: CommandPosition;
   baselineAssistantMessageId?: string;
   baselineIdleRecordId?: string | null;
@@ -112,6 +116,7 @@ export interface SessionPayload {
 
 export interface ControlInput {
   operation?: unknown;
+  fromOperation?: unknown;
   filterAction?: unknown;
   raw?: unknown;
   member?: unknown;

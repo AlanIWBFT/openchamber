@@ -13,7 +13,7 @@ export const multiActionSchema = (definitions: readonly ActionDefinition[], cont
       type: 'string',
       enum: [...actions, ...Object.keys(aliases)],
       description: control
-        ? 'For fields and an example call {action:"help",parameters:{topic:"session.send"}} with any full action name. Use session.markDone only on the user’s word. Only all:true stops all waits or watches.'
+        ? 'For combinations and examples use {action:"help",parameters:{topic:"session.send"}} with any full action name. Use session.markDone only on the user’s word. Only all:true stops all waits or watches.'
         : `OpenChamber action to perform (${definitions.map((entry) => `${entry.action}: ${entry.description}`).join('; ')})`,
     },
     required: ['action'],

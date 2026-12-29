@@ -13,21 +13,27 @@ export interface LocalRefScope {
 
 export interface LocalRefs {
   issue(scope: LocalRefScope, id: string): number;
+  lookup(scope: LocalRefScope, id: string): number | null;
   resolve(scope: LocalRefScope, ref: number): string | null;
 }
 
 export function localRefs(db: SqliteConnection): LocalRefs {
+  const lookup = ({ caller, kind, scope }: LocalRefScope, id: string) => {
+    const ref = db.get('SELECT ref FROM local_refs WHERE caller=? AND kind=? AND scope=? AND id=?', [caller, kind, scope, id])?.ref;
+    return ref === undefined ? null : number.parse(ref);
+  };
   return {
-    issue({ caller, kind, scope }, id) {
+    lookup,
+    issue(identity, id) {
+      const { caller, kind, scope } = identity;
       if (!caller || !kind || !id) throw new Error('Missing local reference identity');
       const params = [caller, kind, scope, id];
-      const find = () => db.get('SELECT ref FROM local_refs WHERE caller=? AND kind=? AND scope=? AND id=?', params)?.ref;
-      let ref = find();
-      if (ref === undefined) {
+      let ref = lookup(identity, id);
+      if (ref === null) {
         db.run(`INSERT INTO local_refs(caller,kind,scope,id,ref)
           VALUES(?,?,?,?,(SELECT coalesce(max(ref),0)+1 FROM local_refs WHERE caller=? AND kind=?))
           ON CONFLICT(caller,kind,scope,id) DO NOTHING`, [...params, caller, kind]);
-        ref = find();
+        ref = lookup(identity, id);
       }
       return number.parse(ref);
     },
@@ -44,6 +50,7 @@ export function openLocalRefs(dataDir: string): LocalRefs & { close(): void } {
   const open = () => localRefs(db ??= openOrchestrator(dataDir));
   return {
     issue: (scope, id) => open().issue(scope, id),
+    lookup: (scope, id) => open().lookup(scope, id),
     resolve: (scope, ref) => open().resolve(scope, ref),
     close() {
       db?.close();

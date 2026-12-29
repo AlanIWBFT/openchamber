@@ -1,4 +1,5 @@
 import type { ControlInput } from '../openchamber-control/contracts.js';
+import { asNonEmptyString, isRecord, isSafeInteger } from '../shared/object-guards.js';
 import { squadActions } from '../pools/actions.js';
 import { boardActionFields, obsoleteGroupError } from '../boards/actions.js';
 import { squadFields } from '../openchamber-control/squad-input.js';
@@ -61,7 +62,7 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
   'lead.publish': [],
   'lead.team': ['compact'],
   'lead.decisions': [...session, 'topic', 'decision', 'reason', 'supersedes', 'directionId', 'direction', 'before'],
-  'lead.digest': [...session, 'questions', 'tracks', 'news', 'suggestions'],
+  'lead.digest': [...session, 'questions', 'tracks', 'news', 'suggestions', 'direction', 'cursor', 'limit'],
   'file.open': ['path', 'directory'],
   'folder.list': project,
   'folder.create': [...project, 'name', 'parentId'],
@@ -126,8 +127,46 @@ export const ACTION_PARAMETER_NAMES = new Map(Object.entries({
 }));
 
 const DISPATCH_ACTIONS = new Set(['session.create', 'session.send', 'session.fork']);
+export const RECOVERY_ACTIONS = new Set([...DISPATCH_ACTIONS, 'board.post', 'board.reply', 'board.read', 'operation.read', 'lead.brief', 'lead.digest']);
+
+export function rejectedInput(action: string, message: string) {
+  const reason = /[.!?]$/.test(message) ? message : `${message}.`;
+  switch (action) {
+    case 'board.reply': return `${reason} This attempt posted no reply.`;
+    case 'board.post': return `${reason} This attempt posted no topic.`;
+    case 'session.create':
+    case 'session.fork': return `${reason} This attempt created no session and sent no prompt.`;
+    case 'session.send': return `${reason} This attempt sent no prompt.`;
+    case 'lead.brief':
+    case 'lead.digest': return reason.endsWith('Nothing was saved.') ? reason : `${reason} Nothing was saved.`;
+    default: return message;
+  }
+}
+
+export function unconfirmedControl(action: string, worker: boolean) {
+  switch (action) {
+    case 'lead.brief':
+    case 'lead.digest': return `No confirmation. Read ${action} with {} before repeating any update.`;
+    case 'board.post':
+    case 'board.reply':
+      if (worker) return 'No confirmation. Check board.topics or board.search before posting again.';
+      return 'Outcome unknown. Check operation.list then operation.read before posting again.';
+    case 'session.create':
+    case 'session.send':
+    case 'session.fork': return 'Outcome unknown. Check operation.list then operation.read before repeating the request.';
+    case 'board.read':
+    case 'operation.read': return `Could not confirm the result of ${action}. Retry the read.`;
+    default: return undefined;
+  }
+}
 
 export const agentOnlyUsageError = (action: string, input: ControlInput) => {
+  if (action === 'board.reply') {
+    const board = input.board;
+    if ([input.threadId, input.postId].some(value => isSafeInteger(value) || asNonEmptyString(value)) || (isRecord(board) && ('threadId' in board || 'postId' in board))) {
+      return 'Omit threadId and postId. Use replyTo with the parent post number and body. Read the thread with board.read if needed.';
+    }
+  }
   if (!action.startsWith('session.')) return null;
   if ('workGroup' in input) return obsoleteGroupError;
   if (input.wait === true || input.timeout !== undefined) {
@@ -140,6 +179,15 @@ export const agentOnlyUsageError = (action: string, input: ControlInput) => {
   }
   return null;
 };
+
+export function replyUsageError(input: ControlInput) {
+  const board = isRecord(input.board) ? input.board : undefined;
+  const replyTo = input.replyTo ?? board?.replyTo;
+  if (!isSafeInteger(replyTo) || replyTo < 1 || !asNonEmptyString(input.body ?? board?.body)) {
+    return 'Use replyTo with a positive parent post number and body with nonempty text.';
+  }
+  return null;
+}
 
 export interface ParameterSchema {
   type: string | string[];
@@ -166,10 +214,12 @@ export const unknownParameterError = (
   action: string,
   guards: ParameterGuards,
   placeholderNames: readonly string[] = [],
+  guardNames = false,
 ) => {
-  const fieldError = (scope: string, field: string, allowed: readonly string[]) => (
-    `${scope} has no field ${JSON.stringify(field)}. ${allowed.length ? `Expected fields: ${allowed.join(', ')}.` : 'This action takes no parameters.'}`
-  );
+  const fieldError = (scope: string, field: string, allowed: readonly string[]) => {
+    const name = guardNames && !/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(field) ? 'has an unknown field' : `has no field ${JSON.stringify(field)}`;
+    return `${scope} ${name}. ${allowed.length ? `Expected fields: ${allowed.join(', ')}.` : 'This action takes no parameters.'}`;
+  };
 
   const nestedError = ([name, value]: ParameterEntry, schema: ParameterSchema, parent = ''): string | null => {
     const path = Number.isInteger(name) ? `${parent}[${name}]` : [parent, name].filter(Boolean).join('.');

@@ -40,6 +40,10 @@ This module owns server-side session creation, dispatch, forking, archive and me
   and its directory. Recovery can locate the session even if Auto failed
   before the first prompt.
 
+- A send or fork keeps the HTTP error message, status and any fork or goal details.
+  `derivedControlError` also preserves whether the source was an explicit control
+  error. A status code on a thrown SDK error alone cannot establish a refusal.
+
 - OpenCode owns archive state, including during migration. A pending legacy metadata entry overrides metadata in reads and proxy responses until a metadata write to its session pushes it. Legacy archive entries distinguish a timestamp, an explicit unarchive represented by `null`, and an absent entry represented by `undefined`.
 - Archive-file mutations, persistence, and rollback form one serialized transaction. Serializing only disk writes lets an older rollback erase a later committed batch from memory and from the next snapshot. Temporary files share the destination directory so rename exposes a complete snapshot atomically.
 - Archive writes remain disabled until the file is known. A missing file permits writes; a failed read preserves memory and permits a later retry. Loading merges into memory so changes made during loading survive. Malformed archive and metadata files are moved aside for recovery.

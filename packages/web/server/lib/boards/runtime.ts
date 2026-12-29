@@ -22,7 +22,7 @@ import { asNonEmptyString, isRecord } from '../shared/object-guards.js';
 import { isSpaceDirectory } from '../upstreams/remote-directory.js';
 import { childBinding, denied, grantChild, invalid, invalidateOwnership, memberships, memberSchema, openBoard, retireSession, type Member } from './membership.js';
 import { handlePosts, memberRef, parse, parsePost, publish, replay, text } from './posts.js';
-import { bindPost, boardFields, checkPostRange, checkTarget, lowestPostReference, postReceipt, recordChange, targetState } from './calls.js';
+import { bindPost, boardFields, checkPostCall, checkPostRange, checkTarget, lowestPostReference, postReceipt, recordChange, targetState, type CompletedPost } from './calls.js';
 
 interface Dependencies {
   dataDir: string;
@@ -41,6 +41,7 @@ const current = (db: SqliteConnection, member: Member) => {
 const describe = ({ id, board, session, owner, pool, title, newest }: Member) =>
   ({ boardId: board, memberId: id, owner: session === owner, title, newest, ...(pool && { squadId: shownId(pool) }) });
 const page = z.strictObject({ after: text(128).optional() });
+const operationRead = z.strictObject({ fromOperation: z.int().positive(), offset: z.int().nonnegative().optional() });
 const child = z.strictObject({ sessionId: text(128) });
 const ambiguous = () => new OpenChamberControlError('Several boards are available. Choose a boardId from board.list.', 400, { code: 'ambiguous_target' });
 const leadMark = (metadata?: SessionMetadata) => {
@@ -66,7 +67,20 @@ export function createBoards(dependencies: Dependencies) {
   const open = () => connection ??= openOrchestrator(dataDir);
   const exists = () => connection || hasOrchestrator(dataDir);
   const sessionBinding = (session: string) => exists() ? childBinding(open(), session) : null;
+  const isIndependentReviewer = (session: string) => Boolean(exists() && open().get(`SELECT 1 FROM board_reviewers WHERE session=?
+    AND NOT EXISTS(SELECT 1 FROM board_children WHERE session=?)
+    AND NOT EXISTS(SELECT 1 FROM board_post_ranges WHERE session=?)`, [session, session, session]));
+  const receiptReads = new Set<Set<string>>();
+  const watchReceiptAccess = (sessions: readonly string[]) => {
+    const unchanged = new Set(sessions);
+    receiptReads.add(unchanged);
+    return { unchanged, close: () => receiptReads.delete(unchanged) };
+  };
+  const invalidateReads = (session: string) => {
+    for (const unchanged of receiptReads) unchanged.delete(session);
+  };
   const retire = (session: string, deleted = false) => {
+    invalidateReads(session);
     if (exists()) retireSession(open(), session, deleted);
   };
 
@@ -219,7 +233,7 @@ export function createBoards(dependencies: Dependencies) {
       }),
     };
   }
-  async function prepare(action: string, input: ControlInput, options: ControlOptions) {
+  async function prepare(action: string, input: ControlInput, options: ControlOptions, completedPost?: CompletedPost) {
     const caller = options.contextSessionId;
     if (!caller || options.hubCaller || options.startedByExtension || !options.boardToolAuthorized || !local()) throw denied();
     if (input.independentReview !== undefined) {
@@ -231,7 +245,7 @@ export function createBoards(dependencies: Dependencies) {
     }
     if (action.startsWith('board.')) {
       if (input.target !== undefined) throw denied();
-      return { result: await execute(caller, action, input, options) };
+      return { result: await execute(caller, action, input, options, completedPost) };
     }
     if (action === 'squad.create' || action === 'squad.configure') {
       if (input.target !== undefined || input.boardId !== undefined) throw denied();
@@ -289,11 +303,25 @@ export function createBoards(dependencies: Dependencies) {
     return receipt;
   }
 
-  async function execute(session: string, action: string, input: ControlInput, options: ControlOptions) {
-    const db = open();
+  async function execute(session: string, action: string, input: ControlInput, options: ControlOptions, completedPost?: CompletedPost) {
     const fields = boardFields(action, input);
     const fence = options.contextPoolFence;
     const call = options.controlToolAuthorized ? operationRequestId(options) : undefined;
+    if (action === 'board.read' && fields.fromOperation !== undefined) {
+      if (!call || fence !== undefined) throw denied();
+      if (input.boardId !== undefined) throw invalid('Omit boardId. fromOperation selects the original board.');
+      const { fromOperation, offset } = parse(operationRead, fields);
+      if (!completedPost) throw new OpenChamberControlError('Operation history is unavailable', 503);
+      const operation = await completedPost(options, fromOperation);
+      const selected = await select(session, operation.receipt.boardId);
+      const db = open();
+      return db.transaction(() => {
+        const member = selected();
+        checkPostCall(db, member, operation);
+        return handlePosts(db, member, action, { postId: operation.receipt.postId, offset });
+      });
+    }
+    const db = open();
     if (action === 'board.create') {
       if (input.boardId !== undefined || fence) throw denied();
       const { title } = parse(z.strictObject({ title: text(120) }), fields);
@@ -392,10 +420,16 @@ export function createBoards(dependencies: Dependencies) {
     const previous = childOwnerOf({ metadata: before });
     const next = childOwnerOf({ metadata: after });
     if (previous?.kind === next?.kind && previous?.sessionId === next?.sessionId && leadMark(before)?.at === leadMark(after)?.at) return;
+    invalidateReads(session);
     if (exists()) invalidateOwnership(open(), session, previous?.kind === 'local' ? previous.sessionId : undefined);
   }
-  return { local, context, prepare, dispatch, retire, changed, sessionBinding, resolvePostAuthor, checkPostReceipt, lookupPostReceipt,
-    close() { connection?.close(); connection = undefined; } };
+  return { local, context, prepare, dispatch, retire, changed, sessionBinding, isIndependentReviewer, watchReceiptAccess, resolvePostAuthor, checkPostReceipt, lookupPostReceipt,
+    close() {
+      for (const unchanged of receiptReads) unchanged.clear();
+      receiptReads.clear();
+      connection?.close();
+      connection = undefined;
+    } };
 }
 
 export type Boards = ReturnType<typeof createBoards>;

@@ -58,9 +58,14 @@ source:
 | `openchamber.response-style` | the user's current response style |
 | `openchamber.extensions` | what active extensions add: their UI block components and their instructions (`../guests/agent-context.js`) |
 | `openchamber.lead` | for a lead only: how a lead works (`../session-lead/`) |
-| `openchamber.lead-brief` | for a lead only: brief snapshot refreshed at compaction, with guidance to preserve goals and decisions when a brief exists |
+| `openchamber.lead-brief` | for a lead only: brief snapshot with refs for recoverable closed sections. Compaction refreshes it. The next sync also restores reopened sections and checks the Lead mark. See [session lead](../session-lead/DOCUMENTATION.md). |
 
 `sync` compares against OpenCode's current entry list and writes only changes.
+The compaction callback joins the same per-session queue before looking up
+the directory, Lead mark and current agent's control access. Without a verified
+directory or permission it expires the cached snapshot and leaves compaction
+to the model. The next authorized sync reads the current brief. See the
+[snapshot recovery limits](../session-lead/DOCUMENTATION.md).
 If the list fails, it sends every intended put and removal. Keys owned by other
 plugins are left alone. Group rules that change together: an instruction update
 adds the entire changed value to the model's history, even for a one-line edit.

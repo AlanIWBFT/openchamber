@@ -1112,7 +1112,7 @@ describe('lead', () => {
     instructionEntries.calls.length = 0;
     await runtime.sync('ses_a', DIRECTORY);
     expect(instructionEntries.calls).toEqual([]);
-    await runtime.syncLeadBrief('ses_a', DIRECTORY, 'After compaction');
+    await runtime.syncLeadBrief('ses_a', async () => DIRECTORY, async () => 'After compaction');
     expect(instructionEntries.held.get(leadBrief)).toBe(`${header}\n\nAfter compaction`);
   });
 

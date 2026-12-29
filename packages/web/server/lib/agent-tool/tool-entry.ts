@@ -2,7 +2,7 @@ import { isRecord, isString } from '../shared/guards.js';
 import { AGENT_TOOL_ACTION_TITLES, REPORT_TOOL } from '../openchamber-control/actions.js';
 import { protectedActions } from '../openchamber-control/operation-schema.js';
 import { refusalThrownInScript } from '../session-lead/agent-tool-plugin.js';
-import { SECRET_RUN_FIELDS, unknownParameterError, type ParameterSchema } from './action-parameters.js';
+import { SECRET_RUN_FIELDS, rejectedInput, unconfirmedControl, unknownParameterError, type ParameterSchema } from './action-parameters.js';
 import { multiActionSchema, singleActionSchema, type ActionDefinition } from './action-schema.js';
 import { ANSWER_FETCH_TIMEOUT, ANSWER_METADATA, ANSWER_WAIT_RELEASE, TOOL_SCHEMA_VERSION, answerClosedInChat, answerConnectionLost, answerWaitSetup } from './answer-wait-plugin.js';
 import { TEAM_WINDOW } from './call-context.js';
@@ -82,6 +82,14 @@ const retryWrite = `const send = async (address) => {
             return send(fresh)
           })`;
 
+const controlFailure = `        const rejectInput = ${rejectedInput.toString()}
+        const unconfirmed = ${unconfirmedControl.toString()}
+        let worker
+        const recovery = () => worker === undefined && (args.action === "board.post" || args.action === "board.reply")
+          ? rejectInput(args.action, "Could not verify the session identity. Retry the call to check it again.")
+          : unconfirmed(args.action, worker)
+`;
+
 export const createToolEntry = ({ name, description, definitions, parameters, codeMode, answers = null, secretRun = false, shareFields = null, operationRecovery }: ToolEntryOptions) => {
   const card = cardTool(name, codeMode);
   const carriesClaim = name === REPORT_TOOL || name === 'openchamber';
@@ -143,17 +151,19 @@ ${name === 'openchamber' ? refusalThrownInScript : ''}        const failure = (p
         const badParameters = parameters != null && (typeof parameters !== "object" || Array.isArray(parameters))
         const conflictingAction = parameters && Object.hasOwn(parameters, "action") && parameters.action !== requestedAction && parameters.action !== args.action
         const duplicate = ${control ? 'Object.keys(flattened).find(key => Object.hasOwn(parameters ?? {}, key))' : 'undefined'}
-        if (badParameters || conflictingAction || duplicate !== undefined) {
+${control ? controlFailure : ''}        if (badParameters || conflictingAction || duplicate !== undefined) {
+          const message = badParameters ? "parameters must be an object" : conflictingAction ? "parameters.action conflicts with action" : ${control ? '"Use " + (/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(duplicate) ? duplicate : "each field") + " only once, inside parameters."' : '""'}
           return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: typeof args.action === "string" ? args.action : "unknown", error: {
-            message: badParameters ? "parameters must be an object." : conflictingAction ? "parameters.action conflicts with action. Put action beside parameters once." : "Use " + duplicate + " only once, inside parameters.",
+            message: ${control ? 'rejectInput(args.action, message)' : 'message'},
             kind: "usage",
           } })
         }
         if (!endpoint || !token) {
-          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: "OpenChamber managed tool connection is unavailable" } })
+          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: "OpenChamber managed tool connection is unavailable"${control ? ', kind: "runtime"' : ''} } })
         }
 ${secretRun ? SECRET_RUN_PERMISSION : ''}${answers ? answerWaitSetup(answers.waitsWhen) : ''}
         try {${carriesClaim ? SQUAD_CLAIM : ''}
+          ${control ? 'worker = Boolean(poolFence)' : ''}
           const init = {
             method: "POST",
             headers: {
@@ -173,7 +183,9 @@ ${secretRun ? SECRET_RUN_PERMISSION : ''}${answers ? answerWaitSetup(answers.wai
           const valid = result?.schemaVersion === ${TOOL_SCHEMA_VERSION} && typeof result?.ok === "boolean" && typeof result?.action === "string"
           await progress({ ok: valid && result.ok === true${name === 'openchamber_render' ? ', ...accepted' : ''} })
           ${control ? 'if (valid) refusedInScript(result)\n          ' : ''}if (valid) return { content, metadata: { openchamber: { schemaVersion: ${TOOL_SCHEMA_VERSION}, ${callID}action: args.action, description: title, ok: result.ok === true${answers ? ANSWER_METADATA : ''}${card.result} } } }
-          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: response.status === 401 ? "OpenChamber did not accept this tool's credentials. Try again; if it repeats, tell the user that restarting OpenChamber usually fixes it." : "OpenChamber returned an invalid response", kind: "runtime", status: response.status } })
+          const verify = ${control ? 'recovery()' : 'undefined'}
+          const invalid = response.status === 401 ? "OpenChamber did not accept this tool's credentials. " + (verify ?? "Try again; if it repeats, tell the user that restarting OpenChamber usually fixes it.") : verify ?? "OpenChamber returned an invalid response"
+          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: invalid, kind: "runtime", status: response.status } })
         } catch (error) {
           // A stopped call stays a stopped call. Since OpenCode 2.3.0 a tool
           // that reads context.signal stops cooperatively, and what it returns
@@ -181,7 +193,7 @@ ${secretRun ? SECRET_RUN_PERMISSION : ''}${answers ? answerWaitSetup(answers.wai
           // read as an ordinary completed call, and the chat would drop the
           // page or secret card the user stopped.
           if (context.signal?.aborted || error?.refusedInScript) throw error${answers ? answerClosedInChat(answers.closedInChatNote) + answerConnectionLost(answers.connectionLostNote) : ''}
-          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: error instanceof Error ? error.message : String(error), kind: "runtime" } })
+          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: ${control ? 'recovery() ?? ' : ''}(error instanceof Error ? error.message : String(error)), kind: "runtime" } })
         }${answers ? ANSWER_WAIT_RELEASE : ''}
       },
     })

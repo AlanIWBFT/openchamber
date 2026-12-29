@@ -1,8 +1,13 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
 export const BRIEF_MAX_LENGTH = 12_000;
 export const BRIEF_NUDGE_LENGTH = 9_000;
 export const STRAND_MAX_LENGTH = 600;
 
 const STRANDS_MARKER = '<!-- lead strands: set and closed with lead.brief strands -->';
+const BINDINGS = /^<!-- lead bindings v1:(.*) -->$/;
+const bindingRows = z.array(z.tuple([z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), z.int(), z.int().positive(), z.string().regex(/^[\w-]{16}$/)]));
 const STRANDS_HEADING = '## Strands';
 const STRAND_HEADING = /^### ([a-z0-9][a-z0-9-]{0,39})$/;
 const ANY_HEADING = /^\s*#{1,6}\s/m;
@@ -11,9 +16,10 @@ const LARGEST_SHOWN = 3;
 export interface Strand {
   id: string;
   text: string;
+  binding?: { owner: string; at: number; ref: number } | undefined;
 }
 
-export type StrandChange = { id: string; text: string } | { id: string; close: true };
+export type StrandChange = Strand | { id: string; close: true };
 
 export interface BriefDocument {
   free: string;
@@ -22,15 +28,41 @@ export interface BriefDocument {
 
 export const holdsStrandsSection = (text: string) => text.split(/\r?\n/).some((line) => line.trim() === STRANDS_MARKER);
 
-export const briefForDisplay = (text: string) => text.split(/\r?\n/).filter((line) => line.trim() !== STRANDS_MARKER).join('\n');
+const fingerprint = (id: string, text: string, { owner, at, ref }: NonNullable<Strand['binding']>) =>
+  createHash('blake2s256').update(JSON.stringify([owner, at, ref, id, text.replace(/\r\n/g, '\n')])).digest('base64url').slice(0, 16);
 
-export const readBriefDocument = (file: string): BriefDocument => {
+const takeAnnotation = (lines: string[], marker: number) => {
+  if (marker === -1) return;
+  let annotation: string | undefined;
+  for (let i = marker + 1; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    if (ANY_HEADING.test(line) && line.trim() !== STRANDS_HEADING) break;
+    const match = BINDINGS.exec(line);
+    if (!match) continue;
+    annotation = i === marker + 1 && annotation === undefined ? match[1] : '';
+    lines.splice(i, 1);
+    i--;
+  }
+  return annotation;
+};
+
+export const withoutBindings = (text: string) => {
+  if (!text.includes('<!-- lead bindings v1:')) return text;
+  const lines = text.split(/\r?\n/);
+  const annotation = takeAnnotation(lines, lines.findIndex(line => line.trim() === STRANDS_MARKER));
+  return annotation === undefined ? text : lines.join('\n');
+};
+
+export const briefForDisplay = (text: string) => withoutBindings(text).split(/\r?\n/).filter((line) => line.trim() !== STRANDS_MARKER).join('\n');
+
+export const readBriefDocument = (file: string, owner?: string): BriefDocument => {
   const lines = file.split(/\r?\n/);
   const marker = lines.findIndex((line) => line.trim() === STRANDS_MARKER);
   if (marker === -1) return { free: file, strands: [] };
   const free = lines.slice(0, marker);
   const strands: { id: string; lines: string[] }[] = [];
   let inStrand = false;
+  const annotation = takeAnnotation(lines, marker);
   for (const line of lines.slice(marker + 1)) {
     const id = STRAND_HEADING.exec(line.trimEnd())?.[1];
     if (id) strands.push({ id, lines: [] });
@@ -39,16 +71,37 @@ export const readBriefDocument = (file: string): BriefDocument => {
     if (inStrand) strands.at(-1)?.lines.push(line);
     else free.push(line);
   }
-  return { free: free.join('\n'), strands: strands.map(({ id, lines: body }) => ({ id, text: body.join('\n').trim() })) };
+  const document: BriefDocument = { free: free.join('\n'), strands: strands.map(({ id, lines: body }) => ({ id, text: body.join('\n').trim() })) };
+  if (!owner || !annotation || lines.some(line => BINDINGS.test(line))) return document;
+  const byId = new Map(document.strands.map(strand => [strand.id, strand]));
+  if (byId.size !== strands.length || renderBrief(document) !== lines.join('\n').trim()) return document;
+  let rows: z.infer<typeof bindingRows>;
+  try {
+    rows = bindingRows.parse(JSON.parse(annotation));
+  } catch {
+    return document;
+  }
+  if (new Set(rows.map(([id]) => id)).size !== rows.length || new Set(rows.map(([, , ref]) => ref)).size !== rows.length) return document;
+  for (const [id, at, ref, tag] of rows) {
+    const strand = byId.get(id);
+    const binding = { owner, at, ref };
+    if (strand && strand.text && strand.text.length <= STRAND_MAX_LENGTH && fingerprint(id, strand.text, binding) === tag) strand.binding = binding;
+  }
+  return document;
 };
 
-export const writeBriefDocument = ({ free, strands }: BriefDocument) => {
+export const renderBrief = ({ free, strands }: BriefDocument, annotation = '') => {
   if (strands.length === 0) return free.trim();
-  return [free.trim(), STRANDS_MARKER, STRANDS_HEADING, ...strands.map(({ id, text }) => `### ${id}\n\n${text}`)].join('\n\n');
+  return [free.trim(), STRANDS_MARKER + annotation, STRANDS_HEADING, ...strands.map(({ id, text }) => `### ${id}\n\n${text}`)].join('\n\n');
+};
+
+export const writeBriefDocument = (document: BriefDocument) => {
+  const rows = document.strands.flatMap(({ id, text, binding }) => binding ? [[id, binding.at, binding.ref, fingerprint(id, text, binding)]] : []);
+  return renderBrief(document, rows.length ? `\n<!-- lead bindings v1:${JSON.stringify(rows)} -->` : '');
 };
 
 const invalidChange = (change: StrandChange) => {
-  if (!STRAND_HEADING.test(`### ${change.id}`)) return `"${change.id.slice(0, 60)}" is not a strand id: use lowercase letters, digits and hyphens, at most 40`;
+  if (!STRAND_HEADING.test(`### ${change.id}`)) return 'Invalid strand id: use lowercase letters, digits and hyphens, at most 40';
   if ('close' in change) return null;
   const text = change.text.trim();
   if (!text) return `Strand ${change.id} has no text; to remove it, send { id, close: true }`;
@@ -73,7 +126,7 @@ export const changeStrands = (current: readonly Strand[], changes: readonly Stra
       changed.closed.push(change.id);
       continue;
     }
-    const next = { id: change.id, text: change.text.trim() };
+    const next = { ...change, text: change.text.trim() };
     if (index === -1) strands.push(next);
     else strands = strands.flatMap((strand, position) => (position === index ? [next] : strand.id === change.id ? [] : [strand]));
     changed[index === -1 ? 'added' : 'replaced'].push(change.id);
@@ -82,7 +135,7 @@ export const changeStrands = (current: readonly Strand[], changes: readonly Stra
 };
 
 export const briefFill = (document: BriefDocument) => {
-  const length = writeBriefDocument(document).length;
+  const length = renderBrief(document).length;
   const largest = document.strands
     .map(({ id, text }) => ({ id, length: text.length }))
     .sort((left, right) => right.length - left.length)

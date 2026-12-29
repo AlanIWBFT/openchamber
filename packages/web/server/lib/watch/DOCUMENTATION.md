@@ -40,6 +40,12 @@ body length as `fullChars` (UTF-16 code units). The 64,000 character page
 budget counts the returned text. Use an event's `id` or the `reportId` from
 `lead.digest` as `reportId` alone for the full stored body.
 
+For a direction page, `reportPreviews` reads the requested owner and report
+IDs in one query. It keeps up to 600 UTF-16 code units from the saved summary
+or labels the preview as an excerpt. The Lead checks the machine and session
+against the journal before showing it. This read leaves pending reports,
+subscriptions, delivery batches and reference numbers untouched.
+
 Web, desktop, hosted mobile and Capacitor share the server. A standalone VS Code
 host has no Watch service. Watch handles OpenChamber dispatch reports, not
 OpenCode's native subagent inbox, user messages, PR and extension waits,
